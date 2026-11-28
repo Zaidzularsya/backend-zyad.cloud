@@ -33,6 +33,9 @@ type grantInput struct {
 	Days           int
 	Reason         string
 	ActorUserID    string
+	// Limit is the optional quota value stored as Limits["limit"]; nil keeps
+	// the grant limit-less (plain feature toggle).
+	Limit *int64
 }
 
 // upserter is the subset of repository.EntitlementRepository the CLI uses.
@@ -52,6 +55,8 @@ func (in grantInput) validate() error {
 		return errors.New("--reason is required (platform_override is audited)")
 	case !uuidPattern.MatchString(in.ActorUserID):
 		return errors.New("--by must be the uuid of the user granting this")
+	case in.Limit != nil && *in.Limit < 0:
+		return errors.New("--limit must be an integer >= 0")
 	}
 	return nil
 }
@@ -64,6 +69,11 @@ func grant(ctx context.Context, repo upserter, in grantInput, now time.Time) (mo
 		return model.Entitlement{}, err
 	}
 	from, until := grantWindow(now, in.Days)
+	// int64 is one of the types guardLimit reads from Limits["limit"].
+	var limits map[string]any
+	if in.Limit != nil {
+		limits = map[string]any{"limit": *in.Limit}
+	}
 	return repo.Upsert(ctx, repository.UpsertEntitlementParams{
 		OrganizationID: strings.TrimSpace(in.OrganizationID),
 		FeatureKey:     strings.TrimSpace(in.FeatureKey),
@@ -71,6 +81,7 @@ func grant(ctx context.Context, repo upserter, in grantInput, now time.Time) (mo
 		Status:         model.EntitlementStatusActive,
 		EffectiveFrom:  from,
 		EffectiveUntil: &until,
+		Limits:         limits,
 		Reason:         strings.TrimSpace(in.Reason),
 		ActorUserID:    strings.TrimSpace(in.ActorUserID),
 	})
