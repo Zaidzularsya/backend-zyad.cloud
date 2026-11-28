@@ -10,9 +10,11 @@ import (
 	coretenant "zyad.cloud/internal/core/tenant"
 	organizationrepo "zyad.cloud/internal/modules/organization/repository"
 	"zyad.cloud/internal/modules/region"
+	regiondomain "zyad.cloud/internal/modules/region/domain"
 	regionhandler "zyad.cloud/internal/modules/region/handler"
 	regionrepo "zyad.cloud/internal/modules/region/repository"
 	regionservice "zyad.cloud/internal/modules/region/service"
+	userservice "zyad.cloud/internal/modules/user/service"
 	"zyad.cloud/internal/platform/database"
 	"zyad.cloud/internal/platform/redis"
 )
@@ -62,4 +64,26 @@ func (t regionOrganizationTenants) TenantContext(ctx context.Context, organizati
 		return coretenant.Context{}, false, err
 	}
 	return tc, true, nil
+}
+
+// userRegionValidator adapts the region module to user/service.RegionValidator so the user module
+// never imports region. Non-district / inactive codes become the user module's own error.
+type userRegionValidator struct {
+	svc *regionservice.RegionService
+}
+
+func (v userRegionValidator) ValidateDistrict(ctx context.Context, code string) (userservice.RegionRef, error) {
+	r, err := v.svc.ValidateDistrict(ctx, code)
+	if errors.Is(err, regiondomain.ErrRegionNotDistrict) {
+		return userservice.RegionRef{}, userservice.ErrRegionNotDistrict
+	}
+	if err != nil {
+		return userservice.RegionRef{}, err
+	}
+	return userservice.RegionRef{
+		Code:         r.Code,
+		DistrictName: r.Name,
+		RegencyName:  r.RegencyName,
+		ProvinceName: r.ProvinceName,
+	}, nil
 }

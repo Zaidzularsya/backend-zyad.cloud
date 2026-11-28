@@ -335,7 +335,7 @@ paths:
         - Users
       security:
         - BearerAuth: []
-      description: Full user detail plus account fields (`has_password`, `username_change_available_at`, `current_organization`). The extra fields are additive; existing fields are unchanged.
+      description: Full user detail plus account fields (`has_password`, `username_change_available_at`, `current_organization`, `region`). The extra fields are additive; existing fields are unchanged.
       responses:
         "200":
           description: User retrieved successfully
@@ -527,6 +527,69 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorDataResponse"
+  /api/v1/users/me/region:
+    put:
+      summary: Set own district (kecamatan)
+      operationId: setSelfRegion
+      tags:
+        - Users
+      security:
+        - BearerAuth: []
+      description: >
+        Stores the caller's own district; it can be changed at any time. Only the
+        district code and how it was chosen are accepted (no coordinates). No
+        tenant context and no verified email required. Rate limited to 30
+        changes per user per hour.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserRegionRequest"
+      responses:
+        "200":
+          description: Region updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserRegionEnvelope"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >
+            `REGION_INVALID` (code is not an existing active district) or
+            `VALIDATION_ERROR` (missing body fields or `source` not `gps`/`manual`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Clear own district (kecamatan)
+      operationId: clearSelfRegion
+      tags:
+        - Users
+      security:
+        - BearerAuth: []
+      description: "Idempotent; `GET /users/me` then returns `region` as null."
+      responses:
+        "204":
+          description: Region cleared
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/users/me/identities:
     get:
       summary: List external identities linked to the authenticated user
@@ -18542,7 +18605,13 @@ components:
             - has_password
             - username_change_available_at
             - current_organization
+            - region
           properties:
+            region:
+              nullable: true
+              description: The user's own district (kecamatan); null until chosen.
+              allOf:
+                - $ref: "#/components/schemas/UserRegion"
             has_password:
               type: boolean
             username_change_available_at:
@@ -18555,6 +18624,49 @@ components:
               description: Active organization of the session; null when none is resolvable.
               allOf:
                 - $ref: "#/components/schemas/UserOrganization"
+    UserRegion:
+      type: object
+      required: [code, district_name, regency_name, province_name, source]
+      properties:
+        code:
+          type: string
+          example: "32.16.04"
+        district_name:
+          type: string
+          example: Tambun Selatan
+        regency_name:
+          type: string
+          example: Bekasi
+        province_name:
+          type: string
+          example: Jawa Barat
+        source:
+          type: string
+          enum: [gps, manual]
+          description: How the district was chosen. Coordinates are never sent to or stored by the server.
+    SetUserRegionRequest:
+      type: object
+      required: [region_code, source]
+      properties:
+        region_code:
+          type: string
+          maxLength: 32
+          example: "32.16.04"
+        source:
+          type: string
+          enum: [gps, manual]
+    UserRegionEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: region updated successfully
+        data:
+          $ref: "#/components/schemas/UserRegion"
     MeEnvelope:
       type: object
       required: [success, message, data]

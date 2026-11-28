@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	coreerrors "zyad.cloud/internal/core/errors"
 	corehttp "zyad.cloud/internal/core/http"
@@ -16,6 +17,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// userRegionWriteLimit caps district changes per user per hour.
+const userRegionWriteLimit = 30
 
 type UserListService interface {
 	ListUsers(ctx context.Context, query dto.UserListQuery) ([]dto.UserListItem, dto.PaginationMeta, error)
@@ -32,6 +36,8 @@ type UserListService interface {
 	UpdateSelfProfile(ctx context.Context, userID string, req dto.UpdateProfileRequest, metadata service.UpdateUserMetadata) (dto.UserDetailResponse, error)
 	UpdateSelfAvatar(ctx context.Context, userID string, req dto.UpdateAvatarRequest, metadata service.UpdateUserMetadata) (dto.UserDetailResponse, error)
 	UploadSelfAvatar(ctx context.Context, userID string, file io.Reader, size int64, metadata service.UpdateUserMetadata) (dto.UserDetailResponse, error)
+	SetSelfRegion(ctx context.Context, userID string, req dto.SetRegionRequest) (dto.UserRegion, error)
+	ClearSelfRegion(ctx context.Context, userID string) error
 	ChangeSelfUsername(ctx context.Context, userID string, req dto.UpdateUsernameRequest, metadata service.UpdateUserMetadata) (dto.UserDetailResponse, error)
 	ListLoginHistories(ctx context.Context, query dto.LoginHistoryQuery) ([]dto.LoginHistoryResponse, dto.PaginationMeta, error)
 	ListAuditLogs(ctx context.Context, query dto.AuditLogQuery) ([]dto.AuditLogResponse, dto.PaginationMeta, error)
@@ -41,11 +47,15 @@ type UserHandler struct {
 	service     UserListService
 	authService *service.AuthService
 	checker     permissionmiddleware.PermissionChecker
+	counter     middleware.RateCounter
 }
 
 func NewUserHandler(userService UserListService, authService *service.AuthService, checker permissionmiddleware.PermissionChecker) *UserHandler {
 	return &UserHandler{service: userService, authService: authService, checker: checker}
 }
+
+// SetRateCounter enables the per-user rate limit on PUT /users/me/region (nil = no limit).
+func (h *UserHandler) SetRateCounter(counter middleware.RateCounter) { h.counter = counter }
 
 func (h *UserHandler) RegisterRoutes(router *gin.RouterGroup) {
 	group := router.Group("/admin/users")
@@ -77,6 +87,13 @@ func (h *UserHandler) RegisterRoutes(router *gin.RouterGroup) {
 	meGroup.PATCH("/avatar", h.UpdateSelfAvatar)
 	meGroup.POST("/avatar", h.UploadSelfAvatar)
 	meGroup.PATCH("/username", h.UpdateSelfUsername)
+	meGroup.PUT("/region",
+		middleware.RateLimit(h.counter, "rl:user:region:", userRegionWriteLimit, time.Hour, func(c *gin.Context) string {
+			return permissionmiddleware.UserID(c)
+		}),
+		h.SetSelfRegion,
+	)
+	meGroup.DELETE("/region", h.ClearSelfRegion)
 }
 
 func (h *UserHandler) ListUsers(c *gin.Context) {
@@ -494,4 +511,26 @@ func (h *UserHandler) UploadSelfAvatar(c *gin.Context) {
 		return
 	}
 	corehttp.OK(c, "user avatar uploaded successfully", user)
+}
+
+func (h *UserHandler) SetSelfRegion(c *gin.Context) {
+	var req dto.SetRegionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "Body harus JSON {region_code, source}.", http.StatusUnprocessableEntity))
+		return
+	}
+	region, err := h.service.SetSelfRegion(c.Request.Context(), permissionmiddleware.UserID(c), req)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "region updated successfully", region)
+}
+
+func (h *UserHandler) ClearSelfRegion(c *gin.Context) {
+	if err := h.service.ClearSelfRegion(c.Request.Context(), permissionmiddleware.UserID(c)); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }

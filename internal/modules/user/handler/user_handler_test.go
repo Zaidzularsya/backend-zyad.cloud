@@ -327,6 +327,10 @@ func TestUserHandlerActivateUser(t *testing.T) {
 }
 
 type fakeUserListService struct {
+	region          dto.UserRegion
+	regionRequest   dto.SetRegionRequest
+	regionErr       error
+	regionCleared   bool
 	usernameRequest dto.UpdateUsernameRequest
 	called          bool
 	query           dto.UserListQuery
@@ -607,5 +611,62 @@ func TestUpdateSelfAvatarRoute(t *testing.T) {
 	}
 	if rec, svc := run(`{}`); rec.Code != http.StatusUnprocessableEntity || svc.updateCalled {
 		t.Fatalf("missing avatar_url: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func (s *fakeUserListService) SetSelfRegion(_ context.Context, userID string, req dto.SetRegionRequest) (dto.UserRegion, error) {
+	s.userID = userID
+	s.regionRequest = req
+	return s.region, s.regionErr
+}
+
+func (s *fakeUserListService) ClearSelfRegion(_ context.Context, userID string) error {
+	s.userID = userID
+	s.regionCleared = true
+	return s.regionErr
+}
+
+func TestUserRegionRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const uid = "a73d7c06-96e9-4ab2-bb32-e025dde5660c"
+	do := func(svc *fakeUserListService, method, body string) *httptest.ResponseRecorder {
+		handler := NewUserHandler(svc, nil, &fakePermissionChecker{})
+		router := gin.New()
+		group := router.Group("")
+		group.Use(seedUserContext(uid))
+		handler.RegisterRoutes(group)
+		req := httptest.NewRequest(method, "/users/me/region", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	svc := &fakeUserListService{region: dto.UserRegion{Code: "32.16.04", DistrictName: "Tambun Selatan", RegencyName: "Bekasi", ProvinceName: "Jawa Barat", Source: "gps"}}
+	rec := do(svc, http.MethodPut, `{"region_code":"32.16.04","source":"gps"}`)
+	if rec.Code != http.StatusOK || svc.userID != uid || svc.regionRequest.RegionCode != "32.16.04" || svc.regionRequest.Source != "gps" {
+		t.Fatalf("PUT status = %d body = %s req = %#v", rec.Code, rec.Body.String(), svc.regionRequest)
+	}
+	var body struct {
+		Data dto.UserRegion `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Data.DistrictName != "Tambun Selatan" || body.Data.Source != "gps" {
+		t.Fatalf("PUT body = %s (err %v)", rec.Body.String(), err)
+	}
+
+	// REGION_INVALID from the service surfaces as 422, never 500.
+	invalid := &fakeUserListService{regionErr: coreerrors.New("REGION_INVALID", "x", http.StatusUnprocessableEntity)}
+	if rec := do(invalid, http.MethodPut, `{"region_code":"32.16","source":"manual"}`); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "REGION_INVALID") {
+		t.Fatalf("invalid status = %d body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Malformed body (also: extra GPS-like fields are simply ignored, never bound).
+	if rec := do(&fakeUserListService{}, http.MethodPut, `{"source":"gps"}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing code status = %d", rec.Code)
+	}
+
+	del := &fakeUserListService{}
+	if rec := do(del, http.MethodDelete, ""); rec.Code != http.StatusNoContent || !del.regionCleared || del.userID != uid {
+		t.Fatalf("DELETE status = %d cleared = %v", rec.Code, del.regionCleared)
 	}
 }

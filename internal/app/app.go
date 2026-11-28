@@ -237,6 +237,8 @@ func New(ctx context.Context) (*App, error) {
 	)
 	// Region: the service-area cap comes from the same QuotaEnforcer as other quotas.
 	regionMod := buildRegion(db, redisClient, newCRMQuotaEnforcer(entitlementGuard, db))
+	userService.SetRegionValidator(userRegionValidator{svc: regionMod.Service})
+	userHandler.SetRateCounter(redisClient)
 	organizationSelfService := organizationservice.NewSelfService(
 		organizationrepo.NewSelfRepository(db),
 		organizationservice.NewMembershipService(
