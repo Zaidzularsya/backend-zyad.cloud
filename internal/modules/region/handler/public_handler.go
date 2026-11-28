@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -177,6 +178,10 @@ func (h *PublicHandler) Search(c *gin.Context) {
 	corehttp.OK(c, "success", items)
 }
 
+// maxResolveBodyBytes caps a resolve body: three fields of at most 100 runes fit
+// many times over, and the decoder never reads an unbounded body.
+const maxResolveBodyBytes = 4 << 10
+
 type resolveRequest struct {
 	Province string `json:"province"`
 	Regency  string `json:"regency"`
@@ -186,8 +191,15 @@ type resolveRequest struct {
 // Resolve matches geocoder place names to districts. Responses are never cached.
 func (h *PublicHandler) Resolve(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxResolveBodyBytes)
 	var req resolveRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			// Same convention as the public landing form submit.
+			corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "Body maksimal 4 KB.", http.StatusRequestEntityTooLarge))
+			return
+		}
 		// Fixed message: decoder errors must not echo request content.
 		validationError(c, "Body harus JSON {province?, regency?, district}.")
 		return

@@ -40,15 +40,18 @@ func (f *fakeAreaStore) Replace(ctx context.Context, _ coretenant.Context, in do
 	return nil
 }
 
-type fakeDistricts struct{ calls []string }
+type fakeDistricts struct{ batches [][]string }
 
-// ValidateDistrict accepts any NN.NN.NN code except those starting with 99 (inactive).
-func (f *fakeDistricts) ValidateDistrict(_ context.Context, code string) (RegionWithAncestors, error) {
-	f.calls = append(f.calls, code)
-	if !districtCodePattern.MatchString(code) || code[:2] == "99" {
-		return RegionWithAncestors{}, domain.ErrRegionNotDistrict
+// ValidateDistricts accepts any NN.NN.NN code except those starting with 99 (inactive) and
+// reports the first rejected code, like RegionService.ValidateDistricts.
+func (f *fakeDistricts) ValidateDistricts(_ context.Context, codes []string) error {
+	f.batches = append(f.batches, slices.Clone(codes))
+	for _, code := range codes {
+		if !districtCodePattern.MatchString(code) || code[:2] == "99" {
+			return &domain.InvalidRegionCodeError{Code: code}
+		}
 	}
-	return district(code), nil
+	return nil
 }
 
 type fakeLimits struct {
@@ -89,9 +92,15 @@ func areaTenant(t *testing.T) coretenant.Context {
 }
 
 func newAreaService(current []string, limit *int64) (*ServiceAreaService, *fakeAreaStore, *fakeLimits) {
+	svc, store, limits, _ := newAreaServiceWithDistricts(current, limit)
+	return svc, store, limits
+}
+
+func newAreaServiceWithDistricts(current []string, limit *int64) (*ServiceAreaService, *fakeAreaStore, *fakeLimits, *fakeDistricts) {
 	store := &fakeAreaStore{codes: current}
 	limits := &fakeLimits{limit: limit}
-	return NewServiceAreaService(store, &fakeDistricts{}, limits), store, limits
+	districts := &fakeDistricts{}
+	return NewServiceAreaService(store, districts, limits), store, limits, districts
 }
 
 func requireLimitExceeded(t *testing.T, err error, limit int64) {
@@ -200,5 +209,31 @@ func TestListReportsOverLimit(t *testing.T) {
 	view, err = empty.List(context.Background(), areaTenant(t))
 	if err != nil || view.Items == nil || view.Used != 0 || view.OverLimit {
 		t.Fatalf("empty view = %+v, %v", view, err)
+	}
+}
+
+// A body of up to 1000 codes over the limit is rejected before any code is validated.
+func TestReplaceChecksLimitBeforeValidatingCodes(t *testing.T) {
+	svc, store, _, districts := newAreaServiceWithDistricts(nil, ptr(10))
+	codes := append(districtCodes(10), "99.01.01")
+	_, err := svc.Replace(context.Background(), areaTenant(t), "user-1", codes)
+	requireLimitExceeded(t, err, 10)
+	if len(districts.batches) != 0 {
+		t.Fatalf("codes validated before the limit check: %v", districts.batches)
+	}
+	if len(store.audits) != 0 {
+		t.Fatalf("replace reached the store")
+	}
+}
+
+func TestReplaceValidatesCodesInOneBatch(t *testing.T) {
+	svc, _, _, districts := newAreaServiceWithDistricts(districtCodes(12), ptr(10))
+	// Over the limit but not growing (12 -> 12 swap): validated once, all codes together.
+	swap := append(districtCodes(11), "32.17.01")
+	if _, err := svc.Replace(context.Background(), areaTenant(t), "user-1", swap); err != nil {
+		t.Fatalf("swap: %v", err)
+	}
+	if len(districts.batches) != 1 || !slices.Equal(districts.batches[0], swap) {
+		t.Fatalf("batches = %v, want one batch of %d codes", districts.batches, len(swap))
 	}
 }

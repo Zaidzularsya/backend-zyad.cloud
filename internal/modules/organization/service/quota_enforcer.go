@@ -51,7 +51,8 @@ func NewQuotaEnforcer(guard *EntitlementGuard, presence EntitlementPresenceFinde
 // Platform organizations are bypassed. For the keys in
 // uncappedWhenAbsentQuotaKeys an organization with no entitlement row is
 // uncapped (nil); for the keys in defaultLimitWhenAbsent it is capped at the
-// default. A row with enabled=false still yields FEATURE_NOT_ENABLED.
+// default, as is one whose enabled row has no "limit". A row with enabled=false
+// still yields FEATURE_NOT_ENABLED.
 func (e *QuotaEnforcer) RequireRoom(ctx context.Context, organizationID, featureKey string) error {
 	featureKey = strings.TrimSpace(featureKey)
 	// Platform organizations are exempt from every limit: return before any
@@ -68,15 +69,18 @@ func (e *QuotaEnforcer) RequireRoom(ctx context.Context, organizationID, feature
 		return quotaConfigError(fmt.Sprintf("quota meter for %s is not registered", featureKey))
 	}
 	defaultLimit, hasDefault := DefaultLimitWhenAbsent(featureKey)
-	absent := false
+	// useDefault: enforce defaultLimit here instead of through the guard, either
+	// because no effective row exists or because an enabled row carries no limit.
+	useDefault := false
 	if IsUncappedWhenAbsent(featureKey) || hasDefault {
-		absent, err = e.entitlementAbsent(ctx, organizationID, featureKey)
+		ent, found, err := e.findEffective(ctx, organizationID, featureKey)
 		if err != nil {
 			return err
 		}
-		if absent && !hasDefault {
+		if !found && !hasDefault {
 			return nil
 		}
+		useDefault = hasDefault && (!found || enabledWithoutLimit(ent.Limits))
 	}
 	defs, err := e.features.FindByKeys(ctx, []string{featureKey})
 	if err != nil {
@@ -94,7 +98,7 @@ func (e *QuotaEnforcer) RequireRoom(ctx context.Context, organizationID, feature
 	if err != nil {
 		return err
 	}
-	if absent {
+	if useDefault {
 		if used+1 > defaultLimit {
 			return organization.QuotaExceededError()
 		}
@@ -108,7 +112,7 @@ func (e *QuotaEnforcer) RequireRoom(ctx context.Context, organizationID, feature
 // entitlement row the key's default applies (DefaultLimitWhenAbsent), keys in
 // uncappedWhenAbsentQuotaKeys are unlimited, and any other key is
 // FEATURE_NOT_ENABLED. A row with enabled=false is FEATURE_NOT_ENABLED; a row
-// without a "limit" is unlimited.
+// without a "limit" gets the key's default, or is unlimited when it has none.
 func (e *QuotaEnforcer) Limit(ctx context.Context, organizationID, featureKey string) (*int64, error) {
 	featureKey = strings.TrimSpace(featureKey)
 	isPlatform, err := e.guard.IsPlatformOrganization(ctx, organizationID)
@@ -138,22 +142,34 @@ func (e *QuotaEnforcer) Limit(ctx context.Context, organizationID, featureKey st
 	if enabled, ok := ent.Limits["enabled"].(bool); ok && !enabled {
 		return nil, organization.FeatureNotEnabledError()
 	}
-	return guardLimit(ent.Limits, "limit")
+	return rowLimit(featureKey, ent.Limits)
 }
 
-func (e *QuotaEnforcer) entitlementAbsent(ctx context.Context, organizationID, featureKey string) (bool, error) {
+// findEffective returns the organization's effective row for featureKey and
+// whether one exists.
+func (e *QuotaEnforcer) findEffective(ctx context.Context, organizationID, featureKey string) (model.Entitlement, bool, error) {
 	if e.presence == nil {
-		return false, quotaConfigError("entitlement presence finder is not configured")
+		return model.Entitlement{}, false, quotaConfigError("entitlement presence finder is not configured")
 	}
-	_, err := e.presence.FindEffective(ctx, strings.TrimSpace(organizationID), featureKey, e.now().UTC())
+	ent, err := e.presence.FindEffective(ctx, strings.TrimSpace(organizationID), featureKey, e.now().UTC())
 	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
+		return model.Entitlement{}, false, nil
 	}
 	if err != nil {
-		return false, coreerrors.Wrap("ENTITLEMENT_EVALUATION_FAILED",
+		return model.Entitlement{}, false, coreerrors.Wrap("ENTITLEMENT_EVALUATION_FAILED",
 			"failed to evaluate organization entitlement", http.StatusInternalServerError, err)
 	}
-	return false, nil
+	return ent, true, nil
+}
+
+// enabledWithoutLimit reports a row that is not explicitly disabled and has no
+// "limit" value. A malformed limit is not "without limit": the guard rejects it.
+func enabledWithoutLimit(limits map[string]any) bool {
+	if enabled, ok := limits["enabled"].(bool); ok && !enabled {
+		return false
+	}
+	value, exists := limits["limit"]
+	return !exists || value == nil
 }
 
 func quotaConfigError(msg string) error {

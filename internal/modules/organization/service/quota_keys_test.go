@@ -132,3 +132,64 @@ func TestSummaryShowsDefaultLimitForServiceAreas(t *testing.T) {
 		t.Fatalf("platform item = %+v", it)
 	}
 }
+
+// A grant re-run without a limit (CLI without --limit, or a super-admin override
+// carrying only {"enabled":true}) must not lift the default cap.
+func TestServiceAreaRowWithoutLimitFallsBackToDefault(t *testing.T) {
+	def := catalogdomain.FeatureDef{Key: serviceAreasKey, Module: "social", Name: "Area Layanan", ValueType: "integer", Unit: "district", ResetStrategy: "never", IsActive: true}
+	for name, limits := range map[string]map[string]any{
+		"empty":        {},
+		"enabled-only": {"enabled": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := organizationmodel.Entitlement{FeatureKey: serviceAreasKey, Limits: limits}
+			eval := stubEntitlementEvaluator{entitlement: row}
+
+			limit, err := customerEnforcer(serviceAreasKey, fakePresence{ent: row}, eval, 0).
+				Limit(context.Background(), "org-1", serviceAreasKey)
+			if err != nil || limit == nil || *limit != 10 {
+				t.Fatalf("Limit = %v, %v; want 10", limit, err)
+			}
+
+			if err := customerEnforcer(serviceAreasKey, fakePresence{ent: row}, eval, 9).
+				RequireRoom(context.Background(), "org-1", serviceAreasKey); err != nil {
+				t.Fatalf("RequireRoom at 9/10: %v", err)
+			}
+			assertAppErrorCode(t, customerEnforcer(serviceAreasKey, fakePresence{ent: row}, eval, 10).
+				RequireRoom(context.Background(), "org-1", serviceAreasKey), "QUOTA_EXCEEDED")
+
+			meters := NewQuotaMeterRegistry()
+			meters.Register(serviceAreasKey, fakeMeter{used: 4})
+			items, err := NewEntitlementSummaryService(fakeEntitlementLister{items: []organizationmodel.Entitlement{row}},
+				fakeFeatureDefLister{defs: []catalogdomain.FeatureDef{def}}, meters,
+				stubOrganizationTypeResolver{organization: organizationmodel.Organization{Type: coretenant.OrganizationTypeCustomer}}, time.Now).
+				Summary(context.Background(), "org-1")
+			if err != nil || len(items) != 1 {
+				t.Fatalf("Summary = %+v, %v", items, err)
+			}
+			if it := items[0]; it.State != "quota" || it.Limit == nil || *it.Limit != 10 || it.Remaining == nil || *it.Remaining != 6 {
+				t.Fatalf("summary item = %+v, want quota 4/10", it)
+			}
+		})
+	}
+}
+
+// Keys without a default keep "row without limit = unlimited".
+func TestRowWithoutLimitUnchangedForOtherKeys(t *testing.T) {
+	for _, key := range []string{"crm.max_contacts", "crm.max_leads"} {
+		row := organizationmodel.Entitlement{FeatureKey: key, Limits: map[string]any{}}
+		eval := stubEntitlementEvaluator{entitlement: row}
+		e := customerEnforcer(key, fakePresence{ent: row}, eval, 1_000_000)
+		if limit, err := e.Limit(context.Background(), "org-1", key); err != nil || limit != nil {
+			t.Fatalf("%s Limit = %v, %v; want nil (unlimited)", key, limit, err)
+		}
+		if err := e.RequireRoom(context.Background(), "org-1", key); err != nil {
+			t.Fatalf("%s RequireRoom = %v; want nil (unlimited)", key, err)
+		}
+	}
+	contactsDef := catalogdomain.FeatureDef{Key: "crm.max_contacts", Module: "crm", ValueType: "integer", ResetStrategy: "never", IsActive: true}
+	items := summaryFor(t, false, []catalogdomain.FeatureDef{contactsDef}, []organizationmodel.Entitlement{ent("crm.max_contacts", map[string]any{})}, 0)
+	if len(items) != 1 || items[0].State != "unlimited" || items[0].Limit != nil {
+		t.Fatalf("crm.max_contacts {} summary = %+v, want unlimited", items)
+	}
+}

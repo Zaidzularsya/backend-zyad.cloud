@@ -129,7 +129,9 @@ Key entitlement `social.max_service_areas` (tipe integer, di-seed ke `product_fe
 
 - **Tanpa baris entitlement efektif = batas 10 kecamatan.** Baris yang sudah kedaluwarsa atau tidak aktif
   dianggap tidak ada, jadi batas kembali ke 10.
-- Baris dengan `limits.limit = N` mengganti default menjadi N. Baris tanpa `limit` berarti **tanpa batas**.
+- Baris dengan `limits.limit = N` mengganti default menjadi N. Baris aktif tanpa `limit` numerik (mis. `{}` atau
+  `{"enabled": true}`) **tetap memakai default 10**, bukan tanpa batas. Untuk memberi kuota sangat besar ke satu
+  tenant, set `--limit` besar secara eksplisit.
 - Organisasi platform tidak dibatasi.
 - Baris dengan `limits.enabled = false` mematikan fitur: `GET` dan `PUT /app/service-areas` menjawab
   `403 FEATURE_NOT_ENABLED`.
@@ -152,8 +154,8 @@ go run ./cmd/entitlementgrant --org <organization-uuid> --feature social.max_ser
 
 Perilaku menjalankan ulang (idempoten, memperbarui baris `platform_override` yang sama): kolom `limits`
 **diganti seluruhnya** oleh nilai grant terbaru. Menjalankan ulang **tanpa `--limit` menghapus limit yang
-sebelumnya tersimpan**, dan baris tanpa `limit` untuk key ini berarti **tanpa batas**, bukan kembali ke 10.
-Selalu sertakan `--limit` saat memperpanjang grant. Untuk mematikan fitur, simpan baris dengan
+sebelumnya tersimpan**, sehingga batas kembali ke default 10 (baris tanpa `limit` untuk key ini = default).
+Selalu sertakan `--limit` saat memperpanjang grant agar override tetap berlaku. Untuk mematikan fitur, simpan baris dengan
 `limits.enabled = false` (belum ada flag CLI untuk itu).
 
 ## Kecamatan user
@@ -184,6 +186,6 @@ konteks tenant masing-masing. Tahap 3 harus menambahkan policy SELECT terbatas m
 | `422 REGION_INVALID` pada kode yang tampak benar | Kode level provinsi/kab-kota, salah format (harus `NN.NN.NN`), atau wilayah `active = false` |
 | `422 SERVICE_AREA_LIMIT_EXCEEDED` | Jumlah baru > jumlah tersimpan dan > batas; cek `limit` di `GET /app/service-areas`, naikkan lewat grant |
 | `403 FEATURE_NOT_ENABLED` pada `/app/service-areas` | Ada baris entitlement `social.max_service_areas` dengan `enabled = false` |
-| Batas tiba-tiba tak terbatas | Grant dijalankan ulang tanpa `--limit` |
+| Batas tiba-tiba kembali ke 10 padahal grant masih aktif | Grant dijalankan ulang tanpa `--limit` (atau override API tanpa `limit`); jalankan ulang dengan `--limit` |
 | Resolve `not_found` untuk nama yang benar | Nama geocoder terlalu berbeda (jarak edit); minta user memilih lewat `search` |
 | Dataset baru belum terlihat di resolve | Indeks memori dimuat ulang tiap jam; restart proses untuk segera |

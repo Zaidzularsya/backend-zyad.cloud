@@ -21,7 +21,8 @@ Atau binary hasil build (`go build -o entitlementgrant ./cmd/entitlementgrant`).
 - Wajib: `--org`, `--feature`, `--days` (1–3650), `--reason`, `--by` (UUID user pemberi). Input salah ditolak
   sebelum menyentuh database.
 - Opsional: `--limit <n>` (bilangan bulat >= 0) menyimpan `limits.limit = n` pada entitlement, untuk menaikkan
-  kuota di atas default. Tanpa `--limit`, perilaku tidak berubah (override tanpa limit).
+  kuota di atas default. Tanpa `--limit`, override disimpan tanpa limit: untuk key ber-default (mis.
+  `social.max_service_areas`) batas kembali ke default (10), untuk key lain berarti tanpa batas.
 - Idempoten: menjalankan ulang untuk org + fitur yang sama memperbarui override yang ada (tidak menambah baris).
 - Output: `Granted <feature> to <org> via platform_override until <UTC> (entitlement_id=...)`.
 

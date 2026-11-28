@@ -136,7 +136,7 @@ func (s *EntitlementSummaryService) fill(ctx context.Context, organizationID str
 	if enabled, ok := ent.Limits["enabled"].(bool); ok && !enabled {
 		return nil
 	}
-	limit, err := guardLimit(ent.Limits, "limit")
+	limit, err := rowLimit(def.Key, ent.Limits)
 	if err != nil {
 		return err
 	}

@@ -24,6 +24,8 @@ type Repository interface {
 	// normalized): prefix matches first, then by name.
 	Search(ctx context.Context, query string, level domain.Level, limit int) ([]domain.RegionWithAncestors, error)
 	FindByCode(ctx context.Context, code string) (domain.RegionWithAncestors, bool, error)
+	// ActiveDistrictCodes returns the subset of codes that are active districts, in one query.
+	ActiveDistrictCodes(ctx context.Context, codes []string) ([]string, error)
 	// ActiveRegions returns every active region (all levels) for the in-process resolve index.
 	ActiveRegions(ctx context.Context) ([]domain.Region, error)
 }
@@ -120,6 +122,35 @@ func (s *RegionService) ValidateDistrict(ctx context.Context, code string) (Regi
 		return RegionWithAncestors{}, domain.ErrRegionNotDistrict
 	}
 	return r, nil
+}
+
+// ValidateDistricts checks that every code is an existing, active district with one
+// database query. The first rejected code (in input order) is returned as
+// *domain.InvalidRegionCodeError, which unwraps to domain.ErrRegionNotDistrict. Codes are
+// expected trimmed; malformed codes are rejected before the query.
+func (s *RegionService) ValidateDistricts(ctx context.Context, codes []string) error {
+	for _, code := range codes {
+		if !districtCodePattern.MatchString(code) {
+			return &domain.InvalidRegionCodeError{Code: code}
+		}
+	}
+	if len(codes) == 0 {
+		return nil
+	}
+	found, err := s.repo.ActiveDistrictCodes(ctx, codes)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]bool, len(found))
+	for _, c := range found {
+		active[c] = true
+	}
+	for _, code := range codes {
+		if !active[code] {
+			return &domain.InvalidRegionCodeError{Code: code}
+		}
+	}
+	return nil
 }
 
 // Resolve maps geocoder text to district candidates (spec §5.4). Province and regency are

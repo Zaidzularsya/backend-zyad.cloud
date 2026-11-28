@@ -79,6 +79,20 @@ func (r *RegionRepository) FindByCode(ctx context.Context, code string) (domain.
 	return out, true, nil
 }
 
+func (r *RegionRepository) ActiveDistrictCodes(ctx context.Context, codes []string) ([]string, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT code FROM regions
+		WHERE code = ANY($1::text[]) AND level = 'district' AND active`, codes)
+	if err != nil {
+		return nil, fmt.Errorf("find active districts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("scan active districts: %w", err)
+	}
+	return found, nil
+}
+
 func (r *RegionRepository) ActiveRegions(ctx context.Context) ([]domain.Region, error) {
 	rows, err := r.db.Query(ctx, `SELECT `+regionColumns+` FROM regions r WHERE r.active ORDER BY r.code`)
 	if err != nil {

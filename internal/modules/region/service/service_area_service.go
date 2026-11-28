@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	coretenant "zyad.cloud/internal/core/tenant"
@@ -19,7 +18,9 @@ type ServiceAreaStore interface {
 
 // DistrictValidator is satisfied by RegionService.
 type DistrictValidator interface {
-	ValidateDistrict(ctx context.Context, code string) (RegionWithAncestors, error)
+	// ValidateDistricts returns *domain.InvalidRegionCodeError for the first code that is not
+	// an active district.
+	ValidateDistricts(ctx context.Context, codes []string) error
 }
 
 // LimitReader returns an organization's cap for a quota key; nil means unlimited.
@@ -58,28 +59,40 @@ func (s *ServiceAreaService) List(ctx context.Context, scope coretenant.Context)
 // active district. The new count may exceed the limit only when it does not grow the current
 // count, so a tenant left over the limit (e.g. after a grant expired) can still remove or swap
 // districts.
+//
+// The limit is checked before the codes are validated, so an oversized list is rejected
+// without validating it; the codes are then validated in one query. The authoritative limit
+// check runs again inside the store transaction, under the per-organization lock.
 func (s *ServiceAreaService) Replace(ctx context.Context, scope coretenant.Context, actorUserID string, codes []string) (ServiceAreaView, error) {
 	unique := dedupCodes(codes)
-	for _, code := range unique {
-		if _, err := s.districts.ValidateDistrict(ctx, code); err != nil {
-			if errors.Is(err, domain.ErrRegionNotDistrict) {
-				return ServiceAreaView{}, &domain.InvalidRegionCodeError{Code: code}
-			}
+	limit, err := s.limits.Limit(ctx, scope.OrganizationID(), domain.FeatureMaxServiceAreas)
+	if err != nil {
+		return ServiceAreaView{}, err
+	}
+	allow := func(current int) error {
+		if limit != nil && int64(len(unique)) > *limit && len(unique) > current {
+			return &domain.ServiceAreaLimitExceededError{Limit: *limit}
+		}
+		return nil
+	}
+	// Only a list above the limit can fail the check, so only then read the current count.
+	if limit != nil && int64(len(unique)) > *limit {
+		current, err := s.store.List(ctx, scope)
+		if err != nil {
+			return ServiceAreaView{}, err
+		}
+		if err := allow(len(current)); err != nil {
 			return ServiceAreaView{}, err
 		}
 	}
-	limit, err := s.limits.Limit(ctx, scope.OrganizationID(), domain.FeatureMaxServiceAreas)
-	if err != nil {
+	if err := s.districts.ValidateDistricts(ctx, unique); err != nil {
 		return ServiceAreaView{}, err
 	}
 	err = s.store.Replace(ctx, scope, domain.ServiceAreaReplace{
 		Codes:       unique,
 		ActorUserID: actorUserID,
 		Allow: func(_ context.Context, current []string) error {
-			if limit != nil && int64(len(unique)) > *limit && len(unique) > len(current) {
-				return &domain.ServiceAreaLimitExceededError{Limit: *limit}
-			}
-			return nil
+			return allow(len(current))
 		},
 	})
 	if err != nil {

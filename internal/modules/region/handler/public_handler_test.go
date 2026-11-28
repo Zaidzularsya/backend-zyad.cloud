@@ -234,3 +234,22 @@ func TestResolveDoesNotLogBody(t *testing.T) {
 		t.Fatalf("resolve body leaked into logs: %q", buf.String())
 	}
 }
+
+func TestResolveCapsBodyAt4KB(t *testing.T) {
+	svc := &fakeRegions{}
+	engine := newTestEngine(svc, nil)
+	// Unknown fields are ignored by the decoder, so only the body cap can reject this.
+	body := func(pad int) string {
+		return `{"district":"Setu","pad":"` + strings.Repeat("a", pad) + `"}`
+	}
+	w := do(engine, http.MethodPost, "/api/v1/public/regions/resolve", body(5000))
+	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), `"VALIDATION_ERROR"`) {
+		t.Fatalf("oversized body: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "aaaa") {
+		t.Fatalf("error echoes request content: %s", w.Body)
+	}
+	if w := do(engine, http.MethodPost, "/api/v1/public/regions/resolve", body(3900)); w.Code != http.StatusOK {
+		t.Fatalf("body under 4KB: %d %s", w.Code, w.Body)
+	}
+}

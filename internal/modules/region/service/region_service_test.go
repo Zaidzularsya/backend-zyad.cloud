@@ -14,6 +14,8 @@ import (
 type fakeRepo struct {
 	regions     []domain.Region
 	activeLoads int
+	// districtBatches counts ActiveDistrictCodes calls.
+	districtBatches int
 }
 
 func (f *fakeRepo) byCode(code string) (domain.Region, bool) {
@@ -79,6 +81,17 @@ func (f *fakeRepo) FindByCode(_ context.Context, code string) (domain.RegionWith
 		return domain.RegionWithAncestors{}, false, nil
 	}
 	return f.withAncestors(r), true, nil
+}
+
+func (f *fakeRepo) ActiveDistrictCodes(_ context.Context, codes []string) ([]string, error) {
+	f.districtBatches++
+	var out []string
+	for _, c := range codes {
+		if r, ok := f.byCode(c); ok && r.Active && r.Level == domain.LevelDistrict {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeRepo) ActiveRegions(_ context.Context) ([]domain.Region, error) {
@@ -355,5 +368,42 @@ func TestValidateDistrictRejectsRegencyAndInactive(t *testing.T) {
 		if _, err := svc.ValidateDistrict(context.Background(), code); !errors.Is(err, domain.ErrRegionNotDistrict) {
 			t.Errorf("ValidateDistrict(%q) err = %v, want ErrRegionNotDistrict", code, err)
 		}
+	}
+}
+
+func TestValidateDistrictsUsesOneQueryAndReportsFirstInvalid(t *testing.T) {
+	inactive := region("32.16.99", "32.16", domain.LevelDistrict, "Lama", "")
+	inactive.Active = false
+	svc, repo := newTestService(inactive)
+
+	if err := svc.ValidateDistricts(context.Background(), []string{"32.16.09", "32.16.18"}); err != nil {
+		t.Fatalf("valid districts: %v", err)
+	}
+	if repo.districtBatches != 1 {
+		t.Fatalf("repository queried %d times, want 1", repo.districtBatches)
+	}
+	for _, tc := range []struct {
+		codes []string
+		bad   string
+	}{
+		{[]string{"32.16.09", "32.16", "32.16.99"}, "32.16"},
+		{[]string{"32.16.09", "32.16.99"}, "32.16.99"},
+		{[]string{"99.99.99", "32.16.09"}, "99.99.99"},
+		{[]string{"32.16.09", "\xff"}, "\xff"},
+	} {
+		err := svc.ValidateDistricts(context.Background(), tc.codes)
+		var invalid *domain.InvalidRegionCodeError
+		if !errors.Is(err, domain.ErrRegionNotDistrict) || !errors.As(err, &invalid) || invalid.Code != tc.bad {
+			t.Errorf("%v: err = %v, want InvalidRegionCodeError{%q}", tc.codes, err, tc.bad)
+		}
+	}
+	// Malformed codes are rejected before touching the database.
+	before := repo.districtBatches
+	_ = svc.ValidateDistricts(context.Background(), []string{"not-a-code"})
+	if repo.districtBatches != before {
+		t.Fatal("malformed code reached the repository")
+	}
+	if err := svc.ValidateDistricts(context.Background(), nil); err != nil {
+		t.Fatalf("empty list: %v", err)
 	}
 }

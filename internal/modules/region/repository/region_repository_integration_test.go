@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -95,6 +96,15 @@ func TestRegionRepositorySearchAndChildren(t *testing.T) {
 	}
 	if _, found2, err := repo.FindByCode(ctx, "99.99.99"); err != nil || found2 {
 		t.Fatalf("find unknown: %v %v", found2, err)
+	}
+
+	districts, err := repo.ActiveDistrictCodes(ctx, []string{"32.16.09", "32.16", "32", "99.99.99", "15.71.07"})
+	if err != nil {
+		t.Fatalf("active district codes: %v", err)
+	}
+	slices.Sort(districts)
+	if !slices.Equal(districts, []string{"15.71.07", "32.16.09"}) {
+		t.Fatalf("active district codes = %v, want only the two districts", districts)
 	}
 
 	all, err := repo.ActiveRegions(ctx)
