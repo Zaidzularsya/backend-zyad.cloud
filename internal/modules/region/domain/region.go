@@ -60,3 +60,11 @@ func Normalize(level Level, name string) string {
 	}
 	return out
 }
+
+// RegionWithAncestors adalah wilayah beserta nama kab/kota dan provinsi induknya (untuk disambiguasi).
+// RegencyName kosong untuk level province/regency; ProvinceName kosong untuk level province.
+type RegionWithAncestors struct {
+	Region
+	RegencyName  string
+	ProvinceName string
+}

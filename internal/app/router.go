@@ -9,6 +9,7 @@ import (
 
 	corehttp "zyad.cloud/internal/core/http"
 	"zyad.cloud/internal/core/middleware"
+	"zyad.cloud/internal/modules/region"
 	"zyad.cloud/internal/modules/social"
 	"zyad.cloud/internal/platform/storage"
 
@@ -167,6 +168,8 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	// Social: public referral endpoints on the plain api group (no auth, no tenant host);
 	// /social/me/* on protected without tenant middleware (data is keyed by user).
 	social.RegisterRoutes(api, protected, deps.SocialHandlers)
+	// Regions: public reference data (browse/search/resolve) on the plain api group.
+	region.RegisterRoutes(api, deps.RegionHandlers)
 	if deps.NotificationTemplateHandler != nil {
 		deps.NotificationTemplateHandler.RegisterRoutes(protected)
 	}

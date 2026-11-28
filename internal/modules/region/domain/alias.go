@@ -10,15 +10,17 @@ const (
 
 // provinceAliases memetakan nama (sudah dinormalisasi) ke nama kanonik dataset.
 var provinceAliases = map[string]string{
-	"west java":                         "jawa barat",
-	"east java":                         "jawa timur",
-	"central java":                      "jawa tengah",
-	"special region of yogyakarta":      "daerah istimewa yogyakarta",
-	"di yogyakarta":                     "daerah istimewa yogyakarta",
-	"yogyakarta":                        "daerah istimewa yogyakarta",
-	"dki jakarta":                       "dki jakarta",
-	"jakarta":                           "dki jakarta",
-	"special capital region of jakarta": "dki jakarta",
+	"west java":                    "jawa barat",
+	"east java":                    "jawa timur",
+	"central java":                 "jawa tengah",
+	"special region of yogyakarta": "daerah istimewa yogyakarta",
+	"di yogyakarta":                "daerah istimewa yogyakarta",
+	"yogyakarta":                   "daerah istimewa yogyakarta",
+	// Dataset Kepmendagri 2025 memakai nama lengkap "Daerah Khusus Ibukota Jakarta".
+	"dki jakarta":                       "daerah khusus ibukota jakarta",
+	"jakarta":                           "daerah khusus ibukota jakarta",
+	"daerah khusus jakarta":             "daerah khusus ibukota jakarta",
+	"special capital region of jakarta": "daerah khusus ibukota jakarta",
 	"banten":                            "banten",
 	"bali":                              "bali",
 }

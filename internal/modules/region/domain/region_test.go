@@ -72,3 +72,12 @@ func TestRegencyAliasSuffix(t *testing.T) {
 		t.Fatalf("got %q %v", got, ok)
 	}
 }
+
+// Alias canonical names must equal the dataset's normalized province names.
+func TestProvinceAliasJakartaMatchesDatasetName(t *testing.T) {
+	for _, in := range []string{"dki jakarta", "jakarta", "special capital region of jakarta"} {
+		if got, ok := ResolveProvinceAlias(in); !ok || got != Normalize(LevelProvince, "Daerah Khusus Ibukota Jakarta") {
+			t.Errorf("ResolveProvinceAlias(%q)=%q %v", in, got, ok)
+		}
+	}
+}
