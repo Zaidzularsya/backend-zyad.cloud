@@ -11,6 +11,7 @@ import (
 	organizationservice "zyad.cloud/internal/modules/organization/service"
 	productrepo "zyad.cloud/internal/modules/product/repository"
 	receivabledomain "zyad.cloud/internal/modules/receivable/domain"
+	regiondomain "zyad.cloud/internal/modules/region/domain"
 	"zyad.cloud/internal/platform/database"
 )
 
@@ -84,6 +85,12 @@ func registerDomainQuotaMeters(reg *organizationservice.QuotaMeterRegistry, db *
 		WHERE organization_id = $1 AND deleted_at IS NULL AND type IN ('subdomain', 'custom')`})
 }
 
+// registerRegionQuotaMeters registers the service-area meter: every stored district
+// (social.max_service_areas, a standing cap whose absent-row default is 10).
+func registerRegionQuotaMeters(reg *organizationservice.QuotaMeterRegistry, db *database.Pool) {
+	reg.Register(regiondomain.FeatureMaxServiceAreas, scopedCountMeter{db: db, query: `SELECT COUNT(*) FROM organization_service_areas WHERE organization_id = $1`})
+}
+
 // registerMonthlyQuotaMeters registers the meters of the *PerMonth features.
 // They count rows created since periodStart (the first day of the current
 // month in business time, see organizationservice.PeriodStart), so unlike the
@@ -115,6 +122,7 @@ func newQuotaMeterRegistry(db *database.Pool) *organizationservice.QuotaMeterReg
 	registerMonthlyQuotaMeters(meters, db)
 	registerDomainQuotaMeters(meters, db)
 	registerCoreQuotaMeters(meters, db)
+	registerRegionQuotaMeters(meters, db)
 	return meters
 }
 

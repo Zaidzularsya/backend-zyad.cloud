@@ -1,6 +1,14 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	coretenant "zyad.cloud/internal/core/tenant"
+	organizationrepo "zyad.cloud/internal/modules/organization/repository"
 	"zyad.cloud/internal/modules/region"
 	regionhandler "zyad.cloud/internal/modules/region/handler"
 	regionrepo "zyad.cloud/internal/modules/region/repository"
@@ -16,10 +24,42 @@ type regionModule struct {
 	Handlers region.Handlers
 }
 
-func buildRegion(db *database.Pool, redisClient *redis.Client) regionModule {
+// buildRegion wires the region module. limits is the organization QuotaEnforcer (its Limit
+// method applies the social.max_service_areas default of 10).
+func buildRegion(db *database.Pool, redisClient *redis.Client, limits regionservice.LimitReader) regionModule {
 	svc := regionservice.NewRegionService(regionrepo.NewRegionRepository(db))
+	areas := regionservice.NewServiceAreaService(
+		regionrepo.NewServiceAreaRepository(database.NewSharedTenantTransactor(db)),
+		svc,
+		limits,
+	)
 	return regionModule{
-		Service:  svc,
-		Handlers: region.Handlers{Public: regionhandler.NewPublicHandler(svc, redisClient)},
+		Service: svc,
+		Handlers: region.Handlers{
+			Public:   regionhandler.NewPublicHandler(svc, redisClient),
+			Tenant:   regionhandler.NewTenantHandler(areas, redisClient),
+			Platform: regionhandler.NewPlatformHandler(areas, regionOrganizationTenants{orgs: organizationrepo.NewOrganizationRepository(db)}),
+		},
 	}
+}
+
+// regionOrganizationTenants builds the internal tenant context of an organization picked by a
+// platform operator (from the organization row, never from request input).
+type regionOrganizationTenants struct {
+	orgs *organizationrepo.OrganizationRepository
+}
+
+func (t regionOrganizationTenants) TenantContext(ctx context.Context, organizationID string) (coretenant.Context, bool, error) {
+	org, err := t.orgs.FindByID(ctx, organizationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return coretenant.Context{}, false, nil
+	}
+	if err != nil {
+		return coretenant.Context{}, false, fmt.Errorf("load organization: %w", err)
+	}
+	tc, err := internalTenantContext(org)
+	if err != nil {
+		return coretenant.Context{}, false, err
+	}
+	return tc, true, nil
 }

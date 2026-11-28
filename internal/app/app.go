@@ -161,7 +161,6 @@ func New(ctx context.Context) (*App, error) {
 		Verifier:     socialEmailVerifier{users: authRepo},
 	})
 	authService.SetSignupHooks(socialSignupHooks{attribution: socialMod.Attribution, log: log})
-	regionMod := buildRegion(db, redisClient)
 	userRepo := userrepo.NewUserRepository(db)
 	userService := userservice.NewUserService(userRepo)
 	if err := userService.Configure(cfg); err != nil {
@@ -236,6 +235,8 @@ func New(ctx context.Context) (*App, error) {
 		organizationEntitlementRuntimeService,
 		organizationservice.WithOrganizationTypeResolver(organizationrepo.NewOrganizationRepository(db)),
 	)
+	// Region: the service-area cap comes from the same QuotaEnforcer as other quotas.
+	regionMod := buildRegion(db, redisClient, newCRMQuotaEnforcer(entitlementGuard, db))
 	organizationSelfService := organizationservice.NewSelfService(
 		organizationrepo.NewSelfRepository(db),
 		organizationservice.NewMembershipService(

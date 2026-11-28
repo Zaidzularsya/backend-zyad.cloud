@@ -12,6 +12,7 @@ import (
 
 	coreerrors "zyad.cloud/internal/core/errors"
 	catalogdomain "zyad.cloud/internal/modules/catalog/domain"
+	organization "zyad.cloud/internal/modules/organization"
 	"zyad.cloud/internal/modules/organization/model"
 )
 
@@ -49,7 +50,8 @@ func NewQuotaEnforcer(guard *EntitlementGuard, presence EntitlementPresenceFinde
 // FEATURE_NOT_ENABLED when the feature is not entitled, and nil otherwise.
 // Platform organizations are bypassed. For the keys in
 // uncappedWhenAbsentQuotaKeys an organization with no entitlement row is
-// uncapped (nil); a row with enabled=false still yields FEATURE_NOT_ENABLED.
+// uncapped (nil); for the keys in defaultLimitWhenAbsent it is capped at the
+// default. A row with enabled=false still yields FEATURE_NOT_ENABLED.
 func (e *QuotaEnforcer) RequireRoom(ctx context.Context, organizationID, featureKey string) error {
 	featureKey = strings.TrimSpace(featureKey)
 	// Platform organizations are exempt from every limit: return before any
@@ -65,12 +67,14 @@ func (e *QuotaEnforcer) RequireRoom(ctx context.Context, organizationID, feature
 	if !ok {
 		return quotaConfigError(fmt.Sprintf("quota meter for %s is not registered", featureKey))
 	}
-	if IsUncappedWhenAbsent(featureKey) {
-		absent, err := e.entitlementAbsent(ctx, organizationID, featureKey)
+	defaultLimit, hasDefault := DefaultLimitWhenAbsent(featureKey)
+	absent := false
+	if IsUncappedWhenAbsent(featureKey) || hasDefault {
+		absent, err = e.entitlementAbsent(ctx, organizationID, featureKey)
 		if err != nil {
 			return err
 		}
-		if absent {
+		if absent && !hasDefault {
 			return nil
 		}
 	}
@@ -90,7 +94,51 @@ func (e *QuotaEnforcer) RequireRoom(ctx context.Context, organizationID, feature
 	if err != nil {
 		return err
 	}
+	if absent {
+		if used+1 > defaultLimit {
+			return organization.QuotaExceededError()
+		}
+		return nil
+	}
 	return e.guard.RequireQuotaValue(ctx, organizationID, featureKey, "limit", used, 1)
+}
+
+// Limit returns the organization's cap for featureKey without counting usage;
+// nil means unlimited. Platform organizations are unlimited. With no effective
+// entitlement row the key's default applies (DefaultLimitWhenAbsent), keys in
+// uncappedWhenAbsentQuotaKeys are unlimited, and any other key is
+// FEATURE_NOT_ENABLED. A row with enabled=false is FEATURE_NOT_ENABLED; a row
+// without a "limit" is unlimited.
+func (e *QuotaEnforcer) Limit(ctx context.Context, organizationID, featureKey string) (*int64, error) {
+	featureKey = strings.TrimSpace(featureKey)
+	isPlatform, err := e.guard.IsPlatformOrganization(ctx, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	if isPlatform {
+		return nil, nil
+	}
+	if e.presence == nil {
+		return nil, quotaConfigError("entitlement presence finder is not configured")
+	}
+	ent, err := e.presence.FindEffective(ctx, strings.TrimSpace(organizationID), featureKey, e.now().UTC())
+	if errors.Is(err, pgx.ErrNoRows) {
+		if limit, ok := DefaultLimitWhenAbsent(featureKey); ok {
+			return &limit, nil
+		}
+		if IsUncappedWhenAbsent(featureKey) {
+			return nil, nil
+		}
+		return nil, organization.FeatureNotEnabledError()
+	}
+	if err != nil {
+		return nil, coreerrors.Wrap("ENTITLEMENT_EVALUATION_FAILED",
+			"failed to evaluate organization entitlement", http.StatusInternalServerError, err)
+	}
+	if enabled, ok := ent.Limits["enabled"].(bool); ok && !enabled {
+		return nil, organization.FeatureNotEnabledError()
+	}
+	return guardLimit(ent.Limits, "limit")
 }
 
 func (e *QuotaEnforcer) entitlementAbsent(ctx context.Context, organizationID, featureKey string) (bool, error) {

@@ -382,6 +382,20 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		deps.SocialHandlers.Tenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
 	}
 
+	// Service areas (Area Layanan): same tenant rules as social settings, no entitlement gate
+	// (the cap is enforced by the service). Reading is open to every tenant member.
+	if deps.RegionHandlers.Tenant != nil {
+		serviceAreaGroup := protected.Group("/app/service-areas")
+		serviceAreaGroup.Use(
+			middleware.RequireActiveTenant(),
+			middleware.RequireCustomerOrPlatformTenant(),
+		)
+		deps.RegionHandlers.Tenant.RegisterRoutes(serviceAreaGroup, deps.PermissionChecker)
+	}
+	if deps.RegionHandlers.Platform != nil {
+		deps.RegionHandlers.Platform.RegisterRoutes(protected, deps.PermissionChecker)
+	}
+
 	registerMikrotikRoutes(protected, deps)
 
 	// Katalog produk tenant (dipakai quotation CRM dan invoice receivable). Aturan tenant sama

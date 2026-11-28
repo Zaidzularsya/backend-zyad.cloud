@@ -9,6 +9,11 @@ import (
 // Handlers are the HTTP entry points of the region module; nil ones are skipped.
 type Handlers struct {
 	Public *handler.PublicHandler
+	// Tenant is mounted by the router on /app/service-areas with tenant middleware.
+	Tenant *handler.TenantHandler
+	// Platform is mounted by the router on the authenticated group
+	// (/platform/organizations/:id/service-areas).
+	Platform *handler.PlatformHandler
 }
 
 // RegisterRoutes mounts the public region routes on the plain api group (no auth, no tenant host).

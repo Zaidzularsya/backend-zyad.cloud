@@ -876,6 +876,106 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/organizations/{id}/service-areas:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationID"
+    get:
+      summary: Get an organization's service area
+      operationId: getPlatformOrganizationServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Same response as `GET /app/service-areas` for the organization in the
+        path. Platform organization context and `platform.organization.manage`
+        required.
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "403":
+          description: Platform organization context or permission is missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Organization was not found (`ORGANIZATION_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The `id` is not a UUID (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Replace an organization's service area
+      operationId: replacePlatformOrganizationServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Same rules as `PUT /app/service-areas`, including the limit (raise it
+        through the entitlement override, not here); audited with the
+        operator as actor. Platform organization context and
+        `platform.organization.manage` required. Not rate limited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceServiceAreasRequest"
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "403":
+          description: Platform organization context or permission is missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Organization was not found (`ORGANIZATION_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >
+            `REGION_INVALID` (a code is not an existing active district;
+            `data.region_code` names it), `SERVICE_AREA_LIMIT_EXCEEDED` (the
+            new count is above the limit and larger than the current count;
+            `data.limit` holds the limit), or `VALIDATION_ERROR` (`id` not a UUID, body not
+            `{region_codes: [...]}`, more than 1000 codes, or a code longer
+            than 32 characters)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/platform/organizations/{id}/impersonate:
     parameters:
       - $ref: "#/components/parameters/OrganizationID"
@@ -9992,6 +10092,113 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/app/service-areas:
+    get:
+      summary: Get the tenant service area (Area Layanan)
+      operationId: getServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Districts the organization serves, with `used`, `limit` (`null` =
+        unlimited) and `over_limit` (`used > limit`, e.g. after a grant
+        expired). An empty list means no service area yet. Any member of the
+        tenant may read. Tenant: customer or platform organization.
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (tenant not active, wrong organization type, or `FEATURE_NOT_ENABLED` when an explicit entitlement row disables the key)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Replace the tenant service area
+      operationId: replaceServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Replaces the whole list (idempotent). Every code must be an active
+        district (`32.16.09`). Permission: `service_area.manage`.
+        Rate limit: 30 per hour per organization (`429 RATE_LIMITED`).
+        The limit is the `social.max_service_areas` entitlement; with no
+        effective entitlement row (none, expired or inactive) it is 10.
+        Platform organizations are unlimited (`limit: null`). When the
+        organization already holds as many districts as the limit or more,
+        a replace is accepted as long as the new count does not grow
+        (removing or swapping districts), so a tenant left over the limit
+        can still shrink. Duplicates are ignored. The change is audited
+        (`audit_logs` module `region`, event `service_areas_replaced`,
+        metadata `{before, after}`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceServiceAreasRequest"
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (missing `service_area.manage`, tenant not active, or `FEATURE_NOT_ENABLED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >
+            `REGION_INVALID` (a code is not an existing active district;
+            `data.region_code` names it), `SERVICE_AREA_LIMIT_EXCEEDED` (the
+            new count is above the limit and larger than the current count;
+            `data.limit` holds the limit), or `VALIDATION_ERROR` (body not
+            `{region_codes: [...]}`, more than 1000 codes, or a code longer
+            than 32 characters)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/social/me/attribution:
     get:
       summary: Own referral code, share link and totals
@@ -16924,6 +17131,48 @@ components:
                         format: double
                         minimum: 0
                         maximum: 1
+    ReplaceServiceAreasRequest:
+      type: object
+      required: [region_codes]
+      properties:
+        region_codes:
+          type: array
+          maxItems: 1000
+          description: District codes; an empty array clears the service area
+          items:
+            type: string
+            maxLength: 32
+            example: "32.16.09"
+    ServiceAreaEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [items, used, limit, over_limit]
+          properties:
+            items:
+              type: array
+              description: Districts with regency and province names, ordered by province, regency and name
+              items:
+                $ref: "#/components/schemas/RegionItem"
+            used:
+              type: integer
+              example: 3
+            limit:
+              type: integer
+              format: int64
+              nullable: true
+              description: Null = unlimited (platform organization or a grant without a limit)
+              example: 10
+            over_limit:
+              type: boolean
+              description: True when used > limit; only shrinking or swapping is accepted then
     AttributionVisitRequest:
       type: object
       required: [code]

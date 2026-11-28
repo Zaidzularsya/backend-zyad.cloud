@@ -137,6 +137,7 @@ type Dependencies struct {
 	PublicHostResolver               middleware.PublicHostResolver
 	// SocialHandlers: /public/referrals, /public/attribution/visits and /social/me/*.
 	SocialHandlers social.Handlers
-	// RegionHandlers: /public/regions (browse, search, resolve).
+	// RegionHandlers: /public/regions (browse, search, resolve), /app/service-areas and
+	// /platform/organizations/:id/service-areas.
 	RegionHandlers region.Handlers
 }

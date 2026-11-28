@@ -108,6 +108,11 @@ func (s *EntitlementSummaryService) Summary(ctx context.Context, organizationID 
 			if err := s.fill(ctx, organizationID, def, ent, &item); err != nil {
 				return nil, err
 			}
+		} else if limit, ok := DefaultLimitWhenAbsent(def.Key); ok && def.ValueType == "integer" {
+			// Same rule as QuotaEnforcer.Limit: no row = the key's default cap.
+			if err := s.fillQuota(ctx, organizationID, def, limit, &item); err != nil {
+				return nil, err
+			}
 		} else if IsUncappedWhenAbsent(def.Key) {
 			// Same rule as QuotaEnforcer.RequireRoom: no row for a new quota key = uncapped.
 			item.State = SummaryStateUnlimited
@@ -139,8 +144,13 @@ func (s *EntitlementSummaryService) fill(ctx context.Context, organizationID str
 		item.State = SummaryStateUnlimited
 		return nil
 	}
+	return s.fillQuota(ctx, organizationID, def, *limit, item)
+}
+
+// fillQuota reports a capped item with its usage.
+func (s *EntitlementSummaryService) fillQuota(ctx context.Context, organizationID string, def catalogdomain.FeatureDef, limit int64, item *dto.EntitlementSummaryItem) error {
 	item.State = SummaryStateQuota
-	item.Limit = limit
+	item.Limit = &limit
 	meter, ok := s.meters.Get(def.Key)
 	if !ok {
 		return nil
@@ -157,12 +167,12 @@ func (s *EntitlementSummaryService) fill(ctx context.Context, organizationID str
 			"feature_key", def.Key, "organization_id", organizationID, "error", err)
 		return nil
 	}
-	remaining := *limit - used
+	remaining := limit - used
 	if remaining < 0 {
 		remaining = 0
 	}
 	item.Used = &used
 	item.Remaining = &remaining
-	item.AtLimit = used >= *limit
+	item.AtLimit = used >= limit
 	return nil
 }
