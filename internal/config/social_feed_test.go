@@ -32,3 +32,21 @@ func TestLoadSocialFeedDefaults(t *testing.T) {
 		t.Fatalf("Feed = %+v", f)
 	}
 }
+
+func TestSocialFeedConfigValidateMediaBaseURL(t *testing.T) {
+	base := SocialFeedConfig{Enabled: true, LinkSecret: "s"}
+	base.Storage.Endpoint, base.Storage.Bucket, base.Storage.AccessKey, base.Storage.SecretKey = "e", "b", "a", "k"
+	for _, bad := range []string{"media.example.test/v/dev", "http://m.example.test/v/dev", "https://m.example.test", "https://m.example.test/", "https:///v/dev"} {
+		c := base
+		c.MediaBaseURL = bad
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "SOCIAL_MEDIA_BASE_URL") {
+			t.Fatalf("MediaBaseURL %q: err = %v, want SOCIAL_MEDIA_BASE_URL error", bad, err)
+		}
+	}
+	ok := base
+	ok.MediaBaseURL = "https://m.example.test/v/dev/"
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid base URL rejected: %v", err)
+	}
+}

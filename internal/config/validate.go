@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -215,6 +216,12 @@ func (c SocialFeedConfig) Validate() error {
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("SOCIAL_FEED_ENABLED=true requires: %s", strings.Join(missing, ", "))
+	}
+	// Signed photo URLs embed the base path in the secure_link hash, so it must
+	// be an absolute https URL with a path (e.g. https://media.example/v/dev).
+	u, err := url.Parse(strings.TrimSpace(c.MediaBaseURL))
+	if err != nil || u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") == "" {
+		return fmt.Errorf("SOCIAL_MEDIA_BASE_URL must be an absolute https URL with a path")
 	}
 	return nil
 }
