@@ -71,10 +71,26 @@ func (h *FeedHandler) chain(first gin.HandlerFunc, mid []gin.HandlerFunc, last g
 	return append(out, last)
 }
 
-// writeLimits returns the per-IP and per-user buckets for one action, keyed
+// writeLimits returns the per-IP and per-user buckets for one action.
+func (h *FeedHandler) writeLimits(action string, userLimit int) []gin.HandlerFunc {
+	return h.limiter().limits(action, userLimit, feedWriteWindow)
+}
+
+func (h *FeedHandler) limiter() writeLimiter {
+	return writeLimiter{counter: h.counter, ages: h.ages, now: h.now}
+}
+
+// writeLimiter builds the shared write rate limits of the feed endpoints.
+type writeLimiter struct {
+	counter middleware.RateCounter
+	ages    AccountAges
+	now     func() time.Time
+}
+
+// limits returns the per-IP and per-user buckets for one action, keyed
 // rl:social:feed:<action>:{ip,user}:. Young accounts share the user bucket at
 // half the limit.
-func (h *FeedHandler) writeLimits(action string, userLimit int) []gin.HandlerFunc {
+func (l writeLimiter) limits(action string, userLimit int, window time.Duration) []gin.HandlerFunc {
 	prefix := "rl:social:feed:" + action + ":"
 	userKey := func(c *gin.Context) string {
 		if user, ok := middleware.AuthenticatedUserFromContext(c); ok && user.ID != "" {
@@ -82,12 +98,12 @@ func (h *FeedHandler) writeLimits(action string, userLimit int) []gin.HandlerFun
 		}
 		return "unknown"
 	}
-	perIP := middleware.RateLimit(h.counter, prefix+"ip:", ipLimitFactor*userLimit, feedWriteWindow,
+	perIP := middleware.RateLimit(l.counter, prefix+"ip:", ipLimitFactor*userLimit, window,
 		func(c *gin.Context) string { return c.ClientIP() })
-	full := middleware.RateLimit(h.counter, prefix+"user:", userLimit, feedWriteWindow, userKey)
-	half := middleware.RateLimit(h.counter, prefix+"user:", userLimit/2, feedWriteWindow, userKey)
+	full := middleware.RateLimit(l.counter, prefix+"user:", userLimit, window, userKey)
+	half := middleware.RateLimit(l.counter, prefix+"user:", userLimit/2, window, userKey)
 	perUser := func(c *gin.Context) {
-		if h.counter != nil && h.isNewAccount(c) {
+		if l.counter != nil && l.isNewAccount(c) {
 			half(c)
 			return
 		}
@@ -97,20 +113,20 @@ func (h *FeedHandler) writeLimits(action string, userLimit int) []gin.HandlerFun
 }
 
 // isNewAccount fails open (full limit) when the age cannot be read.
-func (h *FeedHandler) isNewAccount(c *gin.Context) bool {
-	if h.ages == nil {
+func (l writeLimiter) isNewAccount(c *gin.Context) bool {
+	if l.ages == nil {
 		return false
 	}
 	user, ok := middleware.AuthenticatedUserFromContext(c)
 	if !ok || user.ID == "" {
 		return false
 	}
-	created, err := h.ages.UserCreatedAt(c.Request.Context(), user.ID)
+	created, err := l.ages.UserCreatedAt(c.Request.Context(), user.ID)
 	if err != nil {
 		slog.WarnContext(c.Request.Context(), "social account age lookup failed, using full rate limit", "error", err)
 		return false
 	}
-	return h.now().Sub(created) < newAccountAge
+	return l.now().Sub(created) < newAccountAge
 }
 
 func (h *FeedHandler) CreateUpload(c *gin.Context) {

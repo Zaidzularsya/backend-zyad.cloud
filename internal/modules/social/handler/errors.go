@@ -40,6 +40,9 @@ var domainErrors = []struct {
 	{domain.ErrFeedScopeUnsupported, "FEED_SCOPE_UNSUPPORTED", "Jenis feed belum tersedia.", http.StatusUnprocessableEntity},
 	{domain.ErrMediaQuotaExceeded, "MEDIA_QUOTA_EXCEEDED", "Kuota penyimpanan foto Anda sudah penuh.", http.StatusUnprocessableEntity},
 	{domain.ErrMediaStorageFull, "MEDIA_STORAGE_FULL", "Penyimpanan foto sedang penuh. Coba lagi nanti.", http.StatusServiceUnavailable},
+	{domain.ErrCommentInvalid, "COMMENT_INVALID", "Komentar harus 1 sampai 1000 karakter.", http.StatusUnprocessableEntity},
+	{domain.ErrCommentParentInvalid, "COMMENT_PARENT_INVALID", "Komentar yang dibalas tidak valid.", http.StatusUnprocessableEntity},
+	{domain.ErrCommentNotFound, "COMMENT_NOT_FOUND", "Komentar tidak ditemukan.", http.StatusNotFound},
 	{domain.ErrPostNotFound, "POST_NOT_FOUND", "Postingan tidak ditemukan.", http.StatusNotFound},
 }
 

@@ -10,9 +10,9 @@ import (
 
 func TestBuildSocialFeedRespectsFlag(t *testing.T) {
 	// Flag off: no handler and no S3 provider, even with empty SOCIAL_STORAGE_*.
-	h, err := buildSocialFeed(nil, nil, config.SocialFeedConfig{})
-	if err != nil || h != nil {
-		t.Fatalf("flag off: handler=%v err=%v", h, err)
+	h, ih, err := buildSocialFeed(nil, nil, config.SocialFeedConfig{})
+	if err != nil || h != nil || ih != nil {
+		t.Fatalf("flag off: handler=%v interactions=%v err=%v", h, ih, err)
 	}
 
 	on := config.SocialFeedConfig{
@@ -21,14 +21,14 @@ func TestBuildSocialFeedRespectsFlag(t *testing.T) {
 		MediaBaseURL: "https://media.example.test/v/dev", LinkSecret: "s",
 		UserQuotaBytes: 1 << 30, TotalCapBytes: 5 << 30,
 	}
-	h, err = buildSocialFeed(nil, nil, on)
-	if err != nil || h == nil {
-		t.Fatalf("flag on: handler=%v err=%v", h, err)
+	h, ih, err = buildSocialFeed(nil, nil, on)
+	if err != nil || h == nil || ih == nil {
+		t.Fatalf("flag on: handler=%v interactions=%v err=%v", h, ih, err)
 	}
 
 	broken := on
 	broken.Storage.Bucket = ""
-	if _, err := buildSocialFeed(nil, nil, broken); err == nil {
+	if _, _, err := buildSocialFeed(nil, nil, broken); err == nil {
 		t.Fatal("flag on with incomplete storage must fail")
 	}
 }

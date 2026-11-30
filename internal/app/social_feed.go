@@ -21,13 +21,13 @@ import (
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
 // and no social S3 provider (SOCIAL_STORAGE_* may be empty). The social
 // storage is its own S3Provider, separate from the tenant asset storage.
-func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig) (*socialhandler.FeedHandler, error) {
+func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, error) {
 	if !cfg.Enabled {
-		return nil, nil
+		return nil, nil, nil
 	}
 	provider, err := newSocialFeedStorage(cfg.Storage)
 	if err != nil {
-		return nil, fmt.Errorf("social feed storage: %w", err)
+		return nil, nil, fmt.Errorf("social feed storage: %w", err)
 	}
 	var idem socialservice.IdempotencyStore
 	var counter middleware.RateCounter
@@ -44,7 +44,10 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 		socialservice.FeedLimits{UserQuotaBytes: cfg.UserQuotaBytes, TotalCapBytes: cfg.TotalCapBytes},
 		time.Now,
 	)
-	return socialhandler.NewFeedHandler(svc, counter, socialAccountAges{db: db}), nil
+	// Task 8 replaces the nil sink (no-op) with the event recorder.
+	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), nil, time.Now)
+	ages := socialAccountAges{db: db}
+	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), nil
 }
 
 // newSocialFeedStorage always signs Content-Length: quota and the bucket cap
