@@ -1,0 +1,224 @@
+package repository
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"zyad.cloud/internal/modules/social/domain"
+	"zyad.cloud/internal/platform/database"
+)
+
+// visiblePostSQL is the single visibility rule for posts (feed, detail, like,
+// comment). Aliases: p = social_posts, u = users (the author). Block/mute (3b-2)
+// and suspend (3c) rules are added here only.
+const visiblePostSQL = "p.status = 'published' AND p.deleted_at IS NULL AND u.status = 'active'"
+
+const postViewSelect = `
+	SELECT p.id::text, p.author_user_id::text, p.body, p.status, p.failure_reason, p.like_count, p.comment_count,
+	       p.created_at, p.published_at, p.deleted_at, p.deleted_by::text,
+	       u.name, u.username, up.avatar_url,
+	       EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id = p.id AND l.user_id = $1::uuid)
+	FROM social_posts p
+	JOIN users u ON u.id = p.author_user_id
+	LEFT JOIN user_profiles up ON up.user_id = u.id`
+
+// PostRepository reads/writes social_posts (global table, no RLS).
+type PostRepository struct {
+	db *database.Pool
+}
+
+func NewPostRepository(db *database.Pool) *PostRepository {
+	return &PostRepository{db: db}
+}
+
+type CreatePostInput struct {
+	AuthorID string
+	Body     string
+	MediaIDs []string
+	Now      time.Time
+}
+
+// Create inserts the post, attaches the media and snapshots the author's
+// region in one transaction. Media must be owned by the author, still
+// uploading and not yet attached; otherwise ErrMediaInvalid and nothing is kept.
+func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain.Post, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return domain.Post{}, err
+	}
+	defer tx.Rollback(context.Background())
+
+	status, published := domain.PostPublished, &in.Now
+	if len(in.MediaIDs) > 0 {
+		status, published = domain.PostProcessing, nil
+	}
+	var p domain.Post
+	err = tx.QueryRow(ctx, `
+		INSERT INTO social_posts (author_user_id, body, status, created_at, published_at)
+		VALUES ($1::uuid, $2, $3, $4, $5)
+		RETURNING id::text, author_user_id::text, body, status, failure_reason, like_count, comment_count,
+		          created_at, published_at, deleted_at, deleted_by::text`,
+		in.AuthorID, in.Body, status, in.Now, published).
+		Scan(&p.ID, &p.AuthorUserID, &p.Body, &p.Status, &p.FailureReason, &p.LikeCount, &p.CommentCount,
+			&p.CreatedAt, &p.PublishedAt, &p.DeletedAt, &p.DeletedBy)
+	if err != nil {
+		return domain.Post{}, fmt.Errorf("insert post: %w", err)
+	}
+	for pos, mediaID := range in.MediaIDs {
+		tag, err := tx.Exec(ctx, `
+			UPDATE social_media_objects SET post_id = $1::uuid, position = $2, status = 'queued'
+			WHERE id = $3::uuid AND owner_user_id = $4::uuid AND status = 'uploading' AND post_id IS NULL`,
+			p.ID, pos, mediaID, in.AuthorID)
+		if err != nil {
+			return domain.Post{}, fmt.Errorf("attach media: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return domain.Post{}, domain.ErrMediaInvalid
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO social_post_regions (post_id, region_code)
+		SELECT $1::uuid, region_code FROM user_profiles WHERE user_id = $2::uuid AND region_code IS NOT NULL`,
+		p.ID, in.AuthorID); err != nil {
+		return domain.Post{}, fmt.Errorf("snapshot region: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Post{}, err
+	}
+	return p, nil
+}
+
+// ListFeed returns the global feed, newest first, after the keyset cursor.
+func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
+	q := postViewSelect + ` WHERE ` + visiblePostSQL
+	args := []any{viewerID}
+	if after != nil {
+		q += ` AND (p.published_at, p.id) < ($2, $3::uuid)`
+		args = append(args, after.At, after.ID)
+	}
+	q += fmt.Sprintf(` ORDER BY p.published_at DESC, p.id DESC LIMIT %d`, limit)
+	return r.listViews(ctx, viewerID, q, args)
+}
+
+// ListByAuthor returns the author's own posts in every status except deleted.
+// The cursor's At is compared against created_at.
+func (r *PostRepository) ListByAuthor(ctx context.Context, authorID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
+	q := postViewSelect + ` WHERE p.author_user_id = $1::uuid AND p.deleted_at IS NULL`
+	args := []any{authorID}
+	if after != nil {
+		q += ` AND (p.created_at, p.id) < ($2, $3::uuid)`
+		args = append(args, after.At, after.ID)
+	}
+	q += fmt.Sprintf(` ORDER BY p.created_at DESC, p.id DESC LIMIT %d`, limit)
+	return r.listViews(ctx, authorID, q, args)
+}
+
+// Get returns a visible post, or the viewer's own processing/failed post.
+func (r *PostRepository) Get(ctx context.Context, postID, viewerID string) (domain.PostView, error) {
+	q := postViewSelect + ` WHERE p.id = $2::uuid AND p.deleted_at IS NULL
+		AND ((` + visiblePostSQL + `) OR (p.author_user_id = $1::uuid AND p.status IN ('processing', 'failed')))`
+	views, err := r.listViews(ctx, viewerID, q, []any{viewerID, postID})
+	if err != nil {
+		return domain.PostView{}, err
+	}
+	if len(views) == 0 {
+		return domain.PostView{}, domain.ErrPostNotFound
+	}
+	return views[0], nil
+}
+
+// IsVisible reports whether the post passes the shared visibility rule.
+func (r *PostRepository) IsVisible(ctx context.Context, postID string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM social_posts p JOIN users u ON u.id = p.author_user_id
+		               WHERE p.id = $1::uuid AND `+visiblePostSQL+`)`, postID).Scan(&ok)
+	return ok, err
+}
+
+// SoftDelete hides the post (author only) and schedules its media for purge.
+func (r *PostRepository) SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	tag, err := tx.Exec(ctx, `
+		UPDATE social_posts SET deleted_at = $3, deleted_by = $2::uuid
+		WHERE id = $1::uuid AND author_user_id = $2::uuid AND deleted_at IS NULL`, postID, actorID, now)
+	if err != nil {
+		return fmt.Errorf("soft delete post: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrPostNotFound
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE social_media_objects SET purge_after = $2 WHERE post_id = $1::uuid AND status <> 'deleted'`,
+		postID, now.Add(MediaPurgeRetention)); err != nil {
+		return fmt.Errorf("schedule media purge: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PostRepository) listViews(ctx context.Context, viewerID, q string, args []any) ([]domain.PostView, error) {
+	rows, err := r.db.Query(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query posts: %w", err)
+	}
+	defer rows.Close()
+	views := []domain.PostView{}
+	ids := []string{}
+	for rows.Next() {
+		var v domain.PostView
+		if err := rows.Scan(&v.ID, &v.AuthorUserID, &v.Body, &v.Status, &v.FailureReason, &v.LikeCount, &v.CommentCount,
+			&v.CreatedAt, &v.PublishedAt, &v.DeletedAt, &v.DeletedBy,
+			&v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.LikedByMe); err != nil {
+			return nil, err
+		}
+		v.Author.ID = v.AuthorUserID
+		v.IsMine = v.AuthorUserID == viewerID
+		v.Photos = []domain.PhotoView{}
+		views = append(views, v)
+		ids = append(ids, v.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return views, nil
+	}
+	photos, err := r.photosFor(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range views {
+		if ph := photos[views[i].ID]; ph != nil {
+			views[i].Photos = ph
+		}
+	}
+	return views, nil
+}
+
+// photosFor loads ready photos per post, ordered by position.
+func (r *PostRepository) photosFor(ctx context.Context, postIDs []string) (map[string][]domain.PhotoView, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT post_id::text, id::text, COALESCE(width, 0), COALESCE(height, 0), key_1080, key_320
+		FROM social_media_objects
+		WHERE post_id = ANY($1::uuid[]) AND status = 'ready' AND key_1080 IS NOT NULL AND key_320 IS NOT NULL
+		ORDER BY post_id, position`, postIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query photos: %w", err)
+	}
+	defer rows.Close()
+	out := map[string][]domain.PhotoView{}
+	for rows.Next() {
+		var postID string
+		var ph domain.PhotoView
+		if err := rows.Scan(&postID, &ph.ID, &ph.Width, &ph.Height, &ph.LargeKey, &ph.ThumbKey); err != nil {
+			return nil, err
+		}
+		out[postID] = append(out[postID], ph)
+	}
+	return out, rows.Err()
+}
