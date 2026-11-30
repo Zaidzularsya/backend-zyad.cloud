@@ -16,6 +16,8 @@ type Handlers struct {
 	Feed *handler.FeedHandler
 	// Interaction (likes, comments) is nil together with Feed.
 	Interaction *handler.InteractionHandler
+	// Event (POST /social/events) is nil together with Feed.
+	Event *handler.EventHandler
 }
 
 // RegisterRoutes mounts public routes on the plain api group and /social/me/* on
@@ -32,5 +34,8 @@ func RegisterRoutes(api, protected *gin.RouterGroup, h Handlers) {
 	}
 	if h.Interaction != nil {
 		h.Interaction.RegisterRoutes(protected)
+	}
+	if h.Event != nil {
+		h.Event.RegisterRoutes(protected)
 	}
 }

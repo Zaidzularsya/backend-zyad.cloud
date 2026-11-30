@@ -52,7 +52,7 @@ type socialConfig struct {
 }
 
 func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
-	feed, interactions, err := buildSocialFeed(db, redisClient, cfg.Feed)
+	feed, interactions, events, err := buildSocialFeed(db, redisClient, cfg.Feed)
 	if err != nil {
 		return socialModule{}, err
 	}
@@ -94,6 +94,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 			Tenant:      socialhandler.NewTenantHandler(settings, invites, staffLinks, redisClient),
 			Feed:        feed,
 			Interaction: interactions,
+			Event:       events,
 		},
 	}, nil
 }

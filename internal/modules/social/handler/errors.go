@@ -43,6 +43,7 @@ var domainErrors = []struct {
 	{domain.ErrCommentInvalid, "COMMENT_INVALID", "Komentar harus 1 sampai 1000 karakter.", http.StatusUnprocessableEntity},
 	{domain.ErrCommentParentInvalid, "COMMENT_PARENT_INVALID", "Komentar yang dibalas tidak valid.", http.StatusUnprocessableEntity},
 	{domain.ErrCommentNotFound, "COMMENT_NOT_FOUND", "Komentar tidak ditemukan.", http.StatusNotFound},
+	{domain.ErrEventInvalid, "EVENT_INVALID", "Event tidak valid.", http.StatusUnprocessableEntity},
 	{domain.ErrPostNotFound, "POST_NOT_FOUND", "Postingan tidak ditemukan.", http.StatusNotFound},
 }
 
