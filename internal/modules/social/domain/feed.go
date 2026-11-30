@@ -1,0 +1,265 @@
+package domain
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	MaxPostBodyRunes    = 2000
+	MaxCommentBodyRunes = 1000
+	MaxPhotosPerPost    = 4
+	MaxPhotoBytes       = 10 << 20
+	MaxEventsPerBatch   = 100
+)
+
+// Post statuses (social_posts.status).
+const (
+	PostProcessing = "processing"
+	PostPublished  = "published"
+	PostFailed     = "failed"
+)
+
+// Media object statuses (social_media_objects.status).
+const (
+	MediaUploading  = "uploading"
+	MediaQueued     = "queued"
+	MediaProcessing = "processing"
+	MediaReady      = "ready"
+	MediaFailed     = "failed"
+	MediaDeleted    = "deleted"
+)
+
+var (
+	ErrPostEmpty            = errors.New("post has no text and no photo")
+	ErrPostBodyTooLong      = errors.New("post body too long")
+	ErrTooManyPhotos        = errors.New("too many photos")
+	ErrUnsupportedMediaType = errors.New("unsupported media type")
+	ErrMediaTooLarge        = errors.New("media size out of range")
+	ErrMediaInvalid         = errors.New("media invalid")
+	ErrMediaQuotaExceeded   = errors.New("media quota exceeded")
+	ErrMediaStorageFull     = errors.New("media storage full")
+	ErrPostNotFound         = errors.New("post not found")
+	ErrCommentInvalid       = errors.New("comment invalid")
+	ErrCommentParentInvalid = errors.New("comment parent invalid")
+	ErrCommentNotFound      = errors.New("comment not found")
+	ErrFeedScopeUnsupported = errors.New("feed scope unsupported")
+	ErrCursorInvalid        = errors.New("cursor invalid")
+	ErrEventInvalid         = errors.New("event invalid")
+)
+
+// Post mirrors social_posts.
+type Post struct {
+	ID            string
+	AuthorUserID  string
+	Body          string
+	Status        string
+	FailureReason *string
+	LikeCount     int
+	CommentCount  int
+	CreatedAt     time.Time
+	PublishedAt   *time.Time
+	DeletedAt     *time.Time
+	DeletedBy     *string
+}
+
+// MediaObject mirrors social_media_objects.
+type MediaObject struct {
+	ID            string
+	OwnerUserID   string
+	Kind          string
+	Status        string
+	SourceKey     *string
+	ContentType   *string
+	DeclaredBytes *int64
+	SizeBytes     int64
+	Key1080       *string
+	Key320        *string
+	Width         *int
+	Height        *int
+	PostID        *string
+	Position      *int
+	Attempts      int
+	LeaseUntil    *time.Time
+	NextAttemptAt *time.Time
+	Error         *string
+	CreatedAt     time.Time
+	ProcessedAt   *time.Time
+	DeletedAt     *time.Time
+	PurgeAfter    *time.Time
+}
+
+// ReadyMedia is the processed result of one photo, handed from the worker to
+// the repository.
+type ReadyMedia struct {
+	LargeKey, ThumbKey string
+	Width, Height      int
+	SizeBytes          int64
+}
+
+// Comment mirrors social_comments.
+type Comment struct {
+	ID              string
+	PostID          string
+	AuthorUserID    string
+	ParentCommentID *string
+	Body            string
+	ReplyCount      int
+	CreatedAt       time.Time
+	DeletedAt       *time.Time
+	DeletedBy       *string
+}
+
+type AuthorView struct {
+	ID        string
+	Name      string
+	Username  *string
+	AvatarURL *string
+}
+
+// PhotoView carries storage keys; the delivery layer turns them into signed URLs.
+type PhotoView struct {
+	ID            string
+	Width, Height int
+	LargeKey      string
+	ThumbKey      string
+}
+
+type PostView struct {
+	Post
+	Author    AuthorView
+	Photos    []PhotoView
+	LikedByMe bool
+	IsMine    bool
+}
+
+type CommentView struct {
+	Comment
+	Author  AuthorView
+	Replies []CommentView
+	IsMine  bool
+	Deleted bool
+}
+
+// Event is one feed impression/interaction record.
+type Event struct {
+	UserID    *string
+	PostID    string
+	Type      string
+	Surface   string
+	DwellMS   *int
+	CreatedAt time.Time
+}
+
+// NormalizePostBody trims body and validates it against the photo count.
+func NormalizePostBody(body string, photoCount int) (string, error) {
+	if photoCount > MaxPhotosPerPost {
+		return "", ErrTooManyPhotos
+	}
+	body = strings.TrimSpace(body)
+	if utf8.RuneCountInString(body) > MaxPostBodyRunes {
+		return "", ErrPostBodyTooLong
+	}
+	if body == "" && photoCount == 0 {
+		return "", ErrPostEmpty
+	}
+	return body, nil
+}
+
+// NormalizeCommentBody trims body; it must be 1..MaxCommentBodyRunes runes.
+func NormalizeCommentBody(body string) (string, error) {
+	body = strings.TrimSpace(body)
+	n := utf8.RuneCountInString(body)
+	if n == 0 || n > MaxCommentBodyRunes {
+		return "", ErrCommentInvalid
+	}
+	return body, nil
+}
+
+// PhotoExtension maps a declared content type to a file extension and checks
+// the declared size (1..MaxPhotoBytes).
+func PhotoExtension(contentType string, size int64) (string, error) {
+	var ext string
+	switch contentType {
+	case "image/jpeg":
+		ext = "jpg"
+	case "image/png":
+		ext = "png"
+	case "image/webp":
+		ext = "webp"
+	default:
+		return "", ErrUnsupportedMediaType
+	}
+	if size < 1 || size > MaxPhotoBytes {
+		return "", ErrMediaTooLarge
+	}
+	return ext, nil
+}
+
+// Cursor is a keyset position (published_at, id) for feed pagination.
+type Cursor struct {
+	At time.Time
+	ID string
+}
+
+// Encode returns base64url (no padding) of "RFC3339Nano|uuid".
+func (c Cursor) Encode() string {
+	raw := c.At.UTC().Format(time.RFC3339Nano) + "|" + c.ID
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func DecodeCursor(s string) (Cursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return Cursor{}, ErrCursorInvalid
+	}
+	ts, id, ok := strings.Cut(string(raw), "|")
+	if !ok || !uuidPattern.MatchString(id) {
+		return Cursor{}, ErrCursorInvalid
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return Cursor{}, ErrCursorInvalid
+	}
+	return Cursor{At: at, ID: id}, nil
+}
+
+// MediaKeys builds object keys using the UTC year/month of at.
+func MediaKeys(mediaID string, at time.Time, ext string) (source, large, thumb string) {
+	u := at.UTC()
+	ym := fmt.Sprintf("%04d/%02d", u.Year(), int(u.Month()))
+	return fmt.Sprintf("upload/%s/%s.%s", ym, mediaID, ext),
+		fmt.Sprintf("photo/%s/%s_1080.webp", ym, mediaID),
+		fmt.Sprintf("photo/%s/%s_320.webp", ym, mediaID)
+}
+
+// SniffImage detects JPEG/PNG/WebP by magic bytes.
+func SniffImage(head []byte) (string, bool) {
+	switch {
+	case len(head) >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF:
+		return "image/jpeg", true
+	case len(head) >= 8 && string(head[:8]) == "\x89PNG\r\n\x1a\n":
+		return "image/png", true
+	case len(head) >= 12 && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP":
+		return "image/webp", true
+	}
+	return "", false
+}
+
+// RetryDelay is the wait after the attempt-th failed processing attempt
+// (1-based). Attempts beyond the third are not retried.
+func RetryDelay(attempt int) (time.Duration, bool) {
+	switch attempt {
+	case 1:
+		return 30 * time.Second, true
+	case 2:
+		return 2 * time.Minute, true
+	case 3:
+		return 10 * time.Minute, true
+	}
+	return 0, false
+}
