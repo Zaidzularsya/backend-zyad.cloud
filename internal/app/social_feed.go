@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -48,6 +49,38 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now)
 	ages := socialAccountAges{db: db}
 	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), nil
+}
+
+// SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).
+type SocialFeedWorker struct {
+	Processor *socialservice.MediaProcessor
+	Janitor   *socialservice.MediaJanitor
+}
+
+// NewSocialFeedWorker returns nil when SOCIAL_FEED_ENABLED=false (jobs are not
+// registered). With the flag on, the config must be complete.
+func NewSocialFeedWorker(db *database.Pool, cfg config.SocialFeedConfig, log *slog.Logger) (*SocialFeedWorker, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	provider, err := newSocialFeedStorage(cfg.Storage)
+	if err != nil {
+		return nil, fmt.Errorf("social feed storage: %w", err)
+	}
+	media := socialrepo.NewMediaRepository(db)
+	return &SocialFeedWorker{
+		Processor: socialservice.NewMediaProcessor(media, provider, socialservice.NewVipsConverter(cfg.VipsBin), time.Now, log),
+		Janitor:   socialservice.NewMediaJanitor(media, provider, time.Now, log),
+	}, nil
+}
+
+// NewSocialPartitionMaintainer builds the social_events partition job; it has
+// no external dependency and runs regardless of the feed flag.
+func NewSocialPartitionMaintainer(db *database.Pool) *socialservice.EventService {
+	return socialservice.NewEventService(socialrepo.NewEventRepository(db), time.Now)
 }
 
 // newSocialFeedStorage always signs Content-Length: quota and the bucket cap

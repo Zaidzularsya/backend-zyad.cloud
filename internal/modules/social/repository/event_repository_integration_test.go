@@ -136,3 +136,30 @@ func TestEnsurePartitionsMovesDefaultRowsIntoNewPartition(t *testing.T) {
 		t.Fatalf("row still in default: %d", n)
 	}
 }
+
+// A caller clock far ahead must not drop live months: the cut-off uses the
+// earlier of the given now and the database clock.
+func TestEnsurePartitionsCutoffUsesEarlierClock(t *testing.T) {
+	f := newPostFixture(t)
+	r := NewEventRepository(f.db)
+	current := "social_events_" + time.Now().UTC().Format("200601")
+	dropTestPartitions(f, "social_events_204001")
+	t.Cleanup(func() { dropTestPartitions(f, "social_events_204001") })
+	if _, _, err := r.EnsurePartitions(f.ctx, time.Now(), 0, 12); err != nil {
+		t.Fatal(err)
+	}
+
+	_, dropped, err := r.EnsurePartitions(f.ctx, time.Date(2040, 1, 15, 0, 0, 0, 0, time.UTC), 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dropped {
+		if d == current {
+			t.Fatalf("dropped live partition %s (dropped=%v)", current, dropped)
+		}
+	}
+	var exists bool
+	if err := f.db.QueryRow(f.ctx, `SELECT to_regclass($1) IS NOT NULL`, current).Scan(&exists); err != nil || !exists {
+		t.Fatalf("%s exists=%v err=%v", current, exists, err)
+	}
+}

@@ -76,7 +76,14 @@ func monthStart(t time.Time) time.Time {
 // monthsAhead more (UTC bounds, same as the migration), then drops monthly
 // partitions that end before the start of the month retainMonths ago. The
 // default partition is never dropped. Names come from dates only.
+//
+// Dropping is irreversible, so it is defended twice: retainMonths must be at
+// least 1, and the cut-off is computed from the earlier of now and the
+// database clock, so a worker clock running ahead cannot drop live months.
 func (r *EventRepository) EnsurePartitions(ctx context.Context, now time.Time, monthsAhead, retainMonths int) (created, dropped []string, err error) {
+	if retainMonths < 1 {
+		return nil, nil, fmt.Errorf("ensure partitions: retainMonths must be >= 1, got %d", retainMonths)
+	}
 	first := monthStart(now)
 	for i := 0; i <= monthsAhead; i++ {
 		month := first.AddDate(0, i, 0)
@@ -88,7 +95,15 @@ func (r *EventRepository) EnsurePartitions(ctx context.Context, now time.Time, m
 			created = append(created, partitionPrefix+month.Format("200601"))
 		}
 	}
-	dropped, err = r.dropOld(ctx, first.AddDate(0, -retainMonths, 0))
+	var dbNow time.Time
+	if err := r.db.QueryRow(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
+		return created, nil, fmt.Errorf("read database clock: %w", err)
+	}
+	ref := now
+	if dbNow.Before(ref) {
+		ref = dbNow
+	}
+	dropped, err = r.dropOld(ctx, monthStart(ref).AddDate(0, -retainMonths, 0))
 	return created, dropped, err
 }
 
@@ -170,7 +185,7 @@ func (r *EventRepository) dropOld(ctx context.Context, cutoff time.Time) ([]stri
 		if month.AddDate(0, 1, 0).After(cutoff) {
 			continue
 		}
-		if _, err := r.db.Exec(ctx, `DROP TABLE `+pgx.Identifier{n}.Sanitize()); err != nil {
+		if _, err := r.db.Exec(ctx, `DROP TABLE IF EXISTS `+pgx.Identifier{n}.Sanitize()); err != nil {
 			return dropped, fmt.Errorf("drop partition %s: %w", n, err)
 		}
 		dropped = append(dropped, n)

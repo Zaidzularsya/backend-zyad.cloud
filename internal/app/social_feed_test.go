@@ -46,3 +46,32 @@ func TestSocialFeedStorageSignsContentLength(t *testing.T) {
 		t.Fatalf("social storage must sign Content-Length: %v", res.Headers)
 	}
 }
+
+func TestNewSocialFeedWorkerRespectsFlag(t *testing.T) {
+	w, err := NewSocialFeedWorker(nil, config.SocialFeedConfig{}, nil)
+	if err != nil || w != nil {
+		t.Fatalf("flag off: worker=%v err=%v", w, err)
+	}
+
+	on := config.SocialFeedConfig{
+		Enabled:      true,
+		Storage:      storage.S3Config{Endpoint: "https://s3.example.test", Bucket: "b", AccessKey: "a", SecretKey: "k"},
+		MediaBaseURL: "https://media.example.test/v/dev", LinkSecret: "s", VipsBin: "vipsthumbnail",
+	}
+	w, err = NewSocialFeedWorker(nil, on, nil)
+	if err != nil || w == nil || w.Processor == nil || w.Janitor == nil {
+		t.Fatalf("flag on: worker=%+v err=%v", w, err)
+	}
+
+	broken := on
+	broken.LinkSecret = ""
+	if _, err := NewSocialFeedWorker(nil, broken, nil); err == nil {
+		t.Fatal("flag on with invalid config must fail")
+	}
+}
+
+func TestNewSocialPartitionMaintainerAlwaysBuilds(t *testing.T) {
+	if NewSocialPartitionMaintainer(nil) == nil {
+		t.Fatal("partition maintainer must not depend on the feed flag")
+	}
+}

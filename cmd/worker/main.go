@@ -21,6 +21,7 @@ import (
 	organizationrepo "zyad.cloud/internal/modules/organization/repository"
 	organizationservice "zyad.cloud/internal/modules/organization/service"
 	receivableservice "zyad.cloud/internal/modules/receivable/service"
+	socialservice "zyad.cloud/internal/modules/social/service"
 	whatsapprealtime "zyad.cloud/internal/modules/whatsapp/realtime"
 	whatsapprepo "zyad.cloud/internal/modules/whatsapp/repository"
 	whatsappservice "zyad.cloud/internal/modules/whatsapp/service"
@@ -84,7 +85,27 @@ func main() {
 		log.Warn("mikrotik isolation job disabled", "error", err)
 	}
 
+	// Flag on with incomplete SOCIAL_* env is an operator error: stop loudly
+	// instead of running a worker that can never process photos.
+	if err := cfg.Social.Feed.Validate(); err != nil {
+		log.Error("invalid social feed config", "error", err)
+		os.Exit(1)
+	}
+	// nil when SOCIAL_FEED_ENABLED=false: processor and janitor not registered.
+	socialFeed, err := app.NewSocialFeedWorker(db, cfg.Social.Feed, log)
+	if err != nil {
+		log.Error("failed to build social feed worker", "error", err)
+		os.Exit(1)
+	}
+	// Always registered (spec §6.13): keeps social_events partitions ahead.
+	socialPartitions := app.NewSocialPartitionMaintainer(db)
+
 	if *once {
+		runSocialPartitions(ctx, log, socialPartitions)
+		if socialFeed != nil {
+			runSocialMediaProcessor(ctx, log, socialFeed.Processor)
+			runSocialMediaJanitor(ctx, log, socialFeed.Janitor)
+		}
 		if err := runBatch(ctx, log, worker, notificationService, batchSize); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("worker batch failed", "error", err)
 			os.Exit(1)
@@ -154,6 +175,17 @@ func main() {
 	if mikrotikIsolation != nil {
 		log.Info("starting mikrotik isolation job", "interval", mikrotikIsolationInterval.String(), "mode", cfg.Mikrotik.IsolationMode)
 		go runEvery(ctx, mikrotikIsolationInterval, func() { runMikrotikIsolation(ctx, log, mikrotikIsolation) })
+	}
+
+	// runEvery runs fn immediately, which is the maintenance run at startup.
+	log.Info("starting social partition maintenance", "interval", socialPartitionInterval.String())
+	go runEvery(ctx, socialPartitionInterval, func() { runSocialPartitions(ctx, log, socialPartitions) })
+
+	if socialFeed != nil {
+		log.Info("starting social media processor", "interval", socialMediaProcessorInterval.String())
+		go runEvery(ctx, socialMediaProcessorInterval, func() { runSocialMediaProcessor(ctx, log, socialFeed.Processor) })
+		log.Info("starting social media janitor", "interval", socialMediaJanitorInterval.String())
+		go runEvery(ctx, socialMediaJanitorInterval, func() { runSocialMediaJanitor(ctx, log, socialFeed.Janitor) })
 	}
 
 	interval := time.Duration(cfg.Notification.WorkerIntervalSeconds) * time.Second
@@ -341,6 +373,46 @@ func runMailSync(ctx context.Context, log *slog.Logger, sync *mailboxservice.Syn
 	}
 	if result.Checked > 0 {
 		log.Info("synced mailboxes", "checked", result.Checked, "synced", result.Synced, "failed", result.Failed)
+	}
+}
+
+const (
+	socialMediaProcessorInterval = 5 * time.Second
+	// socialMediaDrainMax bounds one tick so other ticks are not starved.
+	socialMediaDrainMax        = 20
+	socialMediaJanitorInterval = time.Hour
+	socialPartitionInterval    = 24 * time.Hour
+)
+
+// runSocialMediaProcessor drains up to socialMediaDrainMax photos per tick.
+func runSocialMediaProcessor(ctx context.Context, log *slog.Logger, processor *socialservice.MediaProcessor) {
+	for i := 0; i < socialMediaDrainMax; i++ {
+		processed, err := processor.RunOnce(ctx)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				log.Error("social media processor failed", "error", err)
+			}
+			return
+		}
+		if !processed {
+			return
+		}
+	}
+}
+
+func runSocialMediaJanitor(ctx context.Context, log *slog.Logger, janitor *socialservice.MediaJanitor) {
+	if err := janitor.RunOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("social media janitor failed", "error", err)
+	}
+}
+
+func runSocialPartitions(ctx context.Context, log *slog.Logger, events *socialservice.EventService) {
+	created, dropped, err := events.MaintainPartitions(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("social partition maintenance failed", "error", err)
+	}
+	if len(created) > 0 || len(dropped) > 0 {
+		log.Info("social partition maintenance", "created", created, "dropped", dropped)
 	}
 }
 
