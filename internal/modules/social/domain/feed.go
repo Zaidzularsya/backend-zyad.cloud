@@ -50,6 +50,7 @@ var (
 	ErrFeedScopeUnsupported = errors.New("feed scope unsupported")
 	ErrCursorInvalid        = errors.New("cursor invalid")
 	ErrEventInvalid         = errors.New("event invalid")
+	ErrLeaseLost            = errors.New("media lease lost")
 )
 
 // Post mirrors social_posts.

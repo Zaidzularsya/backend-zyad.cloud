@@ -133,11 +133,15 @@ func (r *MediaRepository) ClaimNext(ctx context.Context, now time.Time, lease ti
 	return m, true, nil
 }
 
+// MarkReady, MarkRetry and MarkFailed are fenced by the attempt number returned
+// from ClaimNext: a worker whose lease expired and was reclaimed gets
+// domain.ErrLeaseLost and changes nothing.
+//
 // MarkReady stores the processed result and, in the same transaction, publishes
 // the post when all its media are ready and it is still processing and not
 // deleted. The post row is locked first so two last-finishing photos cannot
 // both miss each other's commit.
-func (r *MediaRepository) MarkReady(ctx context.Context, id string, res domain.ReadyMedia) (bool, error) {
+func (r *MediaRepository) MarkReady(ctx context.Context, id string, attempt int, res domain.ReadyMedia) (bool, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -153,17 +157,21 @@ func (r *MediaRepository) MarkReady(ctx context.Context, id string, res domain.R
 			return false, fmt.Errorf("lock post: %w", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE social_media_objects
 		SET status = 'ready', key_1080 = $2, key_320 = $3, width = $4, height = $5, size_bytes = $6,
 		    processed_at = now(), lease_until = NULL, next_attempt_at = NULL, error = NULL
-		WHERE id = $1::uuid`,
-		id, res.LargeKey, res.ThumbKey, res.Width, res.Height, res.SizeBytes); err != nil {
+		WHERE id = $1::uuid AND status = 'processing' AND attempts = $7`,
+		id, res.LargeKey, res.ThumbKey, res.Width, res.Height, res.SizeBytes, attempt)
+	if err != nil {
 		return false, fmt.Errorf("mark media ready: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, domain.ErrLeaseLost
 	}
 	published := false
 	if postID != nil {
-		tag, err := tx.Exec(ctx, `
+		tag, err = tx.Exec(ctx, `
 			UPDATE social_posts p
 			SET status = 'published', published_at = now()
 			WHERE p.id = $1::uuid AND p.status = 'processing' AND p.deleted_at IS NULL
@@ -180,12 +188,16 @@ func (r *MediaRepository) MarkReady(ctx context.Context, id string, res domain.R
 }
 
 // MarkRetry puts the object back in the queue, due at the given time.
-func (r *MediaRepository) MarkRetry(ctx context.Context, id, errMsg string, at time.Time) error {
-	if _, err := r.db.Exec(ctx, `
+func (r *MediaRepository) MarkRetry(ctx context.Context, id string, attempt int, errMsg string, at time.Time) error {
+	tag, err := r.db.Exec(ctx, `
 		UPDATE social_media_objects
 		SET status = 'queued', lease_until = NULL, next_attempt_at = $3, error = $2
-		WHERE id = $1::uuid`, id, errMsg, at); err != nil {
+		WHERE id = $1::uuid AND status = 'processing' AND attempts = $4`, id, errMsg, at, attempt)
+	if err != nil {
 		return fmt.Errorf("mark media retry: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrLeaseLost
 	}
 	return nil
 }
@@ -193,7 +205,7 @@ func (r *MediaRepository) MarkRetry(ctx context.Context, id, errMsg string, at t
 // MarkFailed ends processing for good: the media and its post fail, and the
 // post's media are scheduled for purge (siblings after the retention window,
 // the failed object itself immediately since its source is already gone).
-func (r *MediaRepository) MarkFailed(ctx context.Context, id, errMsg string, now time.Time) error {
+func (r *MediaRepository) MarkFailed(ctx context.Context, id string, attempt int, errMsg string, now time.Time) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -204,7 +216,11 @@ func (r *MediaRepository) MarkFailed(ctx context.Context, id, errMsg string, now
 	if err := tx.QueryRow(ctx, `
 		UPDATE social_media_objects
 		SET status = 'failed', error = $2, lease_until = NULL, next_attempt_at = NULL, processed_at = $3, purge_after = $3
-		WHERE id = $1::uuid RETURNING post_id::text`, id, errMsg, now).Scan(&postID); err != nil {
+		WHERE id = $1::uuid AND status = 'processing' AND attempts = $4
+		RETURNING post_id::text`, id, errMsg, now, attempt).Scan(&postID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrLeaseLost
+		}
 		return fmt.Errorf("mark media failed: %w", err)
 	}
 	if postID != nil {

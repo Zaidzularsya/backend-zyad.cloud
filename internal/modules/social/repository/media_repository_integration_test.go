@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -74,6 +75,11 @@ func (f *mediaFixture) media(status string, size int64, postID string, pos int) 
 		if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET post_id = $2::uuid, position = $3 WHERE id = $1::uuid`,
 			id, postID, pos); err != nil {
 			f.t.Fatalf("attach: %v", err)
+		}
+	}
+	if status == domain.MediaProcessing {
+		if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET attempts = 1 WHERE id = $1::uuid`, id); err != nil {
+			f.t.Fatalf("set attempts: %v", err)
 		}
 	}
 	return id
@@ -164,7 +170,7 @@ func TestMediaClaimNext(t *testing.T) {
 
 	// Backoff: next_attempt_at in the future blocks, then allows.
 	at := now.Add(time.Hour)
-	if err := f.repo.MarkRetry(f.ctx, id, "boom", at); err != nil {
+	if err := f.repo.MarkRetry(f.ctx, id, 2, "boom", at); err != nil {
 		t.Fatal(err)
 	}
 	if m, ok, _ := f.repo.ClaimNext(f.ctx, now.Add(30*time.Minute), time.Minute); ok && m.ID == id {
@@ -192,10 +198,10 @@ func TestMediaMarkReadyPublishesLast(t *testing.T) {
 	b := f.media(domain.MediaProcessing, mib, postID, 1)
 	res := domain.ReadyMedia{LargeKey: "photo/2026/11/a_1080.webp", ThumbKey: "photo/2026/11/a_320.webp", Width: 1080, Height: 720, SizeBytes: 90000}
 
-	if published, err := f.repo.MarkReady(f.ctx, a, res); err != nil || published {
+	if published, err := f.repo.MarkReady(f.ctx, a, 1, res); err != nil || published {
 		t.Fatalf("first MarkReady published=%v err=%v", published, err)
 	}
-	published, err := f.repo.MarkReady(f.ctx, b, res)
+	published, err := f.repo.MarkReady(f.ctx, b, 1, res)
 	if err != nil || !published {
 		t.Fatalf("last MarkReady published=%v err=%v", published, err)
 	}
@@ -218,7 +224,7 @@ func TestMediaMarkReadyPublishesLast(t *testing.T) {
 	if _, err := f.db.Exec(f.ctx, `UPDATE social_posts SET deleted_at = now() WHERE id = $1::uuid`, delPost); err != nil {
 		t.Fatal(err)
 	}
-	if published, err := f.repo.MarkReady(f.ctx, m, res); err != nil || published {
+	if published, err := f.repo.MarkReady(f.ctx, m, 1, res); err != nil || published {
 		t.Fatalf("deleted post published=%v err=%v", published, err)
 	}
 }
@@ -234,7 +240,7 @@ func TestMediaMarkReadyConcurrentLastTwo(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p, err := f.repo.MarkReady(f.ctx, ids[i], res)
+			p, err := f.repo.MarkReady(f.ctx, ids[i], 1, res)
 			if err != nil {
 				t.Errorf("MarkReady: %v", err)
 			}
@@ -254,7 +260,7 @@ func TestMediaMarkFailed(t *testing.T) {
 	bad := f.media(domain.MediaProcessing, mib, postID, 0)
 	sibling := f.media(domain.MediaReady, 2*mib, postID, 1)
 
-	if err := f.repo.MarkFailed(f.ctx, bad, "decode error", now); err != nil {
+	if err := f.repo.MarkFailed(f.ctx, bad, 1, "decode error", now); err != nil {
 		t.Fatal(err)
 	}
 	var status string
@@ -316,5 +322,48 @@ func TestMediaStaleUploads(t *testing.T) {
 	}
 	if s, _ := f.get(old); s != domain.MediaDeleted {
 		t.Fatalf("status = %s", s)
+	}
+}
+
+func TestMediaLeaseFencing(t *testing.T) {
+	f := newMediaFixture(t)
+	now := time.Now().UTC()
+	postID := f.post(domain.PostProcessing)
+	id := f.media(domain.MediaQueued, mib, postID, 0)
+	res := domain.ReadyMedia{LargeKey: "k1", ThumbKey: "k2", Width: 1, Height: 1, SizeBytes: 1}
+
+	m1, ok, err := f.repo.ClaimNext(f.ctx, now, time.Minute)
+	if err != nil || !ok || m1.ID != id {
+		t.Fatalf("first claim = %+v ok=%v err=%v", m1, ok, err)
+	}
+	m2, ok, err := f.repo.ClaimNext(f.ctx, now.Add(10*time.Minute), time.Minute)
+	if err != nil || !ok || m2.ID != id || m2.Attempts == m1.Attempts {
+		t.Fatalf("reclaim = %+v ok=%v err=%v", m2, ok, err)
+	}
+
+	// Stale worker (first attempt) must not touch the object or its post.
+	if err := f.repo.MarkFailed(f.ctx, id, m1.Attempts, "late", now); !errors.Is(err, domain.ErrLeaseLost) {
+		t.Fatalf("stale MarkFailed err = %v, want ErrLeaseLost", err)
+	}
+	if s, purge := f.get(id); s != domain.MediaProcessing || purge != nil {
+		t.Fatalf("after stale fail status=%s purge=%v", s, purge)
+	}
+	var postStatus string
+	if err := f.db.QueryRow(f.ctx, `SELECT status FROM social_posts WHERE id = $1::uuid`, postID).Scan(&postStatus); err != nil || postStatus != domain.PostProcessing {
+		t.Fatalf("post status after stale fail = %s, %v", postStatus, err)
+	}
+
+	published, err := f.repo.MarkReady(f.ctx, id, m2.Attempts, res)
+	if err != nil || !published {
+		t.Fatalf("current MarkReady published=%v err=%v", published, err)
+	}
+	if err := f.repo.MarkRetry(f.ctx, id, m1.Attempts, "late", now); !errors.Is(err, domain.ErrLeaseLost) {
+		t.Fatalf("late MarkRetry err = %v", err)
+	}
+	if _, err := f.repo.MarkReady(f.ctx, id, m1.Attempts, res); !errors.Is(err, domain.ErrLeaseLost) {
+		t.Fatalf("late MarkReady err = %v", err)
+	}
+	if s, _ := f.get(id); s != domain.MediaReady {
+		t.Fatalf("final status = %s, want ready", s)
 	}
 }
