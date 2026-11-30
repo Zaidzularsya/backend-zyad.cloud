@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"testing"
 
 	"zyad.cloud/internal/config"
@@ -29,5 +30,19 @@ func TestBuildSocialFeedRespectsFlag(t *testing.T) {
 	broken.Storage.Bucket = ""
 	if _, err := buildSocialFeed(nil, nil, broken); err == nil {
 		t.Fatal("flag on with incomplete storage must fail")
+	}
+}
+
+func TestSocialFeedStorageSignsContentLength(t *testing.T) {
+	provider, err := newSocialFeedStorage(storage.S3Config{Endpoint: "https://s3.example.test", Bucket: "b", AccessKey: "a", SecretKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := provider.PresignPut(context.Background(), "upload/2026/11/x.png", "image/png", 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Headers["Content-Length"] != "99" {
+		t.Fatalf("social storage must sign Content-Length: %v", res.Headers)
 	}
 }

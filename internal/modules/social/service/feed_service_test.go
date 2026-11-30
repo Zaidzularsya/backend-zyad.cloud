@@ -407,3 +407,23 @@ func TestDeletePost(t *testing.T) {
 		t.Fatalf("second delete err = %v", err)
 	}
 }
+
+func TestCreateUploadTicketSignsContentLength(t *testing.T) {
+	f := newFeedFixture()
+	provider, err := storage.NewS3Provider(storage.S3Config{
+		Endpoint: "https://s3.example.test", Bucket: "b", AccessKey: "key", SecretKey: "secret",
+		UsePathStyle: true, SignContentLength: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.presigner = provider
+	ticket, err := f.svc.CreateUpload(context.Background(), feedUser, "image/jpeg", 4321)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.Headers["Content-Length"] != "4321" || ticket.Headers["Content-Type"] != "image/jpeg" ||
+		!strings.Contains(ticket.URL, "content-length") {
+		t.Fatalf("ticket = %+v", ticket)
+	}
+}

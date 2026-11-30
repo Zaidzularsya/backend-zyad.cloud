@@ -25,7 +25,7 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	provider, err := storage.NewS3Provider(cfg.Storage)
+	provider, err := newSocialFeedStorage(cfg.Storage)
 	if err != nil {
 		return nil, fmt.Errorf("social feed storage: %w", err)
 	}
@@ -45,6 +45,13 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 		time.Now,
 	)
 	return socialhandler.NewFeedHandler(svc, counter, socialAccountAges{db: db}), nil
+}
+
+// newSocialFeedStorage always signs Content-Length: quota and the bucket cap
+// count the declared size, so the PUT must not be able to exceed it.
+func newSocialFeedStorage(cfg storage.S3Config) (*storage.S3Provider, error) {
+	cfg.SignContentLength = true
+	return storage.NewS3Provider(cfg)
 }
 
 // socialPostIdempotency stores Idempotency-Key → post id with SETNX.
