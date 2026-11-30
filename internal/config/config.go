@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"zyad.cloud/internal/platform/storage"
 )
 
 type Config struct {
@@ -133,6 +135,21 @@ type SocialConfig struct {
 	ClaimURLBase string
 	// IPHashSecret keys the HMAC-SHA256 of visitor IPs in attribution events.
 	IPHashSecret string
+	// Feed: feed sosial (postingan + foto), di belakang flag SOCIAL_FEED_ENABLED.
+	Feed SocialFeedConfig
+}
+
+// SocialFeedConfig: konfigurasi feed sosial. Storage = instance S3 terpisah dari storage aset tenant.
+type SocialFeedConfig struct {
+	Enabled bool
+	Storage storage.S3Config
+	// MediaBaseURL: awal URL sajian media, mis. https://media.zyad.cloud/v/<env>.
+	MediaBaseURL string
+	// LinkSecret: secret secure_link nginx untuk menandatangani URL foto.
+	LinkSecret     string
+	UserQuotaBytes int64
+	TotalCapBytes  int64
+	VipsBin        string
 }
 
 // SelfServeConfig: aktor otomatis checkout self-serve (modul CRM).

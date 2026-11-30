@@ -193,3 +193,28 @@ func isProduction(env string) bool {
 		return false
 	}
 }
+
+// Validate: flag mati → selalu valid (env SOCIAL_* boleh kosong). Flag hidup → semua env wajib terisi.
+func (c SocialFeedConfig) Validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	required := []struct{ env, value string }{
+		{"SOCIAL_STORAGE_ENDPOINT", c.Storage.Endpoint},
+		{"SOCIAL_STORAGE_BUCKET", c.Storage.Bucket},
+		{"SOCIAL_STORAGE_ACCESS_KEY", c.Storage.AccessKey},
+		{"SOCIAL_STORAGE_SECRET_KEY", c.Storage.SecretKey},
+		{"SOCIAL_MEDIA_BASE_URL", c.MediaBaseURL},
+		{"SOCIAL_MEDIA_LINK_SECRET", c.LinkSecret},
+	}
+	var missing []string
+	for _, r := range required {
+		if strings.TrimSpace(r.value) == "" {
+			missing = append(missing, r.env)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("SOCIAL_FEED_ENABLED=true requires: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
