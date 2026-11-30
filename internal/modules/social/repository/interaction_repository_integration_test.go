@@ -4,6 +4,7 @@ package repository
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -291,5 +292,30 @@ func TestGetComment(t *testing.T) {
 	}
 	if _, err := r.GetComment(f.ctx, "00000000-0000-4000-8000-000000000000", u); !errors.Is(err, domain.ErrCommentNotFound) {
 		t.Fatalf("unknown err = %v", err)
+	}
+}
+
+func TestListCommentsQueryUsesTopIndex(t *testing.T) {
+	f := newPostFixture(t)
+	r := newInteractionRepo(f)
+	author := f.user("active")
+	post := f.seed(author, time.Now())
+	f.comment(r, post, author, nil, "halo")
+
+	q, args := topCommentsQuery(post, nil, 20)
+	tx, err := f.db.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(f.ctx) }()
+	if _, err := tx.Exec(f.ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	var plan string
+	if err := tx.QueryRow(f.ctx, `EXPLAIN (FORMAT JSON) `+q, args...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "idx_social_comments_top") {
+		t.Fatalf("plan does not use idx_social_comments_top:\n%s", plan)
 	}
 }

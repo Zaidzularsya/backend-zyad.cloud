@@ -103,7 +103,7 @@ func TestMediaQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := f.media(domain.MediaReady, 7*mib, "", 0)
-	if err := f.repo.MarkDeleted(f.ctx, gone); err != nil {
+	if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET status = 'deleted', deleted_at = now() WHERE id = $1::uuid`, gone); err != nil {
 		t.Fatal(err)
 	}
 
@@ -317,11 +317,75 @@ func TestMediaStaleUploads(t *testing.T) {
 	if !seen[old] || seen[fresh] || seen[attached] {
 		t.Fatalf("stale = old:%v fresh:%v attached:%v", seen[old], seen[fresh], seen[attached])
 	}
-	if err := f.repo.MarkDeleted(f.ctx, old); err != nil {
+	if err := f.repo.MarkStaleDeleted(f.ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := f.get(old); s != domain.MediaDeleted {
 		t.Fatalf("status = %s", s)
+	}
+}
+
+// The janitor lists a stale upload, then PostRepository.Create attaches it
+// while the janitor is busy with remote calls: the conditional update must not
+// force the row to deleted.
+func TestMediaMarkStaleDeletedLosesRaceToAttach(t *testing.T) {
+	f := newMediaFixture(t)
+	id := f.media(domain.MediaUploading, mib, "", 0)
+	if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET created_at = now() - interval '25 hours' WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.repo.ListStaleUploads(f.ctx, time.Now().Add(-24*time.Hour), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	for _, m := range list {
+		listed = listed || m.ID == id
+	}
+	if !listed {
+		t.Fatal("upload not listed as stale")
+	}
+	// Create's effect: post processing + media queued under it.
+	postID := f.post(domain.PostProcessing)
+	if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET status = 'queued', post_id = $2::uuid WHERE id = $1::uuid`, id, postID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.MarkStaleDeleted(f.ctx, id); !errors.Is(err, domain.ErrMediaStateChanged) {
+		t.Fatalf("MarkStaleDeleted = %v, want ErrMediaStateChanged", err)
+	}
+	var status, got string
+	if err := f.db.QueryRow(f.ctx, `SELECT status, post_id::text FROM social_media_objects WHERE id = $1::uuid`, id).Scan(&status, &got); err != nil {
+		t.Fatal(err)
+	}
+	if status != domain.MediaQueued || got != postID {
+		t.Fatalf("row = %s/%s, want queued under %s", status, got, postID)
+	}
+}
+
+func TestMediaMarkPurged(t *testing.T) {
+	f := newMediaFixture(t)
+	now := time.Now().UTC()
+	due := f.media(domain.MediaReady, mib, "", 0)
+	notDue := f.media(domain.MediaReady, mib, "", 0)
+	noRetention := f.media(domain.MediaReady, mib, "", 0)
+	for id, d := range map[string]time.Duration{due: -time.Minute, notDue: time.Hour} {
+		if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET purge_after = $2 WHERE id = $1::uuid`, id, now.Add(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.repo.MarkPurged(f.ctx, due, now); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := f.get(due); s != domain.MediaDeleted {
+		t.Fatalf("due status = %s", s)
+	}
+	for _, id := range []string{notDue, noRetention} {
+		if err := f.repo.MarkPurged(f.ctx, id, now); !errors.Is(err, domain.ErrMediaStateChanged) {
+			t.Fatalf("MarkPurged(%s) = %v, want ErrMediaStateChanged", id, err)
+		}
+		if s, _ := f.get(id); s == domain.MediaDeleted {
+			t.Fatalf("%s wrongly deleted", id)
+		}
 	}
 }
 

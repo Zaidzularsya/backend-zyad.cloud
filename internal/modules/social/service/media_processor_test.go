@@ -504,7 +504,12 @@ func (s *fakeJanitorStore) ListPurgeable(_ context.Context, _ time.Time, limit i
 	return take(&s.purgeable, limit), nil
 }
 
-func (s *fakeJanitorStore) MarkDeleted(_ context.Context, id string) error {
+func (s *fakeJanitorStore) MarkStaleDeleted(_ context.Context, id string) error {
+	s.deleted = append(s.deleted, id)
+	return nil
+}
+
+func (s *fakeJanitorStore) MarkPurged(_ context.Context, id string, _ time.Time) error {
 	s.deleted = append(s.deleted, id)
 	return nil
 }

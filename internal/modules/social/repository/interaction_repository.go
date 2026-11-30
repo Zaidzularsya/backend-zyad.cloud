@@ -196,10 +196,9 @@ const commentViewSelect = `
 	JOIN users cu ON cu.id = c.author_user_id
 	LEFT JOIN user_profiles up ON up.user_id = cu.id`
 
-// ListComments returns top-level comments of a visible post, oldest first,
-// each with its first two active replies. A deleted comment is listed (as a
-// placeholder) only while it still has active replies.
-func (r *InteractionRepository) ListComments(ctx context.Context, postID, viewerID string, after *domain.Cursor, limit int) ([]domain.CommentView, error) {
+// topCommentsQuery builds the top-level comment page query. Kept separate so
+// the integration test can EXPLAIN the exact SQL.
+func topCommentsQuery(postID string, after *domain.Cursor, limit int) (string, []any) {
 	q := commentViewSelect + ` WHERE c.post_id = $1::uuid AND ` + visiblePostSQL + `
 		AND c.parent_comment_id IS NULL AND (c.deleted_at IS NULL OR c.reply_count > 0)`
 	args := []any{postID}
@@ -208,6 +207,14 @@ func (r *InteractionRepository) ListComments(ctx context.Context, postID, viewer
 		args = append(args, after.At, after.ID)
 	}
 	q += fmt.Sprintf(` ORDER BY c.created_at, c.id LIMIT %d`, limit)
+	return q, args
+}
+
+// ListComments returns top-level comments of a visible post, oldest first,
+// each with its first two active replies. A deleted comment is listed (as a
+// placeholder) only while it still has active replies.
+func (r *InteractionRepository) ListComments(ctx context.Context, postID, viewerID string, after *domain.Cursor, limit int) ([]domain.CommentView, error) {
+	q, args := topCommentsQuery(postID, after, limit)
 	views, err := r.scanComments(ctx, q, args, viewerID)
 	if err != nil {
 		return nil, err

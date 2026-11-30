@@ -43,6 +43,7 @@ var (
 	ErrMediaInvalid         = errors.New("media invalid")
 	ErrMediaQuotaExceeded   = errors.New("media quota exceeded")
 	ErrMediaStorageFull     = errors.New("media storage full")
+	ErrMediaStateChanged    = errors.New("media state changed")
 	ErrPostNotFound         = errors.New("post not found")
 	ErrCommentInvalid       = errors.New("comment invalid")
 	ErrCommentParentInvalid = errors.New("comment parent invalid")

@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS social_comments (
 
 CREATE INDEX IF NOT EXISTS idx_social_comments_top
 	ON social_comments (post_id, created_at, id)
-	WHERE parent_comment_id IS NULL AND deleted_at IS NULL;
+	WHERE parent_comment_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_social_comments_replies
 	ON social_comments (parent_comment_id, created_at, id)
 	WHERE deleted_at IS NULL;

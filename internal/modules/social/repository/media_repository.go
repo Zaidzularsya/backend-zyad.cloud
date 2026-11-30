@@ -266,11 +266,31 @@ func (r *MediaRepository) ListPurgeable(ctx context.Context, now time.Time, limi
 	return pgx.CollectRows(rows, scanMedia)
 }
 
-// MarkDeleted records that the bucket objects are gone.
-func (r *MediaRepository) MarkDeleted(ctx context.Context, id string) error {
-	if _, err := r.db.Exec(ctx, `
-		UPDATE social_media_objects SET status = 'deleted', deleted_at = now() WHERE id = $1::uuid`, id); err != nil {
+// MarkStaleDeleted marks an abandoned upload deleted. The condition guards the
+// janitor's slow remote round trips: if PostRepository.Create attached the
+// upload meanwhile (status queued, post_id set), the row must stay untouched
+// and ErrMediaStateChanged is returned.
+func (r *MediaRepository) MarkStaleDeleted(ctx context.Context, id string) error {
+	return r.markDeleted(ctx, `
+		UPDATE social_media_objects SET status = 'deleted', deleted_at = now()
+		WHERE id = $1::uuid AND status = 'uploading' AND post_id IS NULL`, id)
+}
+
+// MarkPurged marks media whose retention window has passed as deleted; it
+// returns ErrMediaStateChanged if the row is no longer purgeable.
+func (r *MediaRepository) MarkPurged(ctx context.Context, id string, now time.Time) error {
+	return r.markDeleted(ctx, `
+		UPDATE social_media_objects SET status = 'deleted', deleted_at = now()
+		WHERE id = $1::uuid AND status <> 'deleted' AND purge_after IS NOT NULL AND purge_after <= $2`, id, now)
+}
+
+func (r *MediaRepository) markDeleted(ctx context.Context, sql string, args ...any) error {
+	tag, err := r.db.Exec(ctx, sql, args...)
+	if err != nil {
 		return fmt.Errorf("mark media deleted: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrMediaStateChanged
 	}
 	return nil
 }

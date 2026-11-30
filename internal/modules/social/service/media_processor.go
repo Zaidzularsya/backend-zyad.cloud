@@ -320,7 +320,8 @@ func derivativeKeys(m domain.MediaObject) (large, thumb string) {
 type MediaJanitorStore interface {
 	ListStaleUploads(ctx context.Context, olderThan time.Time, limit int) ([]domain.MediaObject, error)
 	ListPurgeable(ctx context.Context, now time.Time, limit int) ([]domain.MediaObject, error)
-	MarkDeleted(ctx context.Context, id string) error
+	MarkStaleDeleted(ctx context.Context, id string) error
+	MarkPurged(ctx context.Context, id string, now time.Time) error
 }
 
 // MediaJanitor removes bucket objects of abandoned uploads (> 24 h, never
@@ -347,12 +348,14 @@ func (j *MediaJanitor) RunOnce(ctx context.Context) error {
 	purgeable := func(ctx context.Context, limit int) ([]domain.MediaObject, error) {
 		return j.store.ListPurgeable(ctx, now, limit)
 	}
-	return errors.Join(j.drain(ctx, "stale", stale), j.drain(ctx, "purge", purgeable))
+	markStale := func(ctx context.Context, m domain.MediaObject) error { return j.store.MarkStaleDeleted(ctx, m.ID) }
+	markPurged := func(ctx context.Context, m domain.MediaObject) error { return j.store.MarkPurged(ctx, m.ID, now) }
+	return errors.Join(j.drain(ctx, "stale", stale, markStale), j.drain(ctx, "purge", purgeable, markPurged))
 }
 
 // drain processes batches until a short batch. It stops at the first batch with
 // a failure, since the same rows would be listed again.
-func (j *MediaJanitor) drain(ctx context.Context, kind string, list func(context.Context, int) ([]domain.MediaObject, error)) error {
+func (j *MediaJanitor) drain(ctx context.Context, kind string, list func(context.Context, int) ([]domain.MediaObject, error), mark func(context.Context, domain.MediaObject) error) error {
 	removed := 0
 	defer func() {
 		if removed > 0 {
@@ -366,7 +369,14 @@ func (j *MediaJanitor) drain(ctx context.Context, kind string, list func(context
 		}
 		var errs []error
 		for _, m := range batch {
-			if err := j.remove(ctx, m); err != nil {
+			err := j.remove(ctx, m, mark)
+			if errors.Is(err, domain.ErrMediaStateChanged) {
+				// Attached to a post (or otherwise revived) while we were
+				// talking to the media host; the worker handles the row.
+				j.log.Info("social media janitor skipped changed row", "kind", kind, "media_id", m.ID)
+				continue
+			}
+			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -385,7 +395,7 @@ func (j *MediaJanitor) drain(ctx context.Context, kind string, list func(context
 // remove deletes the source and both derivative keys (derived, so a result a
 // stale worker wrote is also covered). Missing objects are fine; any other
 // storage error keeps the row for the next run.
-func (j *MediaJanitor) remove(ctx context.Context, m domain.MediaObject) error {
+func (j *MediaJanitor) remove(ctx context.Context, m domain.MediaObject, mark func(context.Context, domain.MediaObject) error) error {
 	keys := []string{}
 	if m.SourceKey != nil && *m.SourceKey != "" {
 		keys = append(keys, *m.SourceKey)
@@ -403,8 +413,9 @@ func (j *MediaJanitor) remove(ctx context.Context, m domain.MediaObject) error {
 			return fmt.Errorf("delete media %s object: %w", m.ID, err)
 		}
 	}
-	if err := j.store.MarkDeleted(ctx, m.ID); err != nil {
-		return err
-	}
-	return nil
+	// Conditional update after the object deletes: if the row was attached to a
+	// post meanwhile it keeps its status, the worker finds the source missing,
+	// retries and fails the post normally. Marking first would leak objects on
+	// a crash or storage error since a deleted row is never listed again.
+	return mark(ctx, m)
 }
