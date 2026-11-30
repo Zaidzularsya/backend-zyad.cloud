@@ -67,7 +67,7 @@ docs/
 
 | Status | Modul |
 |---|---|
-| Aktif | `user`, `organization`, `landing`, `crm`, `catalog`, `receivable`, `mikrotik`, `whatsapp`, `mailbox`, `finance`, `asset` (storage tenant + kuota), `product` (hanya registry `product_features`), `social` (identitas warga: klaim relasi pelanggan ke kontak CRM + atribusi referral; `docs/social-identity.md`), `region` (data wilayah Kemendagri + Area Layanan tenant + kecamatan user; `docs/region-service-areas.md`) |
+| Aktif | `user`, `organization`, `landing`, `crm`, `catalog`, `receivable`, `mikrotik`, `whatsapp`, `mailbox`, `finance`, `asset` (storage tenant + kuota), `product` (hanya registry `product_features`), `social` (identitas warga: klaim relasi pelanggan ke kontak CRM + atribusi referral, `docs/social-identity.md`; feed postingan foto/suka/komentar di belakang `SOCIAL_FEED_ENABLED`, worker butuh `libvips-tools`, env `SOCIAL_STORAGE_*`/`SOCIAL_MEDIA_*`/`SOCIAL_VIPS_BIN`, `docs/social-feed.md`), `region` (data wilayah Kemendagri + Area Layanan tenant + kecamatan user; `docs/region-service-areas.md`) |
 | Stub (scaffold kosong) | `account`, `contract`, `dashboard`, `newsaggregator`, `order`, `payment`, `provisioning`, `radius`, `resource` |
 | Dihapus (R4-S5, migration 000154) | `billing`, `subscription` — digantikan `receivable` (invoice/DOKU), contract + `organization_entitlements` |
 

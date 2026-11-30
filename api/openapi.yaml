@@ -10632,6 +10632,747 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/media/uploads:
+    post:
+      summary: Reserve a photo upload and get a presigned PUT
+      operationId: createSocialMediaUpload
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Step 1 of posting a photo. Creates a media row (`uploading`) and returns a presigned PUT URL for the
+        private `upload/` prefix, valid for 15 minutes. The client must `PUT` the raw file to `upload.url` with
+        EXACTLY the headers in `upload.headers`: both `Content-Type` and `Content-Length` are part of the
+        signature, so a different size or type is rejected by storage. Then pass `media_id` to `POST /social/posts`.
+        `content_type` must be `image/jpeg`, `image/png` or `image/webp`; `size_bytes` 1..10485760 (10 MiB).
+        The user's quota (default 1 GiB, counts every non-deleted photo they own) and the environment-wide storage
+        cap are checked here. Requires a verified email. No tenant context. Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 40 per hour. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialUploadRequest"
+      responses:
+        "201":
+          description: Upload ticket
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialUploadTicketEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`UNSUPPORTED_MEDIA_TYPE`, `MEDIA_TOO_LARGE` (size outside 1..10 MiB), `MEDIA_QUOTA_EXCEEDED` or `VALIDATION_ERROR` (malformed body)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Environment storage cap reached (`MEDIA_STORAGE_FULL`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/posts:
+    post:
+      summary: Create a post (text and/or uploaded photos)
+      operationId: createSocialPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Attaches 0..4 uploaded photos (`media_ids`, in display order) to a new post. `body` is trimmed and
+        may be at most 2000 characters (runes); a post needs text or at least one photo. Each media id must
+        belong to the caller, be in `uploading` state and not attached to another post (duplicates in the
+        list are invalid). A post with photos starts as `processing` (visible only to its author) until the
+        worker has converted every photo, then becomes `published`; if processing fails permanently it
+        becomes `failed` with a friendly `failure_reason`. A text-only post is `published` immediately.
+        Poll `GET /social/posts/{id}` while `processing`.
+        Optional `Idempotency-Key` header (kept 24 hours per user, long keys are hashed): a retry with the
+        same key returns the original post with 200 instead of 201 and creates nothing; if the idempotency
+        store is unavailable the request proceeds without idempotency. Requires a verified email.
+        Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 10 per hour. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialCreatePostRequest"
+      responses:
+        "201":
+          description: Post created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPostEnvelope"
+        "200":
+          description: Replay of an earlier request with the same `Idempotency-Key`; the original post is returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPostEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`POST_EMPTY`, `POST_BODY_TOO_LONG`, `TOO_MANY_PHOTOS`, `MEDIA_INVALID` (unknown, foreign, already used, duplicated or malformed media id) or `VALIDATION_ERROR`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/posts/{id}:
+    get:
+      summary: Get a post
+      operationId: getSocialPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Returns a `published` post that is not deleted and whose author is active, or the caller's own post
+        in `processing`/`failed` state (for polling after posting). Anything else is 404 `POST_NOT_FOUND`
+        (including a malformed id). Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Post
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPostEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Delete own post
+      operationId: deleteSocialPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Author only. Soft delete: the post disappears from every listing immediately; its photos stop
+        counting toward the user's quota and the objects are purged after a 30 day retention. Someone
+        else's, unknown, malformed or already deleted id is 404 `POST_NOT_FOUND`. Requires a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Deleted
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/feed:
+    get:
+      summary: Global feed
+      operationId: getSocialFeed
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Newest first (`published_at desc, id desc`), keyset pagination: pass `next_cursor` back as `cursor`
+        until it is null. Only `published`, non-deleted posts of active authors. Does not require a verified
+        email. `scope` defaults to and only supports `global`; anything else is 422 `FEED_SCOPE_UNSUPPORTED`. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [global]
+            default: global
+        - name: limit
+          in: query
+          required: false
+          description: Page size, default 20, clamped to 1..50 (missing or malformed means 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `next_cursor` from the previous page. Malformed cursor returns 422 `CURSOR_INVALID`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Feed page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialFeedPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`FEED_SCOPE_UNSUPPORTED` or `CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/me/posts:
+    get:
+      summary: Own posts
+      operationId: listMySocialPosts
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        The caller's own posts in every status (`processing`, `published`, `failed`) except deleted ones,
+        newest first by creation time, with the same keyset pagination as the feed. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Page size, default 20, clamped to 1..50 (missing or malformed means 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `next_cursor` from the previous page. Malformed cursor returns 422 `CURSOR_INVALID`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Own posts page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialFeedPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/posts/{id}/like:
+    put:
+      summary: Like a post
+      operationId: likeSocialPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Idempotent: liking twice keeps one like. Only for visible posts (404 `POST_NOT_FOUND` otherwise).
+        Writes a `like` event. Requires a verified email. Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 120 per minute, shared with unlike. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Current like state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialLikeEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Remove own like
+      operationId: unlikeSocialPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Idempotent. Writes an `unlike` event. Requires a verified email. Same rate limit bucket as like
+        (120 per minute). Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Current like state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialLikeEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/posts/{id}/comments:
+    post:
+      summary: Comment on a post or reply to a comment
+      operationId: createSocialComment
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        `body` is trimmed, 1..1000 characters. `parent_id` (optional) makes it a reply; the parent must be a
+        top-level, non-deleted comment of the same post (replies are one level deep) or the call is 422
+        `COMMENT_PARENT_INVALID`. Writes a `comment` event. Requires a verified email.
+        Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 30 per 10 minutes. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialCreateCommentRequest"
+      responses:
+        "201":
+          description: Comment created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialCommentEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`COMMENT_INVALID`, `COMMENT_PARENT_INVALID` or `VALIDATION_ERROR`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      summary: List top-level comments
+      operationId: listSocialComments
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Top-level comments, oldest first, keyset pagination. Each item carries `reply_count` and its first
+        replies in `replies` (oldest first; fetch the rest from `GET /social/comments/{id}/replies`). A
+        deleted top-level comment that still has replies is returned as a tombstone (`deleted=true`,
+        `body=null`); one without replies is omitted. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          description: Page size, default 20, clamped to 1..50 (missing or malformed means 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `next_cursor` from the previous page. Malformed cursor returns 422 `CURSOR_INVALID`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Comments page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialCommentPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/comments/{id}/replies:
+    get:
+      summary: List replies of a comment
+      operationId: listSocialCommentReplies
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Replies of a top-level comment, oldest first, keyset pagination. Unknown, deleted or malformed
+        comment id is 404 `COMMENT_NOT_FOUND`. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          description: Page size, default 20, clamped to 1..50 (missing or malformed means 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `next_cursor` from the previous page. Malformed cursor returns 422 `CURSOR_INVALID`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Replies page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialCommentPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`COMMENT_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/comments/{id}:
+    delete:
+      summary: Delete a comment
+      operationId: deleteSocialComment
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Allowed for the comment's author or the author of the post. Soft delete; the post's `comment_count`
+        (comments plus replies not deleted) and the parent's `reply_count` decrease. Others get 404
+        `COMMENT_NOT_FOUND`. Requires a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Deleted
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`COMMENT_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/events:
+    post:
+      summary: Report impression/view events
+      operationId: recordSocialEvents
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Client analytics batch (not used for ranking). Up to 100 events per call; the whole batch is validated
+        first and one invalid event rejects it (422 `EVENT_INVALID`). `type` is `impression` (no
+        `dwell_ms`) or `view` (`dwell_ms` optional, 0..3600000); `surface` is `global` or `profile`. Events for
+        unknown post ids are accepted and ignored. An empty `events` list is accepted. Authenticated users only; a verified email is NOT
+        required. Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 30 calls per minute. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialEventBatch"
+      responses:
+        "202":
+          description: Accepted (empty `data`)
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`EVENT_INVALID` or `VALIDATION_ERROR`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/app/social/customer-invites:
     post:
       summary: Send a customer claim invite to a CRM contact
@@ -18813,6 +19554,303 @@ components:
           type: boolean
           default: false
           description: Keep the calling session alive.
+    SocialUploadTicketEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialUploadTicket"
+    SocialUploadRequest:
+      type: object
+      required: [content_type, size_bytes]
+      properties:
+        content_type:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 10485760
+    SocialUploadTicket:
+      type: object
+      required: [media_id, upload]
+      properties:
+        media_id:
+          type: string
+          format: uuid
+        upload:
+          type: object
+          required: [url, method, headers, expires_at]
+          properties:
+            url:
+              type: string
+              description: Presigned storage URL (private `upload/` prefix); do not modify it.
+            method:
+              type: string
+              example: PUT
+            headers:
+              type: object
+              description: Send exactly these headers with the PUT. `Content-Type` and `Content-Length` are signed.
+              additionalProperties:
+                type: string
+              example:
+                Content-Type: image/jpeg
+                Content-Length: "482113"
+            expires_at:
+              type: string
+              format: date-time
+              description: 15 minutes after issue.
+    SocialCreatePostRequest:
+      type: object
+      properties:
+        body:
+          type: string
+          maxLength: 2000
+          description: Trimmed; at most 2000 characters (runes). May be empty when `media_ids` is not.
+        media_ids:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            format: uuid
+          description: Display order. Omit or empty for a text-only post.
+    SocialAuthor:
+      type: object
+      required: [id, name, username, avatar_url]
+      description: Public author data only; never tenant or customer-relation data. Empty strings/nulls for a deleted comment.
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        username:
+          type: string
+          nullable: true
+        avatar_url:
+          type: string
+          nullable: true
+    SocialPhoto:
+      type: object
+      required: [id, width, height, url, thumb_url]
+      description: Photos are only listed once processed; `url` and `thumb_url` are signed and expire (valid 1-2 hours, stable within the hour), so do not persist them.
+      properties:
+        id:
+          type: string
+          format: uuid
+        width:
+          type: integer
+        height:
+          type: integer
+        url:
+          type: string
+          description: 1080 px WebP (EXIF/GPS stripped).
+        thumb_url:
+          type: string
+          description: 320 px WebP.
+    SocialPost:
+      type: object
+      required: [id, status, failure_reason, body, created_at, published_at, author, photos, like_count, comment_count, liked_by_me, is_mine]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [processing, published, failed]
+          description: Only the author ever sees `processing` and `failed`.
+        failure_reason:
+          type: string
+          nullable: true
+        body:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        published_at:
+          type: string
+          format: date-time
+          nullable: true
+        author:
+          $ref: "#/components/schemas/SocialAuthor"
+        photos:
+          type: array
+          items:
+            $ref: "#/components/schemas/SocialPhoto"
+        like_count:
+          type: integer
+        comment_count:
+          type: integer
+          description: Comments plus replies that are not deleted.
+        liked_by_me:
+          type: boolean
+        is_mine:
+          type: boolean
+    SocialPostEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialPost"
+    SocialFeedPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SocialPost"
+        next_cursor:
+          type: string
+          nullable: true
+          description: Opaque; null on the last page.
+    SocialFeedPageEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialFeedPage"
+    SocialLike:
+      type: object
+      required: [like_count, liked_by_me]
+      properties:
+        like_count:
+          type: integer
+        liked_by_me:
+          type: boolean
+    SocialLikeEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialLike"
+    SocialCreateCommentRequest:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Top-level comment of the same post to reply to.
+    SocialComment:
+      type: object
+      required: [id, post_id, parent_id, body, author, created_at, reply_count, replies, is_mine, deleted]
+      properties:
+        id:
+          type: string
+          format: uuid
+        post_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        body:
+          type: string
+          nullable: true
+          description: Null when `deleted` is true.
+        author:
+          $ref: "#/components/schemas/SocialAuthor"
+        created_at:
+          type: string
+          format: date-time
+        reply_count:
+          type: integer
+        replies:
+          type: array
+          description: First replies of a top-level comment in the comments list; empty elsewhere.
+          items:
+            $ref: "#/components/schemas/SocialComment"
+        is_mine:
+          type: boolean
+        deleted:
+          type: boolean
+          description: Tombstone of a deleted top-level comment that still has replies.
+    SocialCommentPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SocialComment"
+        next_cursor:
+          type: string
+          nullable: true
+    SocialCommentEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialComment"
+    SocialCommentPageEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialCommentPage"
+    SocialEventBatch:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [post_id, type, surface]
+            properties:
+              post_id:
+                type: string
+                format: uuid
+              type:
+                type: string
+                enum: [impression, view]
+              surface:
+                type: string
+                enum: [global, profile]
+              dwell_ms:
+                type: integer
+                minimum: 0
+                maximum: 3600000
+                description: Only for `view`; an `impression` with `dwell_ms` is rejected.
     ErrorDataResponse:
       type: object
       required: [success, message]
