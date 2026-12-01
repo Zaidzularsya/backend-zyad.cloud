@@ -8,6 +8,12 @@ func TestAbsoluteLogoURL(t *testing.T) {
 		{"https://cdn.example.test/l.png", "https://cdn.example.test/l.png"},
 		{"  ", ""},
 		{"", ""},
+		{"javascript:alert(1)", ""},
+		{"data:image/png;base64,AAAA", ""},
+		{"//evil.test/x.png", ""},
+		{`https://cdn.example.test/a"onerror="x`, ""},
+		{"https://cdn.example.test/a b.png", ""},
+		{"/assets/a\x00b.png", ""},
 	}
 	for _, c := range cases {
 		got := absoluteLogoURL(c.in, "https://app.example.test/")

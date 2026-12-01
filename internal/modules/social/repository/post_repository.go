@@ -17,7 +17,11 @@ const visiblePostSQL = "p.status = 'published' AND p.deleted_at IS NULL AND u.st
 
 // pageActiveSQL hides posts of a deactivated page (or of an inactive
 // organization); personal posts (page_organization_id IS NULL) are unaffected.
-// Reactivating the page makes its posts visible again. Alias p = social_posts.
+// Reactivating the page makes its posts visible again.
+//
+// Alias contract: the outer query must alias social_posts as p. The subquery
+// uses sp (social_pages) and o (organizations) internally, so callers must not
+// use those aliases for anything else in the same scope.
 const pageActiveSQL = `(p.page_organization_id IS NULL OR EXISTS (
 	SELECT 1 FROM social_pages sp JOIN organizations o ON o.id = sp.organization_id
 	WHERE sp.organization_id = p.page_organization_id AND sp.status = 'active' AND o.status = 'active'))`

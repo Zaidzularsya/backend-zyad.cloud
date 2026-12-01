@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	goredis "github.com/redis/go-redis/v9"
@@ -224,15 +225,22 @@ func (s socialPageSource) Snapshot(ctx context.Context, scope coretenant.Context
 	return snap, nil
 }
 
-// absoluteLogoURL returns nil for an empty logo and prefixes a relative
-// ("/…") one with the frontend origin; absolute URLs are kept as they are.
+// absoluteLogoURL returns nil for an empty or unsafe logo. Only absolute
+// http(s):// URLs and relative "/…" paths are accepted (the latter made absolute
+// with the frontend origin); protocol-relative "//host", other schemes and
+// values with quotes, whitespace or control characters are rejected because the
+// URL ends up in markup rendered by clients.
 func absoluteLogoURL(logo, frontendURL string) *string {
 	logo = strings.TrimSpace(logo)
-	if logo == "" {
+	if logo == "" || strings.ContainsAny(logo, "\"'<> \t\r\n\\") || strings.IndexFunc(logo, unicode.IsControl) >= 0 {
 		return nil
 	}
-	if strings.HasPrefix(logo, "/") && !strings.HasPrefix(logo, "//") {
+	switch {
+	case strings.HasPrefix(logo, "https://"), strings.HasPrefix(logo, "http://"):
+	case strings.HasPrefix(logo, "/") && !strings.HasPrefix(logo, "//"):
 		logo = strings.TrimRight(frontendURL, "/") + logo
+	default:
+		return nil
 	}
 	return &logo
 }

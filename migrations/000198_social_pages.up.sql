@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_social_page_follows_organization
 
 -- NULL = personal post; set = post published as the organization page.
 ALTER TABLE social_posts
-	ADD COLUMN IF NOT EXISTS page_organization_id uuid NULL REFERENCES social_pages(organization_id);
+	ADD COLUMN IF NOT EXISTS page_organization_id uuid NULL REFERENCES social_pages(organization_id) ON DELETE CASCADE;
 
 CREATE INDEX IF NOT EXISTS idx_social_posts_page
 	ON social_posts (page_organization_id, published_at DESC, id DESC)

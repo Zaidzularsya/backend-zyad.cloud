@@ -111,8 +111,11 @@ func TestPagePublicJSONShapeHasNoSensitiveFields(t *testing.T) {
 		}
 	}
 	areas, _ := env.Data["service_areas"].([]any)
+	if len(areas) != 1 {
+		t.Fatalf("service_areas = %v, want exactly 1", env.Data["service_areas"])
+	}
 	first, _ := areas[0].(map[string]any)
-	if len(areas) != 1 || first["code"] != "11.01.01" || first["district_name"] != "Bakongan" || first["regency_name"] != "Aceh Selatan" {
+	if first["code"] != "11.01.01" || first["district_name"] != "Bakongan" || first["regency_name"] != "Aceh Selatan" {
 		t.Fatalf("service_areas = %v", env.Data["service_areas"])
 	}
 	if env.Data["landing_url"] != "https://toko.zyad.cloud" {

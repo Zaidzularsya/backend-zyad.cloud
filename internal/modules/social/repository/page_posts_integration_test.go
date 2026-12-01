@@ -208,6 +208,19 @@ func TestPagePostsFollowPageStatus(t *testing.T) {
 
 	visible := func(label string, want bool) {
 		t.Helper()
+		// The author's profile counts the page post only while the page is active
+		// (the personal post is always counted).
+		prof, err := profiles.GetProfile(f.ctx, staff, viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCount := 1
+		if want {
+			wantCount = 2
+		}
+		if prof.PostCount != wantCount {
+			t.Errorf("%s: profile post_count = %d, want %d", label, prof.PostCount, wantCount)
+		}
 		_, getErr := f.repo.Get(f.ctx, post, viewer)
 		_, authorGetErr := f.repo.Get(f.ctx, post, staff)
 		_, likeErr := inter.Like(f.ctx, post, f.user("active"), time.Now())

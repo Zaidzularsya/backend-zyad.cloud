@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -50,6 +51,39 @@ func (s selectiveChecker) check(perms []string) error {
 func (s selectiveChecker) Can(_ context.Context, _ string, p []string) error { return s.check(p) }
 func (s selectiveChecker) CanOrganization(_ context.Context, _, _ string, p []string) error {
 	return s.check(p)
+}
+
+// orgDenyGlobalAllow models a platform admin: the tenant-scoped check fails
+// but the global one passes.
+type orgDenyGlobalAllow struct{ err error }
+
+func (o orgDenyGlobalAllow) Can(context.Context, string, []string) error { return nil }
+func (o orgDenyGlobalAllow) CanOrganization(context.Context, string, string, []string) error {
+	return o.err
+}
+
+func TestPagePostDeleteGlobalPermissionFallback(t *testing.T) {
+	for _, orgErr := range []error{context.Canceled, errors.New("db down")} {
+		api := &fakePagePostAPI{}
+		gin.SetMode(gin.TestMode)
+		engine := gin.New()
+		protected := engine.Group("/api/v1").Group("")
+		protected.Use(middleware.Authenticate(tokenAuth{}))
+		group := protected.Group("/app/social")
+		group.Use(func(c *gin.Context) {
+			tc, _ := coretenant.NewVerifiedContext(coretenant.VerifiedContextInput{
+				OrganizationID: "org-1", OrganizationSlug: "budinet", OrganizationType: coretenant.OrganizationTypeCustomer,
+				OrganizationStatus: coretenant.OrganizationStatusActive, ResolutionSource: coretenant.ResolutionSourceInternal,
+				DataPlacement: coretenant.DataPlacementShared,
+			})
+			c.Request = c.Request.WithContext(coretenant.WithContext(c.Request.Context(), tc))
+		})
+		handler.NewPagePostHandler(api, nil, nil).RegisterRoutes(group, orgDenyGlobalAllow{err: orgErr})
+		w := do(engine, http.MethodDelete, "/api/v1/app/social/page/posts/"+hPost, "", "v1")
+		if w.Code != http.StatusNoContent || !api.canManage {
+			t.Fatalf("org err %v: DELETE = %d canManage=%v; global permission must grant manage", orgErr, w.Code, api.canManage)
+		}
+	}
 }
 
 func newPagePostEngine(h *handler.PagePostHandler, deny ...string) *gin.Engine {

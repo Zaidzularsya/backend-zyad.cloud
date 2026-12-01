@@ -80,7 +80,7 @@ func TestActivationEligibility(t *testing.T) {
 	db := testutil.OpenTestDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	src := socialPageSource{db: db, branding: fakePageBranding{err: pgx.ErrNoRows}, areas: fakePageAreas{}, frontendURL: "https://app.example.test"}
+	src := socialPageSource{db: db, branding: fakePageBranding{logo: "https://cdn.example.test/logo.png"}, areas: fakePageAreas{codes: []string{"3201010", "3201020"}}, frontendURL: "https://app.example.test"}
 	var actor string
 	if err := db.QueryRow(ctx, `INSERT INTO users (name, email, status) VALUES ('Elig', $1, 'active') RETURNING id::text`,
 		"elig-"+strings.ReplaceAll(testutil.UniqueCode("el"), ".", "-")+"@x.test").Scan(&actor); err != nil {
@@ -117,6 +117,10 @@ func TestActivationEligibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		if c.allowed {
+			if aerr == nil && (page.LogoURL == nil || *page.LogoURL != "https://cdn.example.test/logo.png" ||
+				len(page.ServiceAreaCodes) != 2 || page.ServiceAreaCodes[0] != "3201010" || page.ServiceAreaCodes[1] != "3201020") {
+				t.Fatalf("%s: snapshot logo/areas = %v / %v", c.name, page.LogoURL, page.ServiceAreaCodes)
+			}
 			if aerr != nil || page.Status != "active" || page.DisplayName != "BudiNet" || rows != 1 {
 				t.Fatalf("%s: Activate = %+v, %v, rows=%d", c.name, page, aerr, rows)
 			}

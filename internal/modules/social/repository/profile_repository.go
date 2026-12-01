@@ -47,7 +47,7 @@ func (r *ProfileRepository) GetProfile(ctx context.Context, targetID, viewerID s
 		  (SELECT count(*) FROM social_follows f JOIN users fu ON fu.id = f.follower_user_id AND fu.status = 'active'
 		    WHERE f.followee_user_id = u.id),
 		  (SELECT count(*) FROM social_follows f WHERE f.follower_user_id = u.id),
-		  (SELECT count(*) FROM social_posts sp WHERE sp.author_user_id = u.id AND sp.status = 'published' AND sp.deleted_at IS NULL),
+		  (SELECT count(*) FROM social_posts p WHERE p.author_user_id = u.id AND p.status = 'published' AND p.deleted_at IS NULL AND `+pageActiveSQL+`),
 		  EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id = $2::uuid AND f.followee_user_id = u.id),
 		  EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id = u.id AND f.followee_user_id = $2::uuid),
 		  u.id = $2::uuid,
