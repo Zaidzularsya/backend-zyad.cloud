@@ -48,6 +48,8 @@ import (
 	productrepo "zyad.cloud/internal/modules/product/repository"
 	productservice "zyad.cloud/internal/modules/product/service"
 	receivablehandler "zyad.cloud/internal/modules/receivable/handler"
+	regionrepo "zyad.cloud/internal/modules/region/repository"
+	regionservice "zyad.cloud/internal/modules/region/service"
 	userhandler "zyad.cloud/internal/modules/user/handler"
 	userrepo "zyad.cloud/internal/modules/user/repository"
 	userservice "zyad.cloud/internal/modules/user/service"
@@ -163,6 +165,7 @@ func New(ctx context.Context) (*App, error) {
 		Publisher:    notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts),
 		Verifier:     socialEmailVerifier{users: authRepo},
 		Feed:         cfg.Social.Feed,
+		Regions:      socialRegionNamer{svc: regionservice.NewRegionService(regionrepo.NewRegionRepository(db))},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build social module: %w", err)

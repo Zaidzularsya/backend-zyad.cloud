@@ -49,10 +49,11 @@ type socialConfig struct {
 	Publisher    notificationPublisher
 	Verifier     socialservice.EmailVerifier
 	Feed         config.SocialFeedConfig
+	Regions      socialservice.RegionNamer
 }
 
 func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
-	feed, interactions, events, relationsHandler, err := buildSocialFeed(db, redisClient, cfg.Feed)
+	feed, interactions, events, relationsHandler, profileHandler, err := buildSocialFeed(db, redisClient, cfg.Feed, cfg.Regions)
 	if err != nil {
 		return socialModule{}, err
 	}
@@ -96,6 +97,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 			Interaction: interactions,
 			Event:       events,
 			Relation:    relationsHandler,
+			Profile:     profileHandler,
 		},
 	}, nil
 }

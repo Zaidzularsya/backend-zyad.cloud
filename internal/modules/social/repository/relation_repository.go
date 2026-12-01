@@ -80,9 +80,13 @@ func (r *RelationRepository) Unfollow(ctx context.Context, follower, followee st
 	return n, tx.Commit(ctx)
 }
 
+// followerCount is the single follower_count definition: only followers whose
+// account is active (same as the profile).
 func followerCount(ctx context.Context, tx pgx.Tx, userID string) (int, error) {
 	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM social_follows WHERE followee_user_id = $1::uuid`, userID).Scan(&n); err != nil {
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM social_follows f JOIN users fu ON fu.id = f.follower_user_id AND fu.status = 'active'
+		WHERE f.followee_user_id = $1::uuid`, userID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count followers: %w", err)
 	}
 	return n, nil

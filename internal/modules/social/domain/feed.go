@@ -300,3 +300,23 @@ func RetryDelay(attempt int) (time.Duration, bool) {
 	}
 	return 0, false
 }
+
+// Profile is the public profile of a user as seen by one viewer. It carries
+// no contact (email/phone), tenant or billing data. FollowerCount counts only
+// followers whose account is active (the single definition, also used by the
+// follow/unfollow response).
+type Profile struct {
+	ID             string
+	Name           string
+	Username       *string
+	AvatarURL      *string
+	Bio            *string
+	RegionCode     *string
+	FollowerCount  int
+	FollowingCount int
+	PostCount      int
+	FollowedByMe   bool
+	FollowsMe      bool
+	IsMe           bool
+	MutedByMe      bool
+}

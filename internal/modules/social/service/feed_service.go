@@ -272,12 +272,7 @@ func (s *FeedService) Feed(ctx context.Context, viewerID, scope, cursor string, 
 	if err != nil {
 		return FeedPage{}, err
 	}
-	return s.page(views, limit, func(v domain.PostView) time.Time {
-		if v.PublishedAt != nil {
-			return *v.PublishedAt
-		}
-		return v.CreatedAt
-	}), nil
+	return s.PublishedPage(views, limit), nil
 }
 
 // Mine returns the caller's own posts in every status except deleted.
@@ -292,6 +287,17 @@ func (s *FeedService) Mine(ctx context.Context, userID, cursor string, limit int
 		return FeedPage{}, err
 	}
 	return s.page(views, limit, func(v domain.PostView) time.Time { return v.CreatedAt }), nil
+}
+
+// PublishedPage renders views of published posts (cursor on published_at);
+// used by the profile post list. views holds limit+1 rows when more exist.
+func (s *FeedService) PublishedPage(views []domain.PostView, limit int) FeedPage {
+	return s.page(views, limit, func(v domain.PostView) time.Time {
+		if v.PublishedAt != nil {
+			return *v.PublishedAt
+		}
+		return v.CreatedAt
+	})
 }
 
 func (s *FeedService) Get(ctx context.Context, viewerID, postID string) (PostDTO, error) {
