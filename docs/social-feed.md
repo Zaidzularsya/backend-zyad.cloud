@@ -131,3 +131,51 @@ TEST_DB_HOST=localhost TEST_DB_USERNAME=<role_test> TEST_DB_PASSWORD=<password> 
 ```
 
 Bila DB test atau `vipsthumbnail` tidak tersedia, test terkait belum dijalankan; jangan dianggap lulus.
+
+## Relasi, tab, profil, dan simpan (Tahap 3b-2a)
+
+Endpoint (semua di belakang `SOCIAL_FEED_ENABLED`, auth user tanpa tenant; kontrak lengkap di
+`api/openapi.yaml`):
+
+| Area | Endpoint |
+|---|---|
+| Ikuti | `PUT/DELETE /social/users/{id}/follow` (200 `{following, follower_count}`) |
+| Blokir / bisukan | `PUT/DELETE /social/users/{id}/block`, `.../mute` (204), `GET /social/me/blocks`, `GET /social/me/mutes` |
+| Profil | `GET /social/users/{id}`, `GET /social/users/by-username/{username}`, `GET /social/users/{id}/posts`, `.../followers`, `.../following` |
+| Simpan | `PUT/DELETE /social/posts/{id}/save` (200 `{saved}`), `GET /social/me/saved` |
+| Tab feed | `GET /social/feed?scope=global\|following\|region` |
+
+Objek postingan di semua respons kini memiliki `saved_by_me` (penambahan field, bukan breaking change).
+
+### Aturan
+
+- **Blokir dua arah.** Bila A memblokir B atau sebaliknya, keduanya tidak melihat postingan, komentar, profil,
+  maupun entri daftar pengikut satu sama lain, dan ikuti/suka/komentar/simpan terhadap pihak itu menjadi 404
+  (tanpa membocorkan blokir). Memblokir menghapus follow dua arah dalam satu transaksi; membuka blokir tidak
+  mengembalikannya. Like/komentar lama tidak dihapus, hanya tersembunyi selama blokir.
+- **Balasan.** Membalas komentar yang penulisnya terblokir dua arah mengembalikan 422 `COMMENT_PARENT_INVALID`
+  (sama dengan parent tidak dikenal), bukan 404.
+- **Bisukan satu arah dan hanya feed.** Menyaring tiga scope feed (`global`, `following`, `region`); tidak
+  memengaruhi profil, detail postingan, daftar postingan user, Tersimpan, atau komentar.
+- **Tab.** `following` = postingan yang diikuti + postingan sendiri yang sudah `published`. `region` = postingan
+  dengan snapshot kecamatan sama dengan kecamatan profil penonton (postingan lama tanpa snapshot tidak muncul);
+  penonton tanpa kecamatan mendapat 409 `REGION_NOT_SET`. Scope tak dikenal: 422 `FEED_SCOPE_UNSUPPORTED`.
+- **Profil.** Tanpa email/telepon/tenant/tagihan. `follower_count` hanya menghitung pengikut aktif;
+  `following_count` menghitung semua yang diikuti. `region` bernilai `null` bila belum diatur atau kode tersimpan
+  sudah bukan kecamatan aktif. User tidak ada/tidak aktif/terblokir dua arah: 404 `USER_NOT_FOUND`.
+- **Simpan.** Idempoten. Hanya postingan yang terlihat; membatalkan simpan pada postingan yang sudah tidak
+  terlihat mengembalikan 404. `GET /social/me/saved` hanya memuat yang masih terlihat, urut waktu simpan terbaru.
+- **Kode error baru:** `USER_NOT_FOUND` ("Pengguna tidak ditemukan.", 404), `CANNOT_FOLLOW_SELF` (422),
+  `CANNOT_TARGET_SELF` (422), `REGION_NOT_SET` (409). `USER_NOT_FOUND` juga dipakai endpoint lama
+  `/app/social/customer-invites` dengan pesan berbeda; bedakan lewat konteks endpoint.
+- **Event server:** `follow`, `save`, `hide` (bisukan); tidak ada di whitelist klien (`impression|view`).
+
+### Rate limit tambahan
+
+| Aksi | Batas |
+|---|---|
+| ikuti / batal ikuti (satu bucket) | 60 / jam |
+| blokir, buka blokir, bisukan, batal bisukan (satu bucket) | 60 / jam |
+| simpan / batal simpan (satu bucket) | 120 / menit |
+
+Aturan per-IP 3x dan akun baru setengah batas berlaku sama seperti di atas.
