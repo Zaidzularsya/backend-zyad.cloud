@@ -102,6 +102,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 			Relation:    relationsHandler,
 			Profile:     profileHandler,
 			Save:        saveHandler,
+			PagePublic:  buildSocialPagePublic(db, feedCore, cfg.Regions),
 		},
 	}, nil
 }

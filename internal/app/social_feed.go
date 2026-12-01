@@ -255,3 +255,12 @@ func buildSocialPagePost(db *database.Pool, core *socialFeedCore, source socials
 	core.svc.WithPages(source, socialrepo.NewPageRepository(db))
 	return socialhandler.NewPagePostHandler(core.svc, core.counter, core.ages)
 }
+
+// buildSocialPagePublic returns nil when the feed is disabled (routes absent, 404).
+func buildSocialPagePublic(db *database.Pool, core *socialFeedCore, regions socialservice.RegionNamer) *socialhandler.PagePublicHandler {
+	if core == nil {
+		return nil
+	}
+	svc := socialservice.NewPagePublicService(socialrepo.NewPagePublicRepository(db), regions, core.svc, time.Now)
+	return socialhandler.NewPagePublicHandler(svc, core.counter, core.ages)
+}

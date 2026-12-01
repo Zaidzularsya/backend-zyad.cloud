@@ -67,3 +67,26 @@ func toProfileResponse(p service.ProfileDTO) profileResponse {
 	}
 	return out
 }
+
+// publicPageResponse deliberately has no email, phone, member or billing field.
+type publicPageResponse struct {
+	OrganizationID string               `json:"organization_id"`
+	Name           string               `json:"name"`
+	LogoURL        *string              `json:"logo_url"`
+	ServiceAreas   []regionNameResponse `json:"service_areas"`
+	FollowerCount  int                  `json:"follower_count"`
+	PostCount      int                  `json:"post_count"`
+	FollowedByMe   bool                 `json:"followed_by_me"`
+	LandingURL     *string              `json:"landing_url"`
+}
+
+func toPublicPageResponse(p service.PublicPageDTO) publicPageResponse {
+	areas := make([]regionNameResponse, 0, len(p.ServiceAreas))
+	for _, a := range p.ServiceAreas {
+		areas = append(areas, regionNameResponse{Code: a.Code, DistrictName: a.DistrictName, RegencyName: a.RegencyName})
+	}
+	return publicPageResponse{
+		OrganizationID: p.OrganizationID, Name: p.Name, LogoURL: p.LogoURL, ServiceAreas: areas,
+		FollowerCount: p.FollowerCount, PostCount: p.PostCount, FollowedByMe: p.FollowedByMe, LandingURL: p.LandingURL,
+	}
+}

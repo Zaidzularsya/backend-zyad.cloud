@@ -363,3 +363,18 @@ type Profile struct {
 	IsMe           bool
 	MutedByMe      bool
 }
+
+// PublicPage is the viewer-facing business page: snapshot display data plus
+// counters. It deliberately carries no contact, member or billing data.
+type PublicPage struct {
+	OrganizationID   string
+	Name             string
+	LogoURL          *string
+	ServiceAreaCodes []string
+	FollowerCount    int
+	PostCount        int
+	FollowedByMe     bool
+	// LandingURL is https://<host> of the organization's active custom domain,
+	// else its active subdomain; nil when it has neither.
+	LandingURL *string
+}

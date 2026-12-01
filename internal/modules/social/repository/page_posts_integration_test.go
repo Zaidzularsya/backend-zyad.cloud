@@ -192,6 +192,10 @@ func TestPagePostsFollowPageStatus(t *testing.T) {
 	if _, err := f.db.Exec(f.ctx, `INSERT INTO user_profiles (user_id, region_code, region_source) VALUES ($1::uuid, $2, 'manual')`, viewer, codes[0]); err != nil {
 		t.Fatal(err)
 	}
+	pages := NewPagePublicRepository(f.db)
+	if _, err := pages.FollowPage(f.ctx, viewer, org.id, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	post := f.pagePost(org, staff, "pengumuman").ID
 	personal := f.seed(staff, time.Now())
 	if _, err := inter.Like(f.ctx, post, viewer, time.Now()); err != nil {
@@ -234,7 +238,19 @@ func TestPagePostsFollowPageStatus(t *testing.T) {
 		for _, v := range mine {
 			inMine = inMine || v.ID == post
 		}
+		// A page follower's Following tab and the public page follow the same rule.
+		_, pageErr := pages.GetPublicPage(f.ctx, org.id, viewer)
+		pagePosts, pagePostsErr := pages.ListPagePosts(f.ctx, org.id, viewer, nil, 10)
+		inPagePosts := false
+		for _, v := range pagePosts {
+			inPagePosts = inPagePosts || v.ID == post
+		}
+		pageUp := pageErr == nil && pagePostsErr == nil
+		if pageUp != want {
+			t.Errorf("%s: public page up = %v (%v, %v), want %v", label, pageUp, pageErr, pagePostsErr, want)
+		}
 		got := map[string]bool{
+			"following": f.followingHas(viewer, post), "pagePosts": inPagePosts,
 			"global": f.feedHas(viewer, post), "region": f.regionFeedHas(viewer, post),
 			"get": getErr == nil, "get(author)": authorGetErr == nil, "like": likeErr == nil, "comments": listErr == nil,
 			"getComment": commentErr == nil, "saved": inSaved, "profile": inProfile, "mine": inMine,

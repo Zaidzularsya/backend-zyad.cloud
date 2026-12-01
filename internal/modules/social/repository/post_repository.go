@@ -129,9 +129,12 @@ func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain
 	return p, nil
 }
 
-// followingSQL: posts of authors the viewer follows, plus the viewer's own.
+// followingSQL: posts of authors the viewer follows, posts of pages the viewer
+// follows, plus the viewer's own.
 const followingSQL = `(p.author_user_id = $1::uuid OR EXISTS (
-	SELECT 1 FROM social_follows sf WHERE sf.follower_user_id = $1::uuid AND sf.followee_user_id = p.author_user_id))`
+	SELECT 1 FROM social_follows sf WHERE sf.follower_user_id = $1::uuid AND sf.followee_user_id = p.author_user_id)
+	OR EXISTS (
+	SELECT 1 FROM social_page_follows pf WHERE pf.user_id = $1::uuid AND pf.organization_id = p.page_organization_id))`
 
 // regionSQL: posts whose region snapshot equals the viewer's current region.
 const regionSQL = `EXISTS (SELECT 1 FROM social_post_regions r JOIN user_profiles up ON up.user_id = $1::uuid

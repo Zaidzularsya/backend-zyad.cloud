@@ -26,6 +26,8 @@ type Handlers struct {
 	Relation *handler.RelationHandler
 	// Profile (public profiles, user post lists) is nil together with Feed.
 	Profile *handler.ProfileHandler
+	// PagePublic (public tenant pages, page follow) is nil together with Feed.
+	PagePublic *handler.PagePublicHandler
 	// Save (save/unsave, saved list) is nil together with Feed.
 	Save *handler.SaveHandler
 }
@@ -53,6 +55,9 @@ func RegisterRoutes(api, protected *gin.RouterGroup, h Handlers) {
 	}
 	if h.Profile != nil {
 		h.Profile.RegisterRoutes(protected)
+	}
+	if h.PagePublic != nil {
+		h.PagePublic.RegisterRoutes(protected)
 	}
 	if h.Save != nil {
 		h.Save.RegisterRoutes(protected)
