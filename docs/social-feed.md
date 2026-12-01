@@ -179,3 +179,70 @@ Objek postingan di semua respons kini memiliki `saved_by_me` (penambahan field, 
 | simpan / batal simpan (satu bucket) | 120 / menit |
 
 Aturan per-IP 3x dan akun baru setengah batas berlaku sama seperti di atas.
+
+## Halaman tenant (Tahap 3b-2b)
+
+Organisasi pelanggan dapat punya satu halaman sosial resmi: postingan tampil dengan lencana `page` dan warga
+dapat mengikuti halamannya. Seluruhnya di belakang `SOCIAL_FEED_ENABLED` (route tenant dan publik tidak ada
+bila mati) dan tanpa gate entitlement. Kontrak lengkap di `api/openapi.yaml`.
+
+| Area | Endpoint |
+|---|---|
+| Status / aktifkan / nonaktifkan | `GET`, `PUT`, `DELETE /app/social/page` (tenant) |
+| Posting sebagai halaman | `POST /app/social/page/posts`, `DELETE /app/social/page/posts/{id}` (tenant) |
+| Halaman publik | `GET /social/pages/{org_id}`, `GET /social/pages/{org_id}/posts` |
+| Ikuti halaman | `PUT/DELETE /social/pages/{org_id}/follow` (200 `{following, follower_count}`) |
+
+Organisasi selalu berasal dari konteks tenant, tidak pernah dari body atau path endpoint tenant.
+
+### Izin
+
+| Izin | Pemegang | Dipakai untuk |
+|---|---|---|
+| `social.page.manage` | `organization_owner` | `PUT`/`DELETE /app/social/page`; menghapus postingan halaman milik orang lain |
+| `social.post` | `organization_owner`, `admin` | `POST /app/social/page/posts` |
+
+`GET /app/social/page` terbuka untuk semua anggota tenant. `DELETE /app/social/page/posts/{id}` sengaja tanpa
+gate izin: penulis tetap dapat menghapus postingannya walau `social.post`-nya dicabut; pemegang
+`social.page.manage` dapat menghapus postingan halaman siapa pun; selain itu 404 `POST_NOT_FOUND` (termasuk
+postingan halaman tenant lain dan postingan pribadi).
+
+### Kelayakan dan snapshot
+
+- `GET /app/social/page` -> `{status: active|inactive|none, can_activate, reason|null, page|null}`.
+  `reason`: `not_customer`, `inactive`, `checkout_workspace` (workspace hasil checkout tenant).
+- `PUT` mengaktifkan (atau mengaktifkan ulang) dan menyegarkan snapshot; tidak layak -> 409 `PAGE_NOT_ALLOWED`
+  dan tidak ada baris dibuat. `DELETE` -> 204; belum pernah aktif -> 404 `PAGE_NOT_FOUND`.
+- Snapshot: `display_name` = nama organisasi; `logo_url` = logo terang branding (path relatif dijadikan
+  absolut dengan base URL frontend, kosong -> `null`); `service_area_codes` = Area Layanan saat ini.
+  Disegarkan saat aktivasi dan setiap kali memposting sebagai halaman.
+
+### Postingan halaman
+
+- Alur sama dengan postingan pribadi (upload foto 3b-1, <= 4 foto, `Idempotency-Key`, email terverifikasi) dan
+  memakai bucket rate limit `post` yang sama (10 / jam per user). Kunci idempotensi dipisah per organisasi,
+  jadi postingan pribadi dan halaman tidak berbagi kunci.
+- Halaman bukan `active` -> 409 `PAGE_NOT_ACTIVE`.
+- Kecamatan postingan = `service_area_codes` halaman (kosong -> tanpa baris wilayah, tidak muncul di tab
+  Wilayah). Staf tanpa kecamatan profil tetap boleh memposting.
+- Objek postingan memiliki field `page`: `null` untuk postingan pribadi, atau
+  `{organization_id, name, logo_url, official: true}` (penambahan field, bukan breaking change). `author`
+  tetap staf penulis.
+
+### Visibilitas dan ikuti
+
+- Postingan halaman terlihat bila aturan postingan biasa terpenuhi **dan** halaman `active` **dan**
+  organisasi `active`. Blokir/bisukan terhadap staf penulis tetap berlaku (bisukan tidak berlaku di daftar
+  postingan halaman). Halaman dinonaktifkan -> postingannya hilang dari Global, Wilayah, Mengikuti, detail, dan
+  halaman publik; diaktifkan lagi -> tampil kembali.
+- Tab Mengikuti = penulis diikuti OR halaman diikuti OR milik sendiri.
+- Halaman publik: `{organization_id, name, logo_url, service_areas, follower_count, post_count,
+  followed_by_me, landing_url}` tanpa email/telepon/anggota/tagihan. `landing_url` = `https://<host>` domain
+  kustom aktif, kalau tidak ada subdomain aktif, kalau tidak ada `null`.
+- Halaman tidak aktif / tidak dikenal / id salah format: 404 `PAGE_NOT_FOUND`. Ikuti idempoten, butuh email
+  terverifikasi, bucket rate limit `follow` (60 / jam) dibagi dengan ikuti user. `follower_count` hanya
+  menghitung pengikut dengan akun aktif.
+
+### Kode error baru
+
+`PAGE_NOT_ALLOWED` (409), `PAGE_NOT_ACTIVE` (409), `PAGE_NOT_FOUND` (404).

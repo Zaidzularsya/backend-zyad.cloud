@@ -11449,6 +11449,225 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/pages/{org_id}:
+    get:
+      summary: Get a public tenant page
+      operationId: getSocialPage
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Public business data only (no email, phone, members or billing). 404 `PAGE_NOT_FOUND` when the page is unknown, malformed id, or not active (page status `active` and organization status `active` are both required).
+        `follower_count` counts followers whose account is active; `post_count` counts the posts visible to everyone;
+        `service_areas` omits codes that are no longer usable districts; `landing_url` is `https://<host>` of the
+        organization's active custom domain, else its active subdomain, else null. Does not require a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPublicPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`PAGE_NOT_FOUND` or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/pages/{org_id}/posts:
+    get:
+      summary: List posts of a public tenant page
+      operationId: listSocialPagePosts
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Newest first (`published_at desc, id desc`), keyset pagination. Only posts that pass the normal visibility
+        rules (published, not deleted, author active); two-way blocks against the staff author hide that post for the
+        viewer, mutes are not applied. 404 `PAGE_NOT_FOUND` when the page is unknown, malformed id, or not active (page status `active` and organization status `active` are both required). Does not require a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          description: Page size, default 20, clamped to 1..50 (missing or malformed means 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `next_cursor` from the previous page. Malformed cursor returns 422 `CURSOR_INVALID`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Page posts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialFeedPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`PAGE_NOT_FOUND` or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/pages/{org_id}/follow:
+    put:
+      summary: Follow a tenant page
+      operationId: followSocialPage
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Idempotent. Returns `following=true` and the page's current `follower_count` (active followers only). 404 `PAGE_NOT_FOUND` when the page is unknown, malformed id, or not active (page status `active` and organization status `active` are both required).
+        Requires a verified email. Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 60 per hour, the `follow` bucket shared with user follow/unfollow and page follow/unfollow. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Follow state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialFollowEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`PAGE_NOT_FOUND` or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Unfollow a tenant page
+      operationId: unfollowSocialPage
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Idempotent. Returns `following=false` and the page's current `follower_count`. 404 `PAGE_NOT_FOUND` when the page is unknown, malformed id, or not active (page status `active` and organization status `active` are both required).
+        Requires a verified email. Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 60 per hour, the `follow` bucket shared with user follow/unfollow and page follow/unfollow. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Follow state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialFollowEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`PAGE_NOT_FOUND` or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/social/me/blocks:
     get:
       summary: List my blocks
@@ -12602,6 +12821,255 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/app/social/page:
+    get:
+      summary: Get the social page state of the tenant
+      operationId: getSocialTenantPage
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Returns `status` (`active`, `inactive`, or `none` when the page was never activated), `can_activate`,
+        `reason` and `page` (null when `none`). `reason` is null when activation is allowed, otherwise one of
+        `not_customer` (organization is not a customer organization), `inactive` (organization is not active) or
+        `checkout_workspace` (workspace created by a tenant checkout). Open to every tenant member (no extra permission).
+        Tenant: customer or platform organization; the organization always comes from the tenant context, never from the path or body; no entitlement required. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      responses:
+        "200":
+          description: Page state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialTenantPageStatusEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (tenant)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Activate the social page or refresh its snapshot
+      operationId: activateSocialTenantPage
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Idempotent. Activates the page, or reactivates an inactive one with all its old posts and followers, and
+        refreshes the snapshot: `display_name` = organization name, `logo_url` = tenant branding light logo
+        (relative paths are made absolute with the frontend base URL; null when empty), `service_area_codes` = the
+        current Area Layanan. The same shape as `GET` is returned with `status=active`. An organization that is not
+        a customer, not active, or a tenant-checkout workspace gets 409 `PAGE_NOT_ALLOWED` and no page is created.
+        Permission: `social.page.manage` (organization owner). Tenant: customer or platform organization; the organization always comes from the tenant context, never from the path or body; no entitlement required. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      responses:
+        "200":
+          description: Active page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialTenantPageStatusEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (missing permission or tenant)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Not eligible (`PAGE_NOT_ALLOWED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Deactivate the social page
+      operationId: deactivateSocialTenantPage
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Hides the page: public page, page posts (Global, Wilayah, Mengikuti, detail, page post list) and follow
+        disappear for viewers, but posts and followers are kept and come back when the page is activated again.
+        Repeating it is fine. A tenant that never activated gets 404 `PAGE_NOT_FOUND`.
+        Permission: `social.page.manage` (organization owner). Tenant: customer or platform organization; the organization always comes from the tenant context, never from the path or body; no entitlement required. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      responses:
+        "204":
+          description: Deactivated
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (missing permission or tenant)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Never activated (`PAGE_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/app/social/page/posts:
+    post:
+      summary: Publish a post as the tenant page
+      operationId: createSocialPagePost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Same body, validation and media flow as `POST /social/posts` (text up to 2000 characters, 0..4 photos from
+        `POST /social/media/uploads`, photos start the post as `processing`). The post is authored by the calling
+        staff user and shown as the page (`page` field set, `official=true`). The page snapshot is refreshed first and
+        the post's districts are the page's current `service_area_codes` (empty means the post has no region rows, so
+        it is absent from the Wilayah tab); the staff user does not need a profile district. The page must be `active`,
+        otherwise 409 `PAGE_NOT_ACTIVE`. `Idempotency-Key` (24 hours) is scoped per user and organization, so a page
+        post and a personal post never share a key; a replay returns the original post with 200. Requires a verified email.
+        Permission: `social.post` (organization owner, admin). Rate limit: the same per-user `post` bucket as personal
+        posts (10 per hour), shared. Tenant: customer or platform organization; the organization always comes from the tenant context, never from the path or body; no entitlement required. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialCreatePostRequest"
+      responses:
+        "201":
+          description: Post created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPostEnvelope"
+        "200":
+          description: Replay of an earlier request with the same `Idempotency-Key`; the original post is returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPostEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (missing permission, tenant) or email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The page is not active (`PAGE_NOT_ACTIVE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`POST_EMPTY`, `POST_BODY_TOO_LONG`, `TOO_MANY_PHOTOS`, `MEDIA_INVALID` or `VALIDATION_ERROR`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/app/social/page/posts/{id}:
+    delete:
+      summary: Delete a post of the tenant page
+      operationId: deleteSocialPagePost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Soft delete. Allowed for the post's author or any holder of `social.page.manage`; there is no permission
+        gate on the route, so an author whose `social.post` was revoked can still delete their own post. Anyone else,
+        a post of another organization's page, a personal post, an unknown, malformed or already deleted id is 404
+        `POST_NOT_FOUND`. Requires a verified email. Tenant: customer or platform organization; the organization always comes from the tenant context, never from the path or body; no entitlement required. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Deleted
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (tenant) or email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found or not allowed (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
           content:
             application/json:
               schema:
@@ -20553,7 +21021,7 @@ components:
           description: 320 px WebP.
     SocialPost:
       type: object
-      required: [id, status, failure_reason, body, created_at, published_at, author, photos, like_count, comment_count, liked_by_me, saved_by_me, is_mine]
+      required: [id, status, failure_reason, body, created_at, published_at, author, photos, like_count, comment_count, liked_by_me, saved_by_me, is_mine, page]
       properties:
         id:
           type: string
@@ -20591,6 +21059,12 @@ components:
           type: boolean
         is_mine:
           type: boolean
+        page:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/SocialPageBadge"
+          description: Set when the post was published as a tenant page (the `author` is then the staff member); null for personal posts.
     SocialPostEnvelope:
       type: object
       required: [success, message, data]
@@ -20686,6 +21160,117 @@ components:
           type: string
         data:
           $ref: "#/components/schemas/SocialFollow"
+    SocialPageBadge:
+      type: object
+      required: [organization_id, name, logo_url, official]
+      description: Marks a post published as a tenant page.
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+          description: Use with `GET /social/pages/{org_id}`.
+        name:
+          type: string
+        logo_url:
+          type: string
+          nullable: true
+        official:
+          type: boolean
+          description: Always true.
+    SocialTenantPage:
+      type: object
+      required: [organization_id, status, display_name, logo_url, service_area_codes, activated_at, refreshed_at]
+      description: Stored page snapshot of the tenant.
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [active, inactive]
+        display_name:
+          type: string
+        logo_url:
+          type: string
+          nullable: true
+        service_area_codes:
+          type: array
+          items:
+            type: string
+        activated_at:
+          type: string
+          format: date-time
+        refreshed_at:
+          type: string
+          format: date-time
+    SocialTenantPageStatus:
+      type: object
+      required: [status, can_activate, reason, page]
+      properties:
+        status:
+          type: string
+          enum: [active, inactive, none]
+        can_activate:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+          enum: [not_customer, inactive, checkout_workspace]
+          description: Why the organization cannot activate; null when it can.
+        page:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/SocialTenantPage"
+    SocialTenantPageStatusEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialTenantPageStatus"
+    SocialPublicPage:
+      type: object
+      required: [organization_id, name, logo_url, service_areas, follower_count, post_count, followed_by_me, landing_url]
+      description: Public page. Never contains email, phone, member or billing data.
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        logo_url:
+          type: string
+          nullable: true
+        service_areas:
+          type: array
+          items:
+            $ref: "#/components/schemas/SocialRegionName"
+        follower_count:
+          type: integer
+          description: Followers whose account is active.
+        post_count:
+          type: integer
+        followed_by_me:
+          type: boolean
+        landing_url:
+          type: string
+          nullable: true
+    SocialPublicPageEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/SocialPublicPage"
     SocialRegionName:
       type: object
       required: [code, district_name, regency_name]
