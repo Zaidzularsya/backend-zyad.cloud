@@ -53,7 +53,7 @@ type socialConfig struct {
 }
 
 func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
-	feed, interactions, events, relationsHandler, profileHandler, err := buildSocialFeed(db, redisClient, cfg.Feed, cfg.Regions)
+	feed, interactions, events, relationsHandler, profileHandler, saveHandler, err := buildSocialFeed(db, redisClient, cfg.Feed, cfg.Regions)
 	if err != nil {
 		return socialModule{}, err
 	}
@@ -98,6 +98,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 			Event:       events,
 			Relation:    relationsHandler,
 			Profile:     profileHandler,
+			Save:        saveHandler,
 		},
 	}, nil
 }

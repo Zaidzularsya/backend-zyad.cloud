@@ -22,6 +22,8 @@ type Handlers struct {
 	Relation *handler.RelationHandler
 	// Profile (public profiles, user post lists) is nil together with Feed.
 	Profile *handler.ProfileHandler
+	// Save (save/unsave, saved list) is nil together with Feed.
+	Save *handler.SaveHandler
 }
 
 // RegisterRoutes mounts public routes on the plain api group and /social/me/* on
@@ -47,5 +49,8 @@ func RegisterRoutes(api, protected *gin.RouterGroup, h Handlers) {
 	}
 	if h.Profile != nil {
 		h.Profile.RegisterRoutes(protected)
+	}
+	if h.Save != nil {
+		h.Save.RegisterRoutes(protected)
 	}
 }

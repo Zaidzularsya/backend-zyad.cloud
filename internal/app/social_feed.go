@@ -22,13 +22,13 @@ import (
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
 // and no social S3 provider (SOCIAL_STORAGE_* may be empty). The social
 // storage is its own S3Provider, separate from the tenant asset storage.
-func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig, regions socialservice.RegionNamer) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, *socialhandler.RelationHandler, *socialhandler.ProfileHandler, error) {
+func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig, regions socialservice.RegionNamer) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, *socialhandler.RelationHandler, *socialhandler.ProfileHandler, *socialhandler.SaveHandler, error) {
 	if !cfg.Enabled {
-		return nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil
 	}
 	provider, err := newSocialFeedStorage(cfg.Storage)
 	if err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("social feed storage: %w", err)
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("social feed storage: %w", err)
 	}
 	var idem socialservice.IdempotencyStore
 	var counter middleware.RateCounter
@@ -49,8 +49,9 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now)
 	relations := socialservice.NewRelationService(socialrepo.NewRelationRepository(db), events, time.Now)
 	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
+	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
-	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), nil
+	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), nil
 }
 
 // SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).

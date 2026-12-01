@@ -300,6 +300,16 @@ func (s *FeedService) PublishedPage(views []domain.PostView, limit int) FeedPage
 	})
 }
 
+// SavedPage renders the saved list: the cursor is the save time, not the post time.
+func (s *FeedService) SavedPage(views []domain.PostView, limit int) FeedPage {
+	return s.page(views, limit, func(v domain.PostView) time.Time {
+		if v.SavedAt != nil {
+			return *v.SavedAt
+		}
+		return v.CreatedAt
+	})
+}
+
 func (s *FeedService) Get(ctx context.Context, viewerID, postID string) (PostDTO, error) {
 	view, err := s.posts.Get(ctx, postID, viewerID)
 	if err != nil {

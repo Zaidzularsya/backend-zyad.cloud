@@ -172,6 +172,8 @@ type PostView struct {
 	LikedByMe bool
 	SavedByMe bool
 	IsMine    bool
+	// SavedAt is set only by the saved list (keyset cursor of that list).
+	SavedAt *time.Time
 }
 
 type CommentView struct {
