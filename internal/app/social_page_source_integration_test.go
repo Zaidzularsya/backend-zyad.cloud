@@ -15,6 +15,9 @@ import (
 	landingdomain "zyad.cloud/internal/modules/landing/domain"
 	regiondomain "zyad.cloud/internal/modules/region/domain"
 	regionservice "zyad.cloud/internal/modules/region/service"
+	socialdomain "zyad.cloud/internal/modules/social/domain"
+	socialrepo "zyad.cloud/internal/modules/social/repository"
+	socialservice "zyad.cloud/internal/modules/social/service"
 	"zyad.cloud/internal/platform/database/testutil"
 )
 
@@ -39,7 +42,7 @@ func (f fakePageAreas) List(context.Context, coretenant.Context) (regionservice.
 
 func pageOrg(t *testing.T, ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, typ, status, metadata string) coretenant.Context {
+}, typ, status, metadata string) (coretenant.Context, bool) {
 	t.Helper()
 	var id string
 	if typ == "platform" { // at most one platform organization may exist: reuse it, never delete it
@@ -53,7 +56,7 @@ func pageOrg(t *testing.T, ctx context.Context, db interface {
 			if cerr != nil {
 				t.Fatal(cerr)
 			}
-			return tc
+			return tc, false
 		}
 	}
 	slug := "pg-" + strings.ReplaceAll(testutil.UniqueCode("src"), ".", "-")
@@ -70,7 +73,7 @@ func pageOrg(t *testing.T, ctx context.Context, db interface {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tc
+	return tc, true
 }
 
 func TestActivationEligibility(t *testing.T) {
@@ -78,6 +81,12 @@ func TestActivationEligibility(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	src := socialPageSource{db: db, branding: fakePageBranding{err: pgx.ErrNoRows}, areas: fakePageAreas{}, frontendURL: "https://app.example.test"}
+	var actor string
+	if err := db.QueryRow(ctx, `INSERT INTO users (name, email, status) VALUES ('Elig', $1, 'active') RETURNING id::text`,
+		"elig-"+strings.ReplaceAll(testutil.UniqueCode("el"), ".", "-")+"@x.test").Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(context.Background(), `DELETE FROM users WHERE id = $1::uuid`, actor) })
 	cases := []struct {
 		name, typ, status, meta string
 		allowed                 bool
@@ -89,13 +98,30 @@ func TestActivationEligibility(t *testing.T) {
 		{"suspended", "customer", "suspended", `{}`, false, "inactive"},
 	}
 	for _, c := range cases {
-		tc := pageOrg(t, ctx, db, c.typ, c.status, c.meta)
-		t.Cleanup(func() {
-			_, _ = db.Exec(context.Background(), `DELETE FROM organizations WHERE id = $1::uuid`, tc.OrganizationID())
-		})
+		tc, created := pageOrg(t, ctx, db, c.typ, c.status, c.meta)
+		if created {
+			t.Cleanup(func() {
+				_, _ = db.Exec(context.Background(), `DELETE FROM social_pages WHERE organization_id = $1::uuid`, tc.OrganizationID())
+				_, _ = db.Exec(context.Background(), `DELETE FROM organizations WHERE id = $1::uuid`, tc.OrganizationID())
+			})
+		}
 		ok, reason, err := src.Eligibility(ctx, tc)
 		if err != nil || ok != c.allowed || reason != c.reason {
 			t.Fatalf("%s: got (%v, %q, %v), want (%v, %q)", c.name, ok, reason, err, c.allowed, c.reason)
+		}
+		// End to end through the real service and repository.
+		svc := socialservice.NewPageService(src, socialrepo.NewPageRepository(db), time.Now)
+		page, aerr := svc.Activate(ctx, tc, actor)
+		var rows int
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM social_pages WHERE organization_id = $1::uuid`, tc.OrganizationID()).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if c.allowed {
+			if aerr != nil || page.Status != "active" || page.DisplayName != "BudiNet" || rows != 1 {
+				t.Fatalf("%s: Activate = %+v, %v, rows=%d", c.name, page, aerr, rows)
+			}
+		} else if !errors.Is(aerr, socialdomain.ErrPageNotAllowed) || rows != 0 {
+			t.Fatalf("%s: Activate err=%v rows=%d, want ErrPageNotAllowed and no row", c.name, aerr, rows)
 		}
 	}
 }
@@ -104,7 +130,7 @@ func TestPageSnapshotLogo(t *testing.T) {
 	db := testutil.OpenTestDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	tc := pageOrg(t, ctx, db, "customer", "active", `{}`)
+	tc, _ := pageOrg(t, ctx, db, "customer", "active", `{}`)
 	t.Cleanup(func() {
 		_, _ = db.Exec(context.Background(), `DELETE FROM organizations WHERE id = $1::uuid`, tc.OrganizationID())
 	})
