@@ -143,3 +143,12 @@ func TestRelationListPagingFetchesOneExtraAndEncodesCursor(t *testing.T) {
 		t.Fatalf("bad cursor = %v", err)
 	}
 }
+
+func TestUnfollowPropagatesUserNotFound(t *testing.T) {
+	store := &fakeRelationStore{err: domain.ErrSocialUserNotFound, count: 5}
+	svc := NewRelationService(store, &recordingSink{}, nil)
+	res, err := svc.Unfollow(context.Background(), rMe, rOther)
+	if !errors.Is(err, domain.ErrSocialUserNotFound) || res.FollowerCount != 0 {
+		t.Fatalf("unfollow = %+v %v", res, err)
+	}
+}

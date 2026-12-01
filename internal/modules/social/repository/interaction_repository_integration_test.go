@@ -319,3 +319,44 @@ func TestListCommentsQueryUsesTopIndex(t *testing.T) {
 		t.Fatalf("plan does not use idx_social_comments_top:\n%s", plan)
 	}
 }
+
+func TestDeletedCommentOfBlockedAuthorKeepsThirdPartyReplies(t *testing.T) {
+	f := newPostFixture(t)
+	r := newInteractionRepo(f)
+	a, b, c, postAuthor := f.user("active"), f.user("active"), f.user("active"), f.user("active")
+	post := f.seed(postAuthor, time.Now())
+	if err := NewRelationRepository(f.db).Block(f.ctx, a, b, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	top := f.comment(r, post, b, nil, "from blocked")
+	reply := f.comment(r, post, c, &top.ID, "from third")
+
+	// Not deleted: the blocked author's comment stays hidden for A.
+	if list, err := r.ListComments(f.ctx, post, a, nil, 10); err != nil || len(list) != 0 {
+		t.Fatalf("active blocked comment visible: %d %v", len(list), err)
+	}
+	if _, err := r.ListReplies(f.ctx, top.ID, a, nil, 10); !errors.Is(err, domain.ErrCommentNotFound) {
+		t.Fatalf("ListReplies of active blocked parent = %v", err)
+	}
+
+	if err := r.DeleteComment(f.ctx, top.ID, b, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := r.ListComments(f.ctx, post, a, nil, 10)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListComments = %d %v, want placeholder", len(list), err)
+	}
+	if !list[0].Deleted || list[0].Body != "" || list[0].Author.ID != "" {
+		t.Fatalf("placeholder = %+v", list[0])
+	}
+	if len(list[0].Replies) != 1 || list[0].Replies[0].ID != reply.ID {
+		t.Fatalf("replies = %+v", list[0].Replies)
+	}
+	replies, err := r.ListReplies(f.ctx, top.ID, a, nil, 10)
+	if err != nil || len(replies) != 1 || replies[0].ID != reply.ID {
+		t.Fatalf("ListReplies = %+v %v", replies, err)
+	}
+	if _, err := r.GetComment(f.ctx, top.ID, a); err != nil {
+		t.Fatalf("GetComment placeholder = %v", err)
+	}
+}

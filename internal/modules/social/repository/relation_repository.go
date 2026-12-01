@@ -62,7 +62,8 @@ func (r *RelationRepository) Follow(ctx context.Context, follower, followee stri
 	return n, tx.Commit(ctx)
 }
 
-// Unfollow is idempotent and returns the followee's follower count.
+// Unfollow is idempotent and returns the followee's follower count, or
+// ErrSocialUserNotFound when the target is unknown/inactive or blocked either way.
 func (r *RelationRepository) Unfollow(ctx context.Context, follower, followee string) (int, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -72,6 +73,20 @@ func (r *RelationRepository) Unfollow(ctx context.Context, follower, followee st
 	if _, err := tx.Exec(ctx, `DELETE FROM social_follows WHERE follower_user_id = $1::uuid AND followee_user_id = $2::uuid`,
 		follower, followee); err != nil {
 		return 0, fmt.Errorf("delete follow: %w", err)
+	}
+	// The row is removed regardless (cleans stale follows), but the count is only
+	// revealed for an active target that is not blocked either way with the caller.
+	var ok bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $2::uuid AND u.status = 'active' AND u.deleted_at IS NULL AND `+
+		blockedPairSQL("$1::uuid", "u.id")+`)`, follower, followee).Scan(&ok); err != nil {
+		return 0, fmt.Errorf("check unfollow target: %w", err)
+	}
+	if !ok {
+		if err := tx.Commit(ctx); err != nil {
+			return 0, err
+		}
+		return 0, domain.ErrSocialUserNotFound
 	}
 	n, err := followerCount(ctx, tx, followee)
 	if err != nil {

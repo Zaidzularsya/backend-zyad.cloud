@@ -11050,7 +11050,7 @@ paths:
       security:
         - BearerAuth: []
       description: >
-        Idempotent: unfollowing someone you do not follow succeeds with `following=false`. Does not check the target's status or blocks. Unfollowing yourself is 422 `CANNOT_FOLLOW_SELF`. Requires a verified email. Same rate limit bucket as follow (60 per hour). Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+        Idempotent: unfollowing someone you do not follow succeeds with `following=false` and the target's current `follower_count`. 404 `USER_NOT_FOUND` when the target is unknown, inactive, or blocked in either direction with the caller (any stale follow row is still removed; the count is never revealed). Unfollowing yourself is 422 `CANNOT_FOLLOW_SELF`. Requires a verified email. Same rate limit bucket as follow (60 per hour). Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       parameters:
         - name: id
           in: path
@@ -11078,7 +11078,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Malformed id (`USER_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          description: Malformed, unknown, inactive or blocked target (`USER_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
           content:
             application/json:
               schema:

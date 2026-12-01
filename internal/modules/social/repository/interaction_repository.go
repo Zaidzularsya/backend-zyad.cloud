@@ -201,10 +201,11 @@ const commentViewSelect = `
 	LEFT JOIN user_profiles up ON up.user_id = cu.id`
 
 // commentVisibleSQL hides comments of a post the viewer cannot see and
-// comments whose author is blocked either way. viewerParam is a placeholder.
+// active comments whose author is blocked either way (deleted placeholders are
+// anonymised by scanComments, so they stay and keep third-party replies reachable). viewerParam is a placeholder.
 func commentVisibleSQL(viewerParam string) string {
 	return visiblePostSQL + ` AND ` + blockedPairSQL(viewerParam, "p.author_user_id") +
-		` AND ` + blockedPairSQL(viewerParam, "c.author_user_id")
+		` AND (c.deleted_at IS NOT NULL OR ` + blockedPairSQL(viewerParam, "c.author_user_id") + `)`
 }
 
 // topCommentsQuery builds the top-level comment page query. Kept separate so

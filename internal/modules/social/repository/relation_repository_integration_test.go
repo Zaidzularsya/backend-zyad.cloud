@@ -246,3 +246,29 @@ func TestEventInsertStoresServerEventWithoutPostButDropsUnknownPost(t *testing.T
 		t.Fatalf("nil-post rows = %d", n)
 	}
 }
+
+func TestUnfollowHidesBlockedInactiveAndUnknownTargets(t *testing.T) {
+	f := newPostFixture(t)
+	a, b, c, suspended := f.user("active"), f.user("active"), f.user("active"), f.user("suspended")
+	r := NewRelationRepository(f.db)
+	now := time.Now().UTC()
+	if err := r.Block(f.ctx, a, b, now); err != nil { // a blocked b
+		t.Fatal(err)
+	}
+	if err := r.Block(f.ctx, c, a, now); err != nil { // c blocked a
+		t.Fatal(err)
+	}
+	cases := map[string][2]string{
+		"blocked by me":     {a, b},
+		"blocked me":        {b, a},
+		"blocked by target": {a, c},
+		"target blocked":    {c, a},
+		"suspended":         {a, suspended},
+		"unknown":           {a, "99999999-9999-4999-8999-999999999999"},
+	}
+	for name, p := range cases {
+		if n, err := r.Unfollow(f.ctx, p[0], p[1]); !errors.Is(err, domain.ErrSocialUserNotFound) {
+			t.Errorf("%s: Unfollow = %d, %v; want ErrSocialUserNotFound", name, n, err)
+		}
+	}
+}
