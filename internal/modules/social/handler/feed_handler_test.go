@@ -33,6 +33,7 @@ type fakeFeedAPI struct {
 	gotBody   string
 	gotMedia  []string
 	feedScope string
+	feedErr   error
 }
 
 func samplePost() service.PostDTO {
@@ -61,6 +62,9 @@ func (f *fakeFeedAPI) CreatePost(_ context.Context, userID, body string, mediaID
 func (f *fakeFeedAPI) Feed(_ context.Context, _, scope, _ string, _ int) (service.FeedPage, error) {
 	f.calls = append(f.calls, "feed")
 	f.feedScope = scope
+	if f.feedErr != nil {
+		return service.FeedPage{}, f.feedErr
+	}
 	return service.FeedPage{Items: []service.PostDTO{samplePost()}}, nil
 }
 
@@ -310,6 +314,24 @@ func TestPostRateLimitHalvedForNewAccounts(t *testing.T) {
 		}
 		if !userKey || !ipKey {
 			t.Fatalf("%s: counter keys = %v", tc.name, counter.counts)
+		}
+	}
+}
+
+func TestFeedScopeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code int
+		body string
+	}{
+		{domain.ErrRegionNotSet, http.StatusConflict, "REGION_NOT_SET"},
+		{domain.ErrFeedScopeUnsupported, http.StatusUnprocessableEntity, "FEED_SCOPE_UNSUPPORTED"},
+	} {
+		api := &fakeFeedAPI{feedErr: tc.err}
+		engine := newFeedEngine(handler.NewFeedHandler(api, nil, nil))
+		w := do(engine, http.MethodGet, "/api/v1/social/feed?scope=region", "", "v1")
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.body) {
+			t.Fatalf("%v -> %d %s", tc.err, w.Code, w.Body.String())
 		}
 	}
 }

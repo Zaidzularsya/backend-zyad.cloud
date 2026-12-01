@@ -20,8 +20,6 @@ import (
 const (
 	defaultFeedLimit = 20
 	maxFeedLimit     = 50
-	// FeedScopeGlobal is the only feed scope of 3b-1; region comes later.
-	FeedScopeGlobal = "global"
 	// idempotencyTTL: a retried create within this window returns the first post.
 	idempotencyTTL = 24 * time.Hour
 	// storageWarnPercent of TotalCapBytes triggers a warning log (notification in 3c).
@@ -34,7 +32,7 @@ var feedUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-f
 // PostStore is the post persistence the feed needs (repository.PostRepository).
 type PostStore interface {
 	Create(ctx context.Context, in repository.CreatePostInput) (domain.Post, error)
-	ListFeed(ctx context.Context, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error)
+	ListFeed(ctx context.Context, viewerID string, scope domain.FeedScope, after *domain.Cursor, limit int) ([]domain.PostView, error)
 	ListByAuthor(ctx context.Context, authorID string, after *domain.Cursor, limit int) ([]domain.PostView, error)
 	Get(ctx context.Context, postID, viewerID string) (domain.PostView, error)
 	SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error
@@ -255,9 +253,14 @@ func (s *FeedService) idempotencyFailed(ctx context.Context, err error) {
 	}
 }
 
-// Feed returns the global feed page. Only scope "global" (or empty) exists in 3b-1.
+// Feed returns a feed page. scope is "" (global), "global", "following" or "region".
 func (s *FeedService) Feed(ctx context.Context, viewerID, scope, cursor string, limit int) (FeedPage, error) {
-	if scope != "" && scope != FeedScopeGlobal {
+	feedScope := domain.FeedScope(scope)
+	switch feedScope {
+	case "":
+		feedScope = domain.ScopeGlobal
+	case domain.ScopeGlobal, domain.ScopeFollowing, domain.ScopeRegion:
+	default:
 		return FeedPage{}, domain.ErrFeedScopeUnsupported
 	}
 	after, err := parseCursor(cursor)
@@ -265,7 +268,7 @@ func (s *FeedService) Feed(ctx context.Context, viewerID, scope, cursor string, 
 		return FeedPage{}, err
 	}
 	limit = clampFeedLimit(limit)
-	views, err := s.posts.ListFeed(ctx, viewerID, after, limit+1)
+	views, err := s.posts.ListFeed(ctx, viewerID, feedScope, after, limit+1)
 	if err != nil {
 		return FeedPage{}, err
 	}

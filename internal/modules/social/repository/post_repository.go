@@ -107,9 +107,38 @@ func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain
 	return p, nil
 }
 
-// ListFeed returns the global feed, newest first, after the keyset cursor.
-func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
-	q := postViewSelect + ` WHERE ` + visiblePostSQL + ` AND ` + blockedPairSQL("$1::uuid", "p.author_user_id")
+// followingSQL: posts of authors the viewer follows, plus the viewer's own.
+const followingSQL = `(p.author_user_id = $1::uuid OR EXISTS (
+	SELECT 1 FROM social_follows sf WHERE sf.follower_user_id = $1::uuid AND sf.followee_user_id = p.author_user_id))`
+
+// regionSQL: posts whose region snapshot equals the viewer's current region.
+const regionSQL = `EXISTS (SELECT 1 FROM social_post_regions r JOIN user_profiles up ON up.user_id = $1::uuid
+	WHERE r.post_id = p.id AND r.region_code = up.region_code)`
+
+// ListFeed returns one feed scope, newest first, after the keyset cursor.
+// Every scope hides blocked pairs and muted authors; mutes never apply elsewhere.
+// The region scope returns ErrRegionNotSet when the viewer has no region.
+func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, scope domain.FeedScope, after *domain.Cursor, limit int) ([]domain.PostView, error) {
+	q := postViewSelect + ` WHERE ` + visiblePostSQL +
+		` AND ` + blockedPairSQL("$1::uuid", "p.author_user_id") +
+		` AND ` + mutedSQL("$1::uuid", "p.author_user_id")
+	switch scope {
+	case domain.ScopeGlobal:
+	case domain.ScopeFollowing:
+		q += ` AND ` + followingSQL
+	case domain.ScopeRegion:
+		var ok bool
+		if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_profiles WHERE user_id = $1::uuid AND region_code IS NOT NULL)`,
+			viewerID).Scan(&ok); err != nil {
+			return nil, fmt.Errorf("check viewer region: %w", err)
+		}
+		if !ok {
+			return nil, domain.ErrRegionNotSet
+		}
+		q += ` AND ` + regionSQL
+	default:
+		return nil, domain.ErrFeedScopeUnsupported
+	}
 	args := []any{viewerID}
 	if after != nil {
 		q += ` AND (p.published_at, p.id) < ($2, $3::uuid)`

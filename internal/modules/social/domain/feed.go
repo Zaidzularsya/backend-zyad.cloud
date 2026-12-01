@@ -49,6 +49,7 @@ var (
 	ErrCommentParentInvalid = errors.New("comment parent invalid")
 	ErrCommentNotFound      = errors.New("comment not found")
 	ErrFeedScopeUnsupported = errors.New("feed scope unsupported")
+	ErrRegionNotSet         = errors.New("viewer region not set")
 	ErrCursorInvalid        = errors.New("cursor invalid")
 	ErrEventInvalid         = errors.New("event invalid")
 	ErrLeaseLost            = errors.New("media lease lost")
@@ -58,6 +59,15 @@ var (
 	ErrSocialUserNotFound = errors.New("social user not found")
 	ErrCannotFollowSelf   = errors.New("cannot follow self")
 	ErrCannotTargetSelf   = errors.New("cannot block or mute self")
+)
+
+// FeedScope selects which feed ListFeed builds.
+type FeedScope string
+
+const (
+	ScopeGlobal    FeedScope = "global"
+	ScopeFollowing FeedScope = "following"
+	ScopeRegion    FeedScope = "region"
 )
 
 // Server-written event types for relations (never accepted from clients).

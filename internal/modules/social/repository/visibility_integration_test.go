@@ -19,7 +19,7 @@ func (f *postFixture) block(blocker, blocked string) {
 
 func (f *postFixture) feedHas(viewer, postID string) bool {
 	f.t.Helper()
-	items, err := f.repo.ListFeed(f.ctx, viewer, nil, 50)
+	items, err := f.repo.ListFeed(f.ctx, viewer, domain.ScopeGlobal, nil, 50)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestSavedByMe(t *testing.T) {
 	if got, err = f.repo.Get(f.ctx, post, v); err != nil || !got.SavedByMe {
 		t.Fatalf("after save SavedByMe = %v, %v; want true", got.SavedByMe, err)
 	}
-	items, err := f.repo.ListFeed(f.ctx, v, nil, 50)
+	items, err := f.repo.ListFeed(f.ctx, v, domain.ScopeGlobal, nil, 50)
 	if err != nil {
 		t.Fatal(err)
 	}

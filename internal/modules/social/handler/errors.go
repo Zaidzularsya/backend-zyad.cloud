@@ -38,6 +38,7 @@ var domainErrors = []struct {
 	{domain.ErrMediaInvalid, "MEDIA_INVALID", "Foto tidak valid atau sudah dipakai.", http.StatusUnprocessableEntity},
 	{domain.ErrCursorInvalid, "CURSOR_INVALID", "Kursor halaman tidak valid.", http.StatusUnprocessableEntity},
 	{domain.ErrFeedScopeUnsupported, "FEED_SCOPE_UNSUPPORTED", "Jenis feed belum tersedia.", http.StatusUnprocessableEntity},
+	{domain.ErrRegionNotSet, "REGION_NOT_SET", "Atur kecamatan Anda di profil untuk melihat feed wilayah.", http.StatusConflict},
 	{domain.ErrMediaQuotaExceeded, "MEDIA_QUOTA_EXCEEDED", "Kuota penyimpanan foto Anda sudah penuh.", http.StatusUnprocessableEntity},
 	{domain.ErrMediaStorageFull, "MEDIA_STORAGE_FULL", "Penyimpanan foto sedang penuh. Coba lagi nanti.", http.StatusServiceUnavailable},
 	{domain.ErrCommentInvalid, "COMMENT_INVALID", "Komentar harus 1 sampai 1000 karakter.", http.StatusUnprocessableEntity},

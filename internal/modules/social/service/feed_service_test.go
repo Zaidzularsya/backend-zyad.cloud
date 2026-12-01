@@ -26,6 +26,7 @@ type fakePostStore struct {
 	createErr  error
 	feedLimit  int
 	feedAfter  *domain.Cursor
+	feedScope  domain.FeedScope
 	mineLimit  int
 	deleted    []string
 	deleteTime time.Time
@@ -48,8 +49,8 @@ func (f *fakePostStore) Create(_ context.Context, in repository.CreatePostInput)
 	return p, nil
 }
 
-func (f *fakePostStore) ListFeed(_ context.Context, _ string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
-	f.feedLimit, f.feedAfter = limit, after
+func (f *fakePostStore) ListFeed(_ context.Context, _ string, scope domain.FeedScope, after *domain.Cursor, limit int) ([]domain.PostView, error) {
+	f.feedLimit, f.feedAfter, f.feedScope = limit, after, scope
 	return nil, nil
 }
 
@@ -337,8 +338,16 @@ func TestPostDTOSignsPhotosAndSkipsUnsigned(t *testing.T) {
 
 func TestFeedScopeAndLimit(t *testing.T) {
 	f := newFeedFixture()
-	if _, err := f.svc.Feed(context.Background(), feedUser, "region", "", 20); !errors.Is(err, domain.ErrFeedScopeUnsupported) {
-		t.Fatalf("region err = %v", err)
+	if _, err := f.svc.Feed(context.Background(), feedUser, "bogus", "", 20); !errors.Is(err, domain.ErrFeedScopeUnsupported) {
+		t.Fatalf("bogus err = %v", err)
+	}
+	for scope, want := range map[string]domain.FeedScope{"": domain.ScopeGlobal, "global": domain.ScopeGlobal, "following": domain.ScopeFollowing, "region": domain.ScopeRegion} {
+		if _, err := f.svc.Feed(context.Background(), feedUser, scope, "", 20); err != nil {
+			t.Fatalf("scope %q: %v", scope, err)
+		}
+		if f.posts.feedScope != want {
+			t.Fatalf("scope %q passed %q; want %q", scope, f.posts.feedScope, want)
+		}
 	}
 	if _, err := f.svc.Feed(context.Background(), feedUser, "global", "%%%", 20); !errors.Is(err, domain.ErrCursorInvalid) {
 		t.Fatalf("cursor err = %v", err)
@@ -365,7 +374,7 @@ type pagedPostStore struct {
 	rows []domain.PostView
 }
 
-func (p *pagedPostStore) ListFeed(_ context.Context, _ string, _ *domain.Cursor, limit int) ([]domain.PostView, error) {
+func (p *pagedPostStore) ListFeed(_ context.Context, _ string, _ domain.FeedScope, _ *domain.Cursor, limit int) ([]domain.PostView, error) {
 	if limit > len(p.rows) {
 		limit = len(p.rows)
 	}
