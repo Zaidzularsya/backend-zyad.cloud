@@ -124,6 +124,7 @@ func (r *PagePublicRepository) GetPublicPage(ctx context.Context, orgID, viewerI
 		  (SELECT d.canonical_host FROM organization_domains d
 		    WHERE d.organization_id = sp.organization_id AND d.status = 'active' AND d.deleted_at IS NULL
 		      AND d.type IN ('custom', 'subdomain')
+		      AND (d.type <> 'custom' OR d.ssl_status = 'active')
 		    ORDER BY (d.type = 'custom') DESC, d.is_primary DESC, d.created_at, d.id LIMIT 1)
 		FROM social_pages sp JOIN organizations o ON o.id = sp.organization_id
 		WHERE sp.organization_id = $1::uuid AND `+pageVisibleSQL,

@@ -11461,7 +11461,7 @@ paths:
         Public business data only (no email, phone, members or billing). 404 `PAGE_NOT_FOUND` when the page is unknown, malformed id, or not active (page status `active` and organization status `active` are both required).
         `follower_count` counts followers whose account is active; `post_count` counts the posts visible to everyone;
         `service_areas` omits codes that are no longer usable districts; `landing_url` is `https://<host>` of the
-        organization's active custom domain, else its active subdomain, else null. Does not require a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+        organization's active custom domain with active TLS, else its active subdomain, else null. Does not require a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       parameters:
         - name: org_id
           in: path

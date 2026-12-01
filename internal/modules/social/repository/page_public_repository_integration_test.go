@@ -117,9 +117,20 @@ func TestGetPublicPageLandingURL(t *testing.T) {
 	if p := get(); p.LandingURL == nil || *p.LandingURL != "https://"+org.id[:8]+"-act.zyad.test" {
 		t.Fatalf("active subdomain landing = %v", p.LandingURL)
 	}
-	f.addDomain(org.id, "custom", org.id[:8]+"-custom.example.test", "active")
-	if p := get(); p.LandingURL == nil || *p.LandingURL != "https://"+org.id[:8]+"-custom.example.test" {
-		t.Fatalf("active custom must win: %v", p.LandingURL)
+	customHost := org.id[:8] + "-custom.example.test"
+	f.addDomain(org.id, "custom", customHost, "active")
+	// Custom TLS is never provisioned automatically: ssl_status stays pending.
+	if _, err := f.db.Exec(f.ctx, `UPDATE organization_domains SET ssl_status = 'pending' WHERE canonical_host = $1`, customHost); err != nil {
+		t.Fatal(err)
+	}
+	if p := get(); p.LandingURL == nil || *p.LandingURL != "https://"+org.id[:8]+"-act.zyad.test" {
+		t.Fatalf("custom domain without active TLS must lose to the subdomain: %v", p.LandingURL)
+	}
+	if _, err := f.db.Exec(f.ctx, `UPDATE organization_domains SET ssl_status = 'active' WHERE canonical_host = $1`, customHost); err != nil {
+		t.Fatal(err)
+	}
+	if p := get(); p.LandingURL == nil || *p.LandingURL != "https://"+customHost {
+		t.Fatalf("active custom with active TLS must win: %v", p.LandingURL)
 	}
 	if _, err := repo.FollowPage(f.ctx, viewer, org.id, time.Now().UTC()); err != nil {
 		t.Fatal(err)

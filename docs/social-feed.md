@@ -238,7 +238,7 @@ postingan halaman tenant lain dan postingan pribadi).
 - Tab Mengikuti = penulis diikuti OR halaman diikuti OR milik sendiri.
 - Halaman publik: `{organization_id, name, logo_url, service_areas, follower_count, post_count,
   followed_by_me, landing_url}` tanpa email/telepon/anggota/tagihan. `landing_url` = `https://<host>` domain
-  kustom aktif, kalau tidak ada subdomain aktif, kalau tidak ada `null`.
+  kustom aktif dengan TLS aktif (`ssl_status = 'active'`), kalau tidak ada subdomain aktif, kalau tidak ada `null`.
 - Halaman tidak aktif / tidak dikenal / id salah format: 404 `PAGE_NOT_FOUND`. Ikuti idempoten, butuh email
   terverifikasi, bucket rate limit `follow` (60 / jam) dibagi dengan ikuti user. `follower_count` hanya
   menghitung pengikut dengan akun aktif.
