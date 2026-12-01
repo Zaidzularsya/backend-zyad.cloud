@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	coretenant "zyad.cloud/internal/core/tenant"
 	"zyad.cloud/internal/modules/social/domain"
 	"zyad.cloud/internal/modules/social/repository"
 	"zyad.cloud/internal/platform/storage"
@@ -36,6 +37,13 @@ type PostStore interface {
 	ListByAuthor(ctx context.Context, authorID string, after *domain.Cursor, limit int) ([]domain.PostView, error)
 	Get(ctx context.Context, postID, viewerID string) (domain.PostView, error)
 	SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error
+	SoftDeletePagePost(ctx context.Context, postID, orgID, actorID string, canManage bool, now time.Time) error
+}
+
+// PageSnapshotStore refreshes a page's snapshot before each page post
+// (repository.PageRepository). It returns domain.ErrPageNotActive for a page that is not active.
+type PageSnapshotStore interface {
+	RefreshSnapshot(ctx context.Context, orgID string, snap domain.PageSnapshot, now time.Time) error
 }
 
 // MediaStore is the media persistence the upload flow needs (repository.MediaRepository).
@@ -90,6 +98,8 @@ type PostDTO struct {
 	LikedByMe     bool
 	SavedByMe     bool
 	IsMine        bool
+	// Page is nil for personal posts.
+	Page *domain.PageBadge
 }
 
 // FeedPage is one keyset page; NextCursor is "" on the last page.
@@ -100,15 +110,17 @@ type FeedPage struct {
 
 // FeedService implements uploads, posting, the global feed and deletion.
 type FeedService struct {
-	posts     PostStore
-	media     MediaStore
-	presigner storage.PresignedStorage
-	signer    storage.MediaURLSigner
-	idem      IdempotencyStore
-	limits    FeedLimits
-	clock     func() time.Time
-	log       *slog.Logger
-	newID     func() string
+	posts      PostStore
+	media      MediaStore
+	presigner  storage.PresignedStorage
+	signer     storage.MediaURLSigner
+	idem       IdempotencyStore
+	limits     FeedLimits
+	clock      func() time.Time
+	log        *slog.Logger
+	newID      func() string
+	pageSource PageSource
+	pageStore  PageSnapshotStore
 	// idemDown is set while the idempotency store fails, so an outage is logged once.
 	idemDown atomic.Bool
 }
@@ -122,6 +134,13 @@ func NewFeedService(posts PostStore, media MediaStore, presigner storage.Presign
 		posts: posts, media: media, presigner: presigner, signer: signer, idem: idem,
 		limits: cfg, clock: clock, log: slog.Default(), newID: newUUIDv4,
 	}
+}
+
+// WithPages enables posting as a tenant page. The page source/store are built
+// elsewhere (they need modules this one does not import), so they are set after construction.
+func (s *FeedService) WithPages(source PageSource, store PageSnapshotStore) *FeedService {
+	s.pageSource, s.pageStore = source, store
+	return s
 }
 
 // CreateUpload reserves quota for one photo and presigns its PUT.
@@ -172,6 +191,28 @@ func (s *FeedService) CreateUpload(ctx context.Context, userID, contentType stri
 // CreatePost validates and creates a post. created=false means idemKey matched
 // an earlier post, which is returned unchanged.
 func (s *FeedService) CreatePost(ctx context.Context, userID, body string, mediaIDs []string, idemKey string) (PostDTO, bool, error) {
+	return s.createPost(ctx, userID, body, mediaIDs, idemKey, nil)
+}
+
+// CreatePagePost publishes a post as the page of the tenant in scope. The
+// snapshot is read in the tenant context and stored first, so the post's regions
+// are the page's current Area Layanan; a page that is not active is ErrPageNotActive.
+func (s *FeedService) CreatePagePost(ctx context.Context, scope coretenant.Context, userID, body string, mediaIDs []string, idemKey string) (PostDTO, bool, error) {
+	if s.pageSource == nil || s.pageStore == nil {
+		return PostDTO{}, false, errors.New("social pages are not configured")
+	}
+	return s.createPost(ctx, userID, body, mediaIDs, idemKey, &scope)
+}
+
+// DeletePagePost soft-deletes a post of the tenant's own page. The author or a
+// holder of social.page.manage (canManage, decided by the caller) may delete it;
+// a post of another page, a personal post or anyone else is ErrPostNotFound.
+func (s *FeedService) DeletePagePost(ctx context.Context, scope coretenant.Context, userID, postID string, canManage bool) error {
+	return s.posts.SoftDeletePagePost(ctx, postID, scope.OrganizationID(), userID, canManage, s.clock().UTC())
+}
+
+// createPost is the shared create flow; page is non-nil for a page post.
+func (s *FeedService) createPost(ctx context.Context, userID, body string, mediaIDs []string, idemKey string, page *coretenant.Context) (PostDTO, bool, error) {
 	body, err := domain.NormalizePostBody(body, len(mediaIDs))
 	if err != nil {
 		return PostDTO{}, false, err
@@ -184,7 +225,12 @@ func (s *FeedService) CreatePost(ctx context.Context, userID, body string, media
 		seen[id] = true
 	}
 
-	key := s.idempotencyKey(userID, idemKey)
+	idemOwner := userID
+	if page != nil {
+		// A page post and a personal post must not share an Idempotency-Key.
+		idemOwner = userID + ":page:" + page.OrganizationID()
+	}
+	key := s.idempotencyKey(idemOwner, idemKey)
 	if key != "" {
 		existing, ok := s.lookupIdempotent(ctx, key)
 		if !ok {
@@ -195,7 +241,19 @@ func (s *FeedService) CreatePost(ctx context.Context, userID, body string, media
 		}
 	}
 
-	post, err := s.posts.Create(ctx, repository.CreatePostInput{AuthorID: userID, Body: body, MediaIDs: mediaIDs, Now: s.clock().UTC()})
+	in := repository.CreatePostInput{AuthorID: userID, Body: body, MediaIDs: mediaIDs, Now: s.clock().UTC()}
+	if page != nil {
+		orgID := page.OrganizationID()
+		snap, err := s.pageSource.Snapshot(ctx, *page)
+		if err != nil {
+			return PostDTO{}, false, err
+		}
+		if err := s.pageStore.RefreshSnapshot(ctx, orgID, snap, in.Now); err != nil {
+			return PostDTO{}, false, err
+		}
+		in.PageOrganizationID, in.RegionCodes = &orgID, snap.ServiceAreaCodes
+	}
+	post, err := s.posts.Create(ctx, in)
 	if err != nil {
 		// A concurrent duplicate may have attached the same media first.
 		if key != "" && errors.Is(err, domain.ErrMediaInvalid) {
@@ -351,7 +409,7 @@ func (s *FeedService) toDTO(v domain.PostView, now time.Time) PostDTO {
 	return PostDTO{
 		ID: v.ID, Status: v.Status, FailureReason: v.FailureReason, Body: v.Body,
 		CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt, Author: v.Author, Photos: photos,
-		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, SavedByMe: v.SavedByMe, IsMine: v.IsMine,
+		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, SavedByMe: v.SavedByMe, IsMine: v.IsMine, Page: v.Page,
 	}
 }
 

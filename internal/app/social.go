@@ -36,6 +36,8 @@ type socialModule struct {
 	StaffLinks  *socialservice.StaffLinkService
 	Settings    *socialservice.SettingsService
 	Handlers    social.Handlers
+	// FeedCore is nil when SOCIAL_FEED_ENABLED=false.
+	FeedCore *socialFeedCore
 }
 
 // socialConfig carries what the social module needs from config and other modules.
@@ -53,7 +55,7 @@ type socialConfig struct {
 }
 
 func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
-	feed, interactions, events, relationsHandler, profileHandler, saveHandler, err := buildSocialFeed(db, redisClient, cfg.Feed, cfg.Regions)
+	feed, interactions, events, relationsHandler, profileHandler, saveHandler, feedCore, err := buildSocialFeed(db, redisClient, cfg.Feed, cfg.Regions)
 	if err != nil {
 		return socialModule{}, err
 	}
@@ -89,6 +91,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 		Invites:     invites,
 		StaffLinks:  staffLinks,
 		Settings:    settings,
+		FeedCore:    feedCore,
 		Handlers: social.Handlers{
 			Public:      socialhandler.NewPublicHandler(attribution, redisClient),
 			Me:          socialhandler.NewMeHandler(attribution, relations, claims, invites, redisClient),

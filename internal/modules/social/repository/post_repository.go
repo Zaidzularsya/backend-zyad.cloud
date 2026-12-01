@@ -13,7 +13,14 @@ import (
 // Aliases: p = social_posts, u = users (the author). Every viewer-aware path
 // (feed, detail, like, comment) adds blockedPairSQL on top; IsVisible (events)
 // uses this rule alone. Suspend (3c) rules are added here only.
-const visiblePostSQL = "p.status = 'published' AND p.deleted_at IS NULL AND u.status = 'active'"
+const visiblePostSQL = "p.status = 'published' AND p.deleted_at IS NULL AND u.status = 'active' AND " + pageActiveSQL
+
+// pageActiveSQL hides posts of a deactivated page (or of an inactive
+// organization); personal posts (page_organization_id IS NULL) are unaffected.
+// Reactivating the page makes its posts visible again. Alias p = social_posts.
+const pageActiveSQL = `(p.page_organization_id IS NULL OR EXISTS (
+	SELECT 1 FROM social_pages sp JOIN organizations o ON o.id = sp.organization_id
+	WHERE sp.organization_id = p.page_organization_id AND sp.status = 'active' AND o.status = 'active'))`
 
 // blockedPairSQL is the viewer-aware block rule: true when neither the viewer
 // nor the author has blocked the other. viewerParam is a SQL placeholder
@@ -36,10 +43,12 @@ const postViewSelect = `
 	       p.created_at, p.published_at, p.deleted_at, p.deleted_by::text,
 	       u.name, u.username, up.avatar_url,
 	       EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id = p.id AND l.user_id = $1::uuid),
-	       EXISTS (SELECT 1 FROM social_saves s WHERE s.post_id = p.id AND s.user_id = $1::uuid) AS saved_by_me
+	       EXISTS (SELECT 1 FROM social_saves s WHERE s.post_id = p.id AND s.user_id = $1::uuid) AS saved_by_me,
+	       p.page_organization_id::text, pg.display_name, pg.logo_url
 	FROM social_posts p
 	JOIN users u ON u.id = p.author_user_id
-	LEFT JOIN user_profiles up ON up.user_id = u.id`
+	LEFT JOIN user_profiles up ON up.user_id = u.id
+	LEFT JOIN social_pages pg ON pg.organization_id = p.page_organization_id`
 
 // PostRepository reads/writes social_posts (global table, no RLS).
 type PostRepository struct {
@@ -55,6 +64,10 @@ type CreatePostInput struct {
 	Body     string
 	MediaIDs []string
 	Now      time.Time
+	// PageOrganizationID publishes the post as that tenant page; its regions then
+	// come from RegionCodes (the page's Area Layanan) instead of the author's profile.
+	PageOrganizationID *string
+	RegionCodes        []string
 }
 
 // Create inserts the post, attaches the media and snapshots the author's
@@ -73,11 +86,11 @@ func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain
 	}
 	var p domain.Post
 	err = tx.QueryRow(ctx, `
-		INSERT INTO social_posts (author_user_id, body, status, created_at, published_at)
-		VALUES ($1::uuid, $2, $3, $4, $5)
+		INSERT INTO social_posts (author_user_id, body, status, created_at, published_at, page_organization_id)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid)
 		RETURNING id::text, author_user_id::text, body, status, failure_reason, like_count, comment_count,
 		          created_at, published_at, deleted_at, deleted_by::text`,
-		in.AuthorID, in.Body, status, in.Now, published).
+		in.AuthorID, in.Body, status, in.Now, published, in.PageOrganizationID).
 		Scan(&p.ID, &p.AuthorUserID, &p.Body, &p.Status, &p.FailureReason, &p.LikeCount, &p.CommentCount,
 			&p.CreatedAt, &p.PublishedAt, &p.DeletedAt, &p.DeletedBy)
 	if err != nil {
@@ -95,7 +108,16 @@ func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain
 			return domain.Post{}, domain.ErrMediaInvalid
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	p.PageOrganizationID = in.PageOrganizationID
+	if in.PageOrganizationID != nil {
+		// Empty RegionCodes inserts nothing: the post reaches Global/Following only.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO social_post_regions (post_id, region_code)
+			SELECT DISTINCT $1::uuid, code FROM unnest($2::text[]) AS code`,
+			p.ID, in.RegionCodes); err != nil {
+			return domain.Post{}, fmt.Errorf("snapshot page regions: %w", err)
+		}
+	} else if _, err := tx.Exec(ctx, `
 		INSERT INTO social_post_regions (post_id, region_code)
 		SELECT $1::uuid, region_code FROM user_profiles WHERE user_id = $2::uuid AND region_code IS NOT NULL`,
 		p.ID, in.AuthorID); err != nil {
@@ -151,7 +173,7 @@ func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, scope do
 // ListByAuthor returns the author's own posts in every status except deleted.
 // The cursor's At is compared against created_at. Viewer = author, so no block rule.
 func (r *PostRepository) ListByAuthor(ctx context.Context, authorID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
-	q := postViewSelect + ` WHERE p.author_user_id = $1::uuid AND p.deleted_at IS NULL`
+	q := postViewSelect + ` WHERE p.author_user_id = $1::uuid AND p.deleted_at IS NULL AND ` + pageActiveSQL
 	args := []any{authorID}
 	if after != nil {
 		q += ` AND (p.created_at, p.id) < ($2, $3::uuid)`
@@ -166,7 +188,7 @@ func (r *PostRepository) ListByAuthor(ctx context.Context, authorID string, afte
 func (r *PostRepository) Get(ctx context.Context, postID, viewerID string) (domain.PostView, error) {
 	q := postViewSelect + ` WHERE p.id = $2::uuid AND p.deleted_at IS NULL
 		AND ((` + visiblePostSQL + ` AND ` + blockedPairSQL("$1::uuid", "p.author_user_id") + `)
-		     OR (p.author_user_id = $1::uuid AND p.status IN ('processing', 'failed')))`
+		     OR (p.author_user_id = $1::uuid AND p.status IN ('processing', 'failed') AND ` + pageActiveSQL + `))`
 	views, err := r.listViews(ctx, viewerID, q, []any{viewerID, postID})
 	if err != nil {
 		return domain.PostView{}, err
@@ -210,6 +232,33 @@ func (r *PostRepository) SoftDelete(ctx context.Context, postID, actorID string,
 	return tx.Commit(ctx)
 }
 
+// SoftDeletePagePost hides a post published as the page of orgID. The actor must
+// be its author or canManage; any other combination (including a post of another
+// page or a personal post) is ErrPostNotFound and changes nothing.
+func (r *PostRepository) SoftDeletePagePost(ctx context.Context, postID, orgID, actorID string, canManage bool, now time.Time) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	tag, err := tx.Exec(ctx, `
+		UPDATE social_posts SET deleted_at = $4, deleted_by = $3::uuid
+		WHERE id = $1::uuid AND page_organization_id = $2::uuid AND deleted_at IS NULL
+		  AND ($5 OR author_user_id = $3::uuid)`, postID, orgID, actorID, now, canManage)
+	if err != nil {
+		return fmt.Errorf("soft delete page post: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrPostNotFound
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE social_media_objects SET purge_after = $2 WHERE post_id = $1::uuid AND status <> 'deleted'`,
+		postID, now.Add(MediaPurgeRetention)); err != nil {
+		return fmt.Errorf("schedule media purge: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
 func (r *PostRepository) listViews(ctx context.Context, viewerID, q string, args []any) ([]domain.PostView, error) {
 	rows, err := r.db.Query(ctx, q, args...)
 	if err != nil {
@@ -220,10 +269,15 @@ func (r *PostRepository) listViews(ctx context.Context, viewerID, q string, args
 	ids := []string{}
 	for rows.Next() {
 		var v domain.PostView
+		var pageName, pageLogo *string
 		if err := rows.Scan(&v.ID, &v.AuthorUserID, &v.Body, &v.Status, &v.FailureReason, &v.LikeCount, &v.CommentCount,
 			&v.CreatedAt, &v.PublishedAt, &v.DeletedAt, &v.DeletedBy,
-			&v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.LikedByMe, &v.SavedByMe); err != nil {
+			&v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.LikedByMe, &v.SavedByMe,
+			&v.PageOrganizationID, &pageName, &pageLogo); err != nil {
 			return nil, err
+		}
+		if v.PageOrganizationID != nil && pageName != nil {
+			v.Page = &domain.PageBadge{OrganizationID: *v.PageOrganizationID, Name: *pageName, LogoURL: pageLogo}
 		}
 		v.Author.ID = v.AuthorUserID
 		v.IsMine = v.AuthorUserID == viewerID

@@ -21,16 +21,18 @@ const (
 )
 
 type fakePostStore struct {
-	creates    []repository.CreatePostInput
-	views      map[string]domain.PostView
-	createErr  error
-	feedLimit  int
-	feedAfter  *domain.Cursor
-	feedScope  domain.FeedScope
-	mineLimit  int
-	deleted    []string
-	deleteTime time.Time
-	nextID     int
+	creates          []repository.CreatePostInput
+	views            map[string]domain.PostView
+	createErr        error
+	feedLimit        int
+	feedAfter        *domain.Cursor
+	feedScope        domain.FeedScope
+	mineLimit        int
+	deleted          []string
+	deleteTime       time.Time
+	nextID           int
+	pageDeletes      [][3]string
+	pageDeleteManage bool
 }
 
 func (f *fakePostStore) Create(_ context.Context, in repository.CreatePostInput) (domain.Post, error) {
@@ -74,6 +76,12 @@ func (f *fakePostStore) SoftDelete(_ context.Context, postID, _ string, now time
 	f.deleted = append(f.deleted, postID)
 	f.deleteTime = now
 	delete(f.views, postID)
+	return nil
+}
+
+func (f *fakePostStore) SoftDeletePagePost(_ context.Context, postID, orgID, actorID string, canManage bool, now time.Time) error {
+	f.pageDeletes = append(f.pageDeletes, [3]string{postID, orgID, actorID})
+	f.pageDeleteManage = canManage
 	return nil
 }
 

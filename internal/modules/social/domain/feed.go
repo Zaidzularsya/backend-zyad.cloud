@@ -131,6 +131,15 @@ type Post struct {
 	PublishedAt   *time.Time
 	DeletedAt     *time.Time
 	DeletedBy     *string
+	// PageOrganizationID is set when the post was published as a tenant page.
+	PageOrganizationID *string
+}
+
+// PageBadge is the page a post was published as (the official badge in the feed).
+type PageBadge struct {
+	OrganizationID string
+	Name           string
+	LogoURL        *string
 }
 
 // MediaObject mirrors social_media_objects.
@@ -202,6 +211,8 @@ type PostView struct {
 	LikedByMe bool
 	SavedByMe bool
 	IsMine    bool
+	// Page is nil for personal posts.
+	Page *PageBadge
 	// SavedAt is set only by the saved list (keyset cursor of that list).
 	SavedAt *time.Time
 }

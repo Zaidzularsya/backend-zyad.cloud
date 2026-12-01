@@ -25,16 +25,24 @@ import (
 	"zyad.cloud/internal/platform/storage"
 )
 
+// socialFeedCore is what page posting reuses from the feed: the service and
+// the write rate-limit inputs. Nil when SOCIAL_FEED_ENABLED=false.
+type socialFeedCore struct {
+	svc     *socialservice.FeedService
+	counter middleware.RateCounter
+	ages    socialhandler.AccountAges
+}
+
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
 // and no social S3 provider (SOCIAL_STORAGE_* may be empty). The social
 // storage is its own S3Provider, separate from the tenant asset storage.
-func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig, regions socialservice.RegionNamer) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, *socialhandler.RelationHandler, *socialhandler.ProfileHandler, *socialhandler.SaveHandler, error) {
+func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig, regions socialservice.RegionNamer) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, *socialhandler.RelationHandler, *socialhandler.ProfileHandler, *socialhandler.SaveHandler, *socialFeedCore, error) {
 	if !cfg.Enabled {
-		return nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	provider, err := newSocialFeedStorage(cfg.Storage)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("social feed storage: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("social feed storage: %w", err)
 	}
 	var idem socialservice.IdempotencyStore
 	var counter middleware.RateCounter
@@ -57,7 +65,7 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
 	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
-	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), nil
+	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages}, nil
 }
 
 // SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).
@@ -236,4 +244,14 @@ func buildSocialPageTenant(db *database.Pool, enabled bool, source socialservice
 	}
 	svc := socialservice.NewPageService(source, socialrepo.NewPageRepository(db), time.Now)
 	return socialhandler.NewPageTenantHandler(svc)
+}
+
+// buildSocialPagePost enables posting as a page on the feed service and returns
+// its handler; nil when the feed is disabled.
+func buildSocialPagePost(db *database.Pool, core *socialFeedCore, source socialservice.PageSource) *socialhandler.PagePostHandler {
+	if core == nil {
+		return nil
+	}
+	core.svc.WithPages(source, socialrepo.NewPageRepository(db))
+	return socialhandler.NewPagePostHandler(core.svc, core.counter, core.ages)
 }

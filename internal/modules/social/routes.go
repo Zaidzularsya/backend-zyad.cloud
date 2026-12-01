@@ -14,6 +14,8 @@ type Handlers struct {
 	Tenant *handler.TenantHandler
 	// PageTenant (/app/social/page) is nil when SOCIAL_FEED_ENABLED=false, so its routes do not exist (404).
 	PageTenant *handler.PageTenantHandler
+	// PagePost (/app/social/page/posts) is nil together with PageTenant.
+	PagePost *handler.PagePostHandler
 	// Feed is nil when SOCIAL_FEED_ENABLED=false, so its routes do not exist (404).
 	Feed *handler.FeedHandler
 	// Interaction (likes, comments) is nil together with Feed.
