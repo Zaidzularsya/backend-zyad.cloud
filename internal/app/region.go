@@ -24,6 +24,7 @@ import (
 // shared with consumers that validate district codes (service areas, user district).
 type regionModule struct {
 	Service  *regionservice.RegionService
+	Areas    *regionservice.ServiceAreaService
 	Handlers region.Handlers
 }
 
@@ -38,6 +39,7 @@ func buildRegion(db *database.Pool, redisClient *redis.Client, limits regionserv
 	)
 	return regionModule{
 		Service: svc,
+		Areas:   areas,
 		Handlers: region.Handlers{
 			Public:   regionhandler.NewPublicHandler(svc, redisClient),
 			Tenant:   regionhandler.NewTenantHandler(areas, redisClient),

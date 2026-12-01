@@ -59,7 +59,37 @@ var (
 	ErrSocialUserNotFound = errors.New("social user not found")
 	ErrCannotFollowSelf   = errors.New("cannot follow self")
 	ErrCannotTargetSelf   = errors.New("cannot block or mute self")
+
+	// Pages (3b-2b).
+	ErrPageNotAllowed = errors.New("organization cannot activate a social page")
+	ErrPageNotActive  = errors.New("social page is not active")
+	ErrPageNotFound   = errors.New("social page not found")
 )
+
+// Page statuses (social_pages.status).
+const (
+	PageActive   = "active"
+	PageInactive = "inactive"
+)
+
+// Page is the social_pages row: an organization's official page. Display data
+// is a snapshot taken in the tenant context, because the source tables are RLS.
+type Page struct {
+	OrganizationID   string
+	Status           string
+	DisplayName      string
+	LogoURL          *string
+	ServiceAreaCodes []string
+	ActivatedAt      time.Time
+	RefreshedAt      time.Time
+}
+
+// PageSnapshot is the display data copied into social_pages.
+type PageSnapshot struct {
+	DisplayName      string
+	LogoURL          *string
+	ServiceAreaCodes []string
+}
 
 // FeedScope selects which feed ListFeed builds.
 type FeedScope string

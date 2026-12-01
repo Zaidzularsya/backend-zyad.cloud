@@ -5,12 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	goredis "github.com/redis/go-redis/v9"
 
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/middleware"
+	coretenant "zyad.cloud/internal/core/tenant"
+	landingdomain "zyad.cloud/internal/modules/landing/domain"
+	regionservice "zyad.cloud/internal/modules/region/service"
+	socialdomain "zyad.cloud/internal/modules/social/domain"
 	socialhandler "zyad.cloud/internal/modules/social/handler"
 	socialrepo "zyad.cloud/internal/modules/social/repository"
 	socialservice "zyad.cloud/internal/modules/social/service"
@@ -126,4 +132,108 @@ func (a socialAccountAges) UserCreatedAt(ctx context.Context, userID string) (ti
 		return time.Time{}, fmt.Errorf("read user created_at: %w", err)
 	}
 	return created, nil
+}
+
+// socialPageBranding reads the tenant's default landing branding (RLS table).
+type socialPageBranding interface {
+	GetDefault(ctx context.Context, scope coretenant.Scope) (landingdomain.LandingBranding, error)
+}
+
+// socialPageAreas lists the tenant's Area Layanan (RLS table).
+type socialPageAreas interface {
+	List(ctx context.Context, scope coretenant.Context) (regionservice.ServiceAreaView, error)
+}
+
+// socialPageSource implements socialservice.PageSource: it reads the page
+// snapshot inputs from organizations (no RLS), landing branding and service
+// areas (RLS, read in the tenant context) so the social module imports none of them.
+type socialPageSource struct {
+	db          *database.Pool
+	branding    socialPageBranding
+	areas       socialPageAreas
+	frontendURL string
+}
+
+// Stable reasons returned by Eligibility.
+const (
+	pageReasonNotCustomer = "not_customer"
+	pageReasonInactive    = "inactive"
+	pageReasonCheckout    = "checkout_workspace"
+)
+
+func (s socialPageSource) Eligibility(ctx context.Context, scope coretenant.Context) (bool, string, error) {
+	orgType, status, _, checkout, err := s.org(ctx, scope.OrganizationID())
+	if err != nil {
+		return false, "", err
+	}
+	switch {
+	case orgType != "customer":
+		return false, pageReasonNotCustomer, nil
+	case status != "active":
+		return false, pageReasonInactive, nil
+	case checkout:
+		return false, pageReasonCheckout, nil
+	}
+	return true, "", nil
+}
+
+func (s socialPageSource) org(ctx context.Context, orgID string) (orgType, status, name string, checkout bool, err error) {
+	err = s.db.QueryRow(ctx, `
+		SELECT type, status, name, COALESCE(metadata, '{}'::jsonb) ? 'tenant_checkout_organization_id'
+		FROM organizations WHERE id = $1::uuid`, orgID).Scan(&orgType, &status, &name, &checkout)
+	if err != nil {
+		return "", "", "", false, fmt.Errorf("read organization for social page: %w", err)
+	}
+	return orgType, status, name, checkout, nil
+}
+
+func (s socialPageSource) Snapshot(ctx context.Context, scope coretenant.Context) (socialdomain.PageSnapshot, error) {
+	_, _, name, _, err := s.org(ctx, scope.OrganizationID())
+	if err != nil {
+		return socialdomain.PageSnapshot{}, err
+	}
+	snap := socialdomain.PageSnapshot{DisplayName: name, ServiceAreaCodes: []string{}}
+
+	tenantScope, err := coretenant.NewScope(scope)
+	if err != nil {
+		return socialdomain.PageSnapshot{}, fmt.Errorf("tenant scope: %w", err)
+	}
+	branding, err := s.branding.GetDefault(ctx, tenantScope)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return socialdomain.PageSnapshot{}, fmt.Errorf("read branding: %w", err)
+	}
+	if err == nil {
+		snap.LogoURL = absoluteLogoURL(branding.LogoLightURL, s.frontendURL)
+	}
+
+	view, err := s.areas.List(ctx, scope)
+	if err != nil {
+		return socialdomain.PageSnapshot{}, fmt.Errorf("read service areas: %w", err)
+	}
+	for _, a := range view.Items {
+		snap.ServiceAreaCodes = append(snap.ServiceAreaCodes, a.Code)
+	}
+	return snap, nil
+}
+
+// absoluteLogoURL returns nil for an empty logo and prefixes a relative
+// ("/…") one with the frontend origin; absolute URLs are kept as they are.
+func absoluteLogoURL(logo, frontendURL string) *string {
+	logo = strings.TrimSpace(logo)
+	if logo == "" {
+		return nil
+	}
+	if strings.HasPrefix(logo, "/") && !strings.HasPrefix(logo, "//") {
+		logo = strings.TrimRight(frontendURL, "/") + logo
+	}
+	return &logo
+}
+
+// buildSocialPageTenant returns nil when SOCIAL_FEED_ENABLED=false (routes absent, 404).
+func buildSocialPageTenant(db *database.Pool, enabled bool, source socialservice.PageSource) *socialhandler.PageTenantHandler {
+	if !enabled {
+		return nil
+	}
+	svc := socialservice.NewPageService(source, socialrepo.NewPageRepository(db), time.Now)
+	return socialhandler.NewPageTenantHandler(svc)
 }

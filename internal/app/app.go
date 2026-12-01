@@ -286,6 +286,10 @@ func New(ctx context.Context) (*App, error) {
 	landingFormRepo := landingrepo.NewFormRepository(db)
 	landingBrandingRepo := landingrepo.NewBrandingRepository(db)
 	landingVersionRepo := landingrepo.NewVersionRepository(db)
+	// Social pages: snapshot inputs come from landing branding and region service areas.
+	socialMod.Handlers.PageTenant = buildSocialPageTenant(db, cfg.Social.Feed.Enabled, socialPageSource{
+		db: db, branding: landingBrandingRepo, areas: regionMod.Areas, frontendURL: cfg.App.FrontendURL,
+	})
 	landingDocumentRepo := landingrepo.NewDocumentRepository(db)
 	landingPageTemplateRepo := landingrepo.NewPageTemplateRepository(db)
 	landingPlatformRepo := landingrepo.NewPlatformPageRepository(db)

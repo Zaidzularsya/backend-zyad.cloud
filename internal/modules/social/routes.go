@@ -12,6 +12,8 @@ type Handlers struct {
 	Me     *handler.MeHandler
 	// Tenant is mounted by the router on /app/social with tenant middleware.
 	Tenant *handler.TenantHandler
+	// PageTenant (/app/social/page) is nil when SOCIAL_FEED_ENABLED=false, so its routes do not exist (404).
+	PageTenant *handler.PageTenantHandler
 	// Feed is nil when SOCIAL_FEED_ENABLED=false, so its routes do not exist (404).
 	Feed *handler.FeedHandler
 	// Interaction (likes, comments) is nil together with Feed.

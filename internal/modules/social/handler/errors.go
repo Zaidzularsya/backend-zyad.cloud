@@ -50,6 +50,10 @@ var domainErrors = []struct {
 	{domain.ErrSocialUserNotFound, "USER_NOT_FOUND", "Pengguna tidak ditemukan.", http.StatusNotFound},
 	{domain.ErrCannotFollowSelf, "CANNOT_FOLLOW_SELF", "Anda tidak dapat mengikuti diri sendiri.", http.StatusUnprocessableEntity},
 	{domain.ErrCannotTargetSelf, "CANNOT_TARGET_SELF", "Anda tidak dapat memblokir atau membisukan diri sendiri.", http.StatusUnprocessableEntity},
+	// Pages (3b-2b).
+	{domain.ErrPageNotAllowed, "PAGE_NOT_ALLOWED", "Organisasi ini tidak dapat mengaktifkan halaman sosial.", http.StatusConflict},
+	{domain.ErrPageNotActive, "PAGE_NOT_ACTIVE", "Halaman sosial belum aktif.", http.StatusConflict},
+	{domain.ErrPageNotFound, "PAGE_NOT_FOUND", "Halaman tidak ditemukan.", http.StatusNotFound},
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
