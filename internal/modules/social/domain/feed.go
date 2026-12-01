@@ -136,6 +136,7 @@ type PostView struct {
 	Author    AuthorView
 	Photos    []PhotoView
 	LikedByMe bool
+	SavedByMe bool
 	IsMine    bool
 }
 

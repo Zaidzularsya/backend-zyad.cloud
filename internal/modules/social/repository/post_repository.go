@@ -9,16 +9,34 @@ import (
 	"zyad.cloud/internal/platform/database"
 )
 
-// visiblePostSQL is the single visibility rule for posts (feed, detail, like,
-// comment). Aliases: p = social_posts, u = users (the author). Block/mute (3b-2)
-// and suspend (3c) rules are added here only.
+// visiblePostSQL is the viewer-independent visibility rule for posts.
+// Aliases: p = social_posts, u = users (the author). Every viewer-aware path
+// (feed, detail, like, comment) adds blockedPairSQL on top; IsVisible (events)
+// uses this rule alone. Suspend (3c) rules are added here only.
 const visiblePostSQL = "p.status = 'published' AND p.deleted_at IS NULL AND u.status = 'active'"
+
+// blockedPairSQL is the viewer-aware block rule: true when neither the viewer
+// nor the author has blocked the other. viewerParam is a SQL placeholder
+// (e.g. "$1::uuid"), authorCol a column holding the author's user id.
+func blockedPairSQL(viewerParam, authorCol string) string {
+	return fmt.Sprintf("NOT EXISTS (SELECT 1 FROM social_blocks b WHERE "+
+		"(b.blocker_user_id = %[1]s AND b.blocked_user_id = %[2]s) OR "+
+		"(b.blocker_user_id = %[2]s AND b.blocked_user_id = %[1]s))", viewerParam, authorCol)
+}
+
+// mutedSQL is true when the viewer has not muted the author. Mutes only
+// filter the feed scopes, never detail/profile/saved.
+func mutedSQL(viewerParam, authorCol string) string {
+	return fmt.Sprintf("NOT EXISTS (SELECT 1 FROM social_mutes m WHERE m.muter_user_id = %s AND m.muted_user_id = %s)",
+		viewerParam, authorCol)
+}
 
 const postViewSelect = `
 	SELECT p.id::text, p.author_user_id::text, p.body, p.status, p.failure_reason, p.like_count, p.comment_count,
 	       p.created_at, p.published_at, p.deleted_at, p.deleted_by::text,
 	       u.name, u.username, up.avatar_url,
-	       EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id = p.id AND l.user_id = $1::uuid)
+	       EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id = p.id AND l.user_id = $1::uuid),
+	       EXISTS (SELECT 1 FROM social_saves s WHERE s.post_id = p.id AND s.user_id = $1::uuid) AS saved_by_me
 	FROM social_posts p
 	JOIN users u ON u.id = p.author_user_id
 	LEFT JOIN user_profiles up ON up.user_id = u.id`
@@ -91,7 +109,7 @@ func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain
 
 // ListFeed returns the global feed, newest first, after the keyset cursor.
 func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
-	q := postViewSelect + ` WHERE ` + visiblePostSQL
+	q := postViewSelect + ` WHERE ` + visiblePostSQL + ` AND ` + blockedPairSQL("$1::uuid", "p.author_user_id")
 	args := []any{viewerID}
 	if after != nil {
 		q += ` AND (p.published_at, p.id) < ($2, $3::uuid)`
@@ -102,7 +120,7 @@ func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, after *d
 }
 
 // ListByAuthor returns the author's own posts in every status except deleted.
-// The cursor's At is compared against created_at.
+// The cursor's At is compared against created_at. Viewer = author, so no block rule.
 func (r *PostRepository) ListByAuthor(ctx context.Context, authorID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
 	q := postViewSelect + ` WHERE p.author_user_id = $1::uuid AND p.deleted_at IS NULL`
 	args := []any{authorID}
@@ -114,10 +132,12 @@ func (r *PostRepository) ListByAuthor(ctx context.Context, authorID string, afte
 	return r.listViews(ctx, authorID, q, args)
 }
 
-// Get returns a visible post, or the viewer's own processing/failed post.
+// Get returns a post visible to the viewer (not blocked either way), or the
+// viewer's own processing/failed post.
 func (r *PostRepository) Get(ctx context.Context, postID, viewerID string) (domain.PostView, error) {
 	q := postViewSelect + ` WHERE p.id = $2::uuid AND p.deleted_at IS NULL
-		AND ((` + visiblePostSQL + `) OR (p.author_user_id = $1::uuid AND p.status IN ('processing', 'failed')))`
+		AND ((` + visiblePostSQL + ` AND ` + blockedPairSQL("$1::uuid", "p.author_user_id") + `)
+		     OR (p.author_user_id = $1::uuid AND p.status IN ('processing', 'failed')))`
 	views, err := r.listViews(ctx, viewerID, q, []any{viewerID, postID})
 	if err != nil {
 		return domain.PostView{}, err
@@ -173,7 +193,7 @@ func (r *PostRepository) listViews(ctx context.Context, viewerID, q string, args
 		var v domain.PostView
 		if err := rows.Scan(&v.ID, &v.AuthorUserID, &v.Body, &v.Status, &v.FailureReason, &v.LikeCount, &v.CommentCount,
 			&v.CreatedAt, &v.PublishedAt, &v.DeletedAt, &v.DeletedBy,
-			&v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.LikedByMe); err != nil {
+			&v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.LikedByMe, &v.SavedByMe); err != nil {
 			return nil, err
 		}
 		v.Author.ID = v.AuthorUserID

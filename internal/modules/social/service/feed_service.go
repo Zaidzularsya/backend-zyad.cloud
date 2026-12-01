@@ -90,6 +90,7 @@ type PostDTO struct {
 	LikeCount     int
 	CommentCount  int
 	LikedByMe     bool
+	SavedByMe     bool
 	IsMine        bool
 }
 
@@ -331,7 +332,7 @@ func (s *FeedService) toDTO(v domain.PostView, now time.Time) PostDTO {
 	return PostDTO{
 		ID: v.ID, Status: v.Status, FailureReason: v.FailureReason, Body: v.Body,
 		CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt, Author: v.Author, Photos: photos,
-		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, IsMine: v.IsMine,
+		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, SavedByMe: v.SavedByMe, IsMine: v.IsMine,
 	}
 }
 

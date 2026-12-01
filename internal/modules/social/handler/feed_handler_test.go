@@ -42,7 +42,7 @@ func samplePost() service.PostDTO {
 		ID: hPost, Status: domain.PostPublished, Body: "halo", CreatedAt: created, PublishedAt: &created,
 		Author:    domain.AuthorView{ID: hUser, Name: "Ani", Username: &username},
 		Photos:    []service.PhotoDTO{{ID: "p1", Width: 1080, Height: 810, URL: "https://m.test/a", ThumbURL: "https://m.test/b"}},
-		LikeCount: 3, CommentCount: 2, IsMine: true,
+		LikeCount: 3, CommentCount: 2, IsMine: true, SavedByMe: true,
 	}
 }
 
@@ -218,7 +218,7 @@ func TestCreatePostResponseContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(keysOf(env.Data), ",")
-	want := "author,body,comment_count,created_at,failure_reason,id,is_mine,like_count,liked_by_me,photos,published_at,status"
+	want := "author,body,comment_count,created_at,failure_reason,id,is_mine,like_count,liked_by_me,photos,published_at,saved_by_me,status"
 	if got != want {
 		t.Fatalf("post keys = %s\nwant      %s", got, want)
 	}
@@ -232,6 +232,9 @@ func TestCreatePostResponseContract(t *testing.T) {
 	photo := env.Data["photos"].([]any)[0].(map[string]any)
 	if strings.Join(keysOf(photo), ",") != "height,id,thumb_url,url,width" {
 		t.Fatalf("photo = %v", photo)
+	}
+	if env.Data["saved_by_me"] != true || env.Data["liked_by_me"] != false {
+		t.Fatalf("saved_by_me = %v liked_by_me = %v", env.Data["saved_by_me"], env.Data["liked_by_me"])
 	}
 	if env.Data["created_at"] != "2026-11-30T03:00:00Z" {
 		t.Fatalf("created_at = %v", env.Data["created_at"])

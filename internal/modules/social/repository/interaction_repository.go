@@ -24,13 +24,14 @@ func NewInteractionRepository(db *database.Pool) *InteractionRepository {
 	return &InteractionRepository{db: db}
 }
 
-// lockVisiblePost locks the post row if it passes the shared visibility rule.
-func lockVisiblePost(ctx context.Context, tx pgx.Tx, postID string) error {
+// lockVisiblePost locks the post row if it is visible to the viewer (shared
+// rule + no block either way); otherwise ErrPostNotFound.
+func lockVisiblePost(ctx context.Context, tx pgx.Tx, postID, viewerID string) error {
 	var id string
 	err := tx.QueryRow(ctx, `
 		SELECT p.id::text FROM social_posts p JOIN users u ON u.id = p.author_user_id
-		WHERE p.id = $1::uuid AND `+visiblePostSQL+`
-		FOR UPDATE OF p`, postID).Scan(&id)
+		WHERE p.id = $1::uuid AND `+visiblePostSQL+` AND `+blockedPairSQL("$2::uuid", "p.author_user_id")+`
+		FOR UPDATE OF p`, postID, viewerID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ErrPostNotFound
 	}
@@ -62,7 +63,7 @@ func (r *InteractionRepository) setLike(ctx context.Context, postID, userID stri
 		return 0, err
 	}
 	defer tx.Rollback(context.Background())
-	if err := lockVisiblePost(ctx, tx, postID); err != nil {
+	if err := lockVisiblePost(ctx, tx, postID, userID); err != nil {
 		return 0, err
 	}
 	changed, err := change(ctx, tx)
@@ -90,16 +91,19 @@ func (r *InteractionRepository) CreateComment(ctx context.Context, in domain.Com
 		return domain.Comment{}, err
 	}
 	defer tx.Rollback(context.Background())
-	if err := lockVisiblePost(ctx, tx, in.PostID); err != nil {
+	if err := lockVisiblePost(ctx, tx, in.PostID, in.AuthorUserID); err != nil {
 		return domain.Comment{}, err
 	}
 	if in.ParentCommentID != nil {
 		var parentPost string
 		var grandparent *string
 		var deleted *time.Time
+		// A parent written by someone blocked either way is hidden from the
+		// replier, so it is treated like an unknown parent.
 		err := tx.QueryRow(ctx, `
-			SELECT post_id::text, parent_comment_id::text, deleted_at FROM social_comments
-			WHERE id = $1::uuid FOR UPDATE`, *in.ParentCommentID).Scan(&parentPost, &grandparent, &deleted)
+			SELECT c.post_id::text, c.parent_comment_id::text, c.deleted_at FROM social_comments c
+			WHERE c.id = $1::uuid AND `+blockedPairSQL("$2::uuid", "c.author_user_id")+`
+			FOR UPDATE`, *in.ParentCommentID, in.AuthorUserID).Scan(&parentPost, &grandparent, &deleted)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Comment{}, domain.ErrCommentParentInvalid
 		}
@@ -196,32 +200,40 @@ const commentViewSelect = `
 	JOIN users cu ON cu.id = c.author_user_id
 	LEFT JOIN user_profiles up ON up.user_id = cu.id`
 
+// commentVisibleSQL hides comments of a post the viewer cannot see and
+// comments whose author is blocked either way. viewerParam is a placeholder.
+func commentVisibleSQL(viewerParam string) string {
+	return visiblePostSQL + ` AND ` + blockedPairSQL(viewerParam, "p.author_user_id") +
+		` AND ` + blockedPairSQL(viewerParam, "c.author_user_id")
+}
+
 // topCommentsQuery builds the top-level comment page query. Kept separate so
 // the integration test can EXPLAIN the exact SQL.
-func topCommentsQuery(postID string, after *domain.Cursor, limit int) (string, []any) {
-	q := commentViewSelect + ` WHERE c.post_id = $1::uuid AND ` + visiblePostSQL + `
+func topCommentsQuery(postID, viewerID string, after *domain.Cursor, limit int) (string, []any) {
+	q := commentViewSelect + ` WHERE c.post_id = $1::uuid AND ` + commentVisibleSQL("$2::uuid") + `
 		AND c.parent_comment_id IS NULL AND (c.deleted_at IS NULL OR c.reply_count > 0)`
-	args := []any{postID}
+	args := []any{postID, viewerID}
 	if after != nil {
-		q += ` AND (c.created_at, c.id) > ($2, $3::uuid)`
+		q += ` AND (c.created_at, c.id) > ($3, $4::uuid)`
 		args = append(args, after.At, after.ID)
 	}
 	q += fmt.Sprintf(` ORDER BY c.created_at, c.id LIMIT %d`, limit)
 	return q, args
 }
 
-// ListComments returns top-level comments of a visible post, oldest first,
-// each with its first two active replies. A deleted comment is listed (as a
-// placeholder) only while it still has active replies.
+// ListComments returns top-level comments of a post visible to the viewer,
+// oldest first, each with its first two active replies. Comments and replies
+// by authors blocked either way are skipped (reply_count stays global). A
+// deleted comment is listed (as a placeholder) only while it still has active replies.
 func (r *InteractionRepository) ListComments(ctx context.Context, postID, viewerID string, after *domain.Cursor, limit int) ([]domain.CommentView, error) {
-	q, args := topCommentsQuery(postID, after, limit)
+	q, args := topCommentsQuery(postID, viewerID, after, limit)
 	views, err := r.scanComments(ctx, q, args, viewerID)
 	if err != nil {
 		return nil, err
 	}
 	if len(views) == 0 {
 		// Distinguish "no comments" from "no such visible post".
-		ok, err := r.postVisible(ctx, postID)
+		ok, err := r.postVisible(ctx, postID, viewerID)
 		if err != nil {
 			return nil, err
 		}
@@ -236,13 +248,17 @@ func (r *InteractionRepository) ListComments(ctx context.Context, postID, viewer
 		ids[i] = v.ID
 		index[v.ID] = i
 	}
+	// Blocked authors are filtered before ranking so the preview still holds
+	// up to two visible replies.
 	replies, err := r.scanComments(ctx, commentViewSelect+`
 		WHERE c.id IN (
 			SELECT id FROM (
-				SELECT id, row_number() OVER (PARTITION BY parent_comment_id ORDER BY created_at, id) AS rn
-				FROM social_comments WHERE parent_comment_id = ANY($1::uuid[]) AND deleted_at IS NULL
+				SELECT rc.id, row_number() OVER (PARTITION BY rc.parent_comment_id ORDER BY rc.created_at, rc.id) AS rn
+				FROM social_comments rc
+				WHERE rc.parent_comment_id = ANY($1::uuid[]) AND rc.deleted_at IS NULL
+				  AND `+blockedPairSQL("$2::uuid", "rc.author_user_id")+`
 			) x WHERE rn <= 2)
-		ORDER BY c.created_at, c.id`, []any{ids}, viewerID)
+		ORDER BY c.created_at, c.id`, []any{ids, viewerID}, viewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -255,32 +271,38 @@ func (r *InteractionRepository) ListComments(ctx context.Context, postID, viewer
 }
 
 // ListReplies returns the active replies of a top-level comment, oldest first.
+// The parent must be visible to the viewer (post and parent author not
+// blocked either way); replies by blocked authors are skipped.
 func (r *InteractionRepository) ListReplies(ctx context.Context, commentID, viewerID string, after *domain.Cursor, limit int) ([]domain.CommentView, error) {
 	var ok bool
 	err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM social_comments c
 			JOIN social_posts p ON p.id = c.post_id JOIN users u ON u.id = p.author_user_id
-			WHERE c.id = $1::uuid AND c.parent_comment_id IS NULL AND `+visiblePostSQL+`)`, commentID).Scan(&ok)
+			WHERE c.id = $1::uuid AND c.parent_comment_id IS NULL AND `+commentVisibleSQL("$2::uuid")+`)`,
+		commentID, viewerID).Scan(&ok)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, domain.ErrCommentNotFound
 	}
-	q := commentViewSelect + ` WHERE c.parent_comment_id = $1::uuid AND c.deleted_at IS NULL`
-	args := []any{commentID}
+	q := commentViewSelect + ` WHERE c.parent_comment_id = $1::uuid AND c.deleted_at IS NULL
+		AND ` + blockedPairSQL("$2::uuid", "c.author_user_id")
+	args := []any{commentID, viewerID}
 	if after != nil {
-		q += ` AND (c.created_at, c.id) > ($2, $3::uuid)`
+		q += ` AND (c.created_at, c.id) > ($3, $4::uuid)`
 		args = append(args, after.At, after.ID)
 	}
 	q += fmt.Sprintf(` ORDER BY c.created_at, c.id LIMIT %d`, limit)
 	return r.scanComments(ctx, q, args, viewerID)
 }
 
-// GetComment returns one comment (active or deleted placeholder) of a visible post.
+// GetComment returns one comment (active or deleted placeholder) visible to
+// the viewer: post visible and neither post nor comment author blocked either way.
 func (r *InteractionRepository) GetComment(ctx context.Context, commentID, viewerID string) (domain.CommentView, error) {
-	views, err := r.scanComments(ctx, commentViewSelect+` WHERE c.id = $1::uuid AND `+visiblePostSQL, []any{commentID}, viewerID)
+	views, err := r.scanComments(ctx, commentViewSelect+` WHERE c.id = $1::uuid AND `+commentVisibleSQL("$2::uuid"),
+		[]any{commentID, viewerID}, viewerID)
 	if err != nil {
 		return domain.CommentView{}, err
 	}
@@ -290,11 +312,12 @@ func (r *InteractionRepository) GetComment(ctx context.Context, commentID, viewe
 	return views[0], nil
 }
 
-func (r *InteractionRepository) postVisible(ctx context.Context, postID string) (bool, error) {
+func (r *InteractionRepository) postVisible(ctx context.Context, postID, viewerID string) (bool, error) {
 	var ok bool
 	err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM social_posts p JOIN users u ON u.id = p.author_user_id
-		               WHERE p.id = $1::uuid AND `+visiblePostSQL+`)`, postID).Scan(&ok)
+		               WHERE p.id = $1::uuid AND `+visiblePostSQL+` AND `+blockedPairSQL("$2::uuid", "p.author_user_id")+`)`,
+		postID, viewerID).Scan(&ok)
 	return ok, err
 }
 

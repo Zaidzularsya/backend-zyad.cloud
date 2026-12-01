@@ -302,7 +302,7 @@ func TestListCommentsQueryUsesTopIndex(t *testing.T) {
 	post := f.seed(author, time.Now())
 	f.comment(r, post, author, nil, "halo")
 
-	q, args := topCommentsQuery(post, nil, 20)
+	q, args := topCommentsQuery(post, author, nil, 20)
 	tx, err := f.db.Begin(f.ctx)
 	if err != nil {
 		t.Fatal(err)

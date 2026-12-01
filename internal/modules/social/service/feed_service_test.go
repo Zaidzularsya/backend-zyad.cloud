@@ -309,8 +309,9 @@ func TestPostDTOSignsPhotosAndSkipsUnsigned(t *testing.T) {
 	f := newFeedFixture()
 	published := feedNow.Add(-time.Hour)
 	f.posts.views[feedPost] = domain.PostView{
-		Post:   domain.Post{ID: feedPost, AuthorUserID: feedUser, Status: domain.PostPublished, PublishedAt: &published},
-		Author: domain.AuthorView{ID: feedUser, Name: "Ani"},
+		Post:      domain.Post{ID: feedPost, AuthorUserID: feedUser, Status: domain.PostPublished, PublishedAt: &published},
+		Author:    domain.AuthorView{ID: feedUser, Name: "Ani"},
+		SavedByMe: true,
 		Photos: []domain.PhotoView{
 			{ID: "p1", Width: 1080, Height: 810, LargeKey: "photo/2026/11/p1_1080.webp", ThumbKey: "photo/2026/11/p1_320.webp"},
 			{ID: "p2", LargeKey: "", ThumbKey: "photo/2026/11/p2_320.webp"},
@@ -319,6 +320,9 @@ func TestPostDTOSignsPhotosAndSkipsUnsigned(t *testing.T) {
 	got, err := f.svc.Get(context.Background(), feedUser, feedPost)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !got.SavedByMe {
+		t.Fatal("SavedByMe not mapped to PostDTO")
 	}
 	if len(got.Photos) != 1 {
 		t.Fatalf("photos = %+v", got.Photos)

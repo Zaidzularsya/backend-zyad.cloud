@@ -56,6 +56,7 @@ type postResponse struct {
 	LikeCount     int             `json:"like_count"`
 	CommentCount  int             `json:"comment_count"`
 	LikedByMe     bool            `json:"liked_by_me"`
+	SavedByMe     bool            `json:"saved_by_me"`
 	IsMine        bool            `json:"is_mine"`
 }
 
@@ -78,7 +79,7 @@ func toPostResponse(p service.PostDTO) postResponse {
 		ID: p.ID, Status: p.Status, FailureReason: p.FailureReason, Body: p.Body,
 		CreatedAt: p.CreatedAt.UTC(), PublishedAt: published,
 		Author: authorResponse{ID: p.Author.ID, Name: p.Author.Name, Username: p.Author.Username, AvatarURL: p.Author.AvatarURL},
-		Photos: photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, IsMine: p.IsMine,
+		Photos: photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
 	}
 }
 
