@@ -45,6 +45,10 @@ var domainErrors = []struct {
 	{domain.ErrCommentNotFound, "COMMENT_NOT_FOUND", "Komentar tidak ditemukan.", http.StatusNotFound},
 	{domain.ErrEventInvalid, "EVENT_INVALID", "Event tidak valid.", http.StatusUnprocessableEntity},
 	{domain.ErrPostNotFound, "POST_NOT_FOUND", "Postingan tidak ditemukan.", http.StatusNotFound},
+	// Relations (3b-2a). Distinct sentinel from ErrUserNotFound above.
+	{domain.ErrSocialUserNotFound, "USER_NOT_FOUND", "Pengguna tidak ditemukan.", http.StatusNotFound},
+	{domain.ErrCannotFollowSelf, "CANNOT_FOLLOW_SELF", "Anda tidak dapat mengikuti diri sendiri.", http.StatusUnprocessableEntity},
+	{domain.ErrCannotTargetSelf, "CANNOT_TARGET_SELF", "Anda tidak dapat memblokir atau membisukan diri sendiri.", http.StatusUnprocessableEntity},
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

@@ -52,7 +52,31 @@ var (
 	ErrCursorInvalid        = errors.New("cursor invalid")
 	ErrEventInvalid         = errors.New("event invalid")
 	ErrLeaseLost            = errors.New("media lease lost")
+
+	// Relations (3b-2a). ErrSocialUserNotFound is deliberately separate from
+	// ErrUserNotFound, which the claim flow maps to an email-specific message.
+	ErrSocialUserNotFound = errors.New("social user not found")
+	ErrCannotFollowSelf   = errors.New("cannot follow self")
+	ErrCannotTargetSelf   = errors.New("cannot block or mute self")
 )
+
+// Server-written event types for relations (never accepted from clients).
+const (
+	EventFollow = "follow"
+	EventSave   = "save"
+	EventHide   = "hide"
+)
+
+// UserSummary is a compact user row for follow/block/mute lists. At is the
+// relation's created_at and drives the keyset cursor.
+type UserSummary struct {
+	ID           string
+	Name         string
+	Username     *string
+	AvatarURL    *string
+	FollowedByMe bool
+	At           time.Time
+}
 
 // Post mirrors social_posts.
 type Post struct {
