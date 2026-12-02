@@ -35,9 +35,10 @@ type UserPage struct {
 
 // RelationService implements follow, block and mute.
 type RelationService struct {
-	store  RelationStore
-	events EventSink
-	clock  func() time.Time
+	store      RelationStore
+	events     EventSink
+	clock      func() time.Time
+	suspension SuspensionChecker
 }
 
 func NewRelationService(store RelationStore, events EventSink, clock func() time.Time) *RelationService {
@@ -50,9 +51,18 @@ func NewRelationService(store RelationStore, events EventSink, clock func() time
 	return &RelationService{store: store, events: events, clock: clock}
 }
 
+// WithSuspension makes follow refuse suspended users (unfollow, block and mute stay allowed).
+func (s *RelationService) WithSuspension(g SuspensionChecker) *RelationService {
+	s.suspension = g
+	return s
+}
+
 func (s *RelationService) Follow(ctx context.Context, userID, targetID string) (FollowResult, error) {
 	if userID == targetID {
 		return FollowResult{}, domain.ErrCannotFollowSelf
+	}
+	if err := requireNotSuspended(ctx, s.suspension, userID, s.clock()); err != nil {
+		return FollowResult{}, err
 	}
 	n, err := s.store.Follow(ctx, userID, targetID, s.clock().UTC())
 	if err != nil {

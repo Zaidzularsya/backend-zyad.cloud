@@ -54,6 +54,8 @@ var domainErrors = []struct {
 	{domain.ErrPageNotAllowed, "PAGE_NOT_ALLOWED", "Organisasi ini tidak dapat mengaktifkan halaman sosial.", http.StatusConflict},
 	{domain.ErrPageNotActive, "PAGE_NOT_ACTIVE", "Halaman sosial belum aktif.", http.StatusConflict},
 	{domain.ErrPageNotFound, "PAGE_NOT_FOUND", "Halaman tidak ditemukan.", http.StatusNotFound},
+	// Moderation (3c).
+	{domain.ErrSocialSuspended, "SOCIAL_SUSPENDED", "Akun Anda sedang dibatasi dari fitur sosial.", http.StatusForbidden},
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

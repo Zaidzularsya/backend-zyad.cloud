@@ -64,6 +64,9 @@ var (
 	ErrPageNotAllowed = errors.New("organization cannot activate a social page")
 	ErrPageNotActive  = errors.New("social page is not active")
 	ErrPageNotFound   = errors.New("social page not found")
+
+	// Moderation (3c): the acting user is suspended from social writes.
+	ErrSocialSuspended = errors.New("social user suspended")
 )
 
 // Page statuses (social_pages.status).
@@ -133,6 +136,8 @@ type Post struct {
 	DeletedBy     *string
 	// PageOrganizationID is set when the post was published as a tenant page.
 	PageOrganizationID *string
+	// ModerationState is visible | hidden_pending_review | removed.
+	ModerationState string
 }
 
 // PageBadge is the page a post was published as (the official badge in the feed).
@@ -187,6 +192,8 @@ type Comment struct {
 	CreatedAt       time.Time
 	DeletedAt       *time.Time
 	DeletedBy       *string
+	// ModerationState is visible | removed.
+	ModerationState string
 }
 
 type AuthorView struct {
@@ -223,6 +230,8 @@ type CommentView struct {
 	Replies []CommentView
 	IsMine  bool
 	Deleted bool
+	// RemovedByModerator marks a placeholder produced by moderation (Deleted is also true).
+	RemovedByModerator bool
 }
 
 // Event is one feed impression/interaction record.

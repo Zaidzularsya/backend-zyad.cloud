@@ -51,6 +51,7 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 		idem = socialPostIdempotency{client: redisClient.Client}
 		counter = redisClient
 	}
+	userStates := socialrepo.NewUserStateRepository(db)
 	svc := socialservice.NewFeedService(
 		socialrepo.NewPostRepository(db),
 		socialrepo.NewMediaRepository(db),
@@ -59,10 +60,10 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 		idem,
 		socialservice.FeedLimits{UserQuotaBytes: cfg.UserQuotaBytes, TotalCapBytes: cfg.TotalCapBytes},
 		time.Now,
-	)
+	).WithSuspension(userStates)
 	events := socialservice.NewEventService(socialrepo.NewEventRepository(db), time.Now)
-	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now)
-	relations := socialservice.NewRelationService(socialrepo.NewRelationRepository(db), events, time.Now)
+	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now).WithSuspension(userStates)
+	relations := socialservice.NewRelationService(socialrepo.NewRelationRepository(db), events, time.Now).WithSuspension(userStates)
 	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
 	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
@@ -269,6 +270,6 @@ func buildSocialPagePublic(db *database.Pool, core *socialFeedCore, regions soci
 	if core == nil {
 		return nil
 	}
-	svc := socialservice.NewPagePublicService(socialrepo.NewPagePublicRepository(db), regions, core.svc, time.Now)
+	svc := socialservice.NewPagePublicService(socialrepo.NewPagePublicRepository(db), regions, core.svc, time.Now).WithSuspension(socialrepo.NewUserStateRepository(db))
 	return socialhandler.NewPagePublicHandler(svc, core.counter, core.ages)
 }

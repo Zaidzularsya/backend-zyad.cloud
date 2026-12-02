@@ -59,6 +59,8 @@ type postResponse struct {
 	SavedByMe     bool            `json:"saved_by_me"`
 	IsMine        bool            `json:"is_mine"`
 	Page          *pageBadge      `json:"page"`
+	// ModerationState is present only for the author (visible | hidden_pending_review).
+	ModerationState string `json:"moderation_state,omitempty"`
 }
 
 // pageBadge marks a post published as a tenant page; null for personal posts.
@@ -92,8 +94,9 @@ func toPostResponse(p service.PostDTO) postResponse {
 		Page: badge,
 		ID:   p.ID, Status: p.Status, FailureReason: p.FailureReason, Body: p.Body,
 		CreatedAt: p.CreatedAt.UTC(), PublishedAt: published,
-		Author: authorResponse{ID: p.Author.ID, Name: p.Author.Name, Username: p.Author.Username, AvatarURL: p.Author.AvatarURL},
-		Photos: photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
+		Author:          authorResponse{ID: p.Author.ID, Name: p.Author.Name, Username: p.Author.Username, AvatarURL: p.Author.AvatarURL},
+		ModerationState: p.ModerationState,
+		Photos:          photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
 	}
 }
 

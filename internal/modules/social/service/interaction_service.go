@@ -55,6 +55,8 @@ type CommentDTO struct {
 	Replies    []CommentDTO
 	IsMine     bool
 	Deleted    bool
+	// RemovedByModerator marks a moderation placeholder (Deleted is also true).
+	RemovedByModerator bool
 }
 
 // CommentPage is one keyset page; NextCursor is "" on the last page.
@@ -65,9 +67,10 @@ type CommentPage struct {
 
 // InteractionService implements likes and one-level comments.
 type InteractionService struct {
-	store  InteractionStore
-	events EventSink
-	clock  func() time.Time
+	store      InteractionStore
+	events     EventSink
+	clock      func() time.Time
+	suspension SuspensionChecker
 }
 
 func NewInteractionService(store InteractionStore, events EventSink, clock func() time.Time) *InteractionService {
@@ -80,7 +83,16 @@ func NewInteractionService(store InteractionStore, events EventSink, clock func(
 	return &InteractionService{store: store, events: events, clock: clock}
 }
 
+// WithSuspension makes like and comment refuse suspended users.
+func (s *InteractionService) WithSuspension(g SuspensionChecker) *InteractionService {
+	s.suspension = g
+	return s
+}
+
 func (s *InteractionService) Like(ctx context.Context, userID, postID string) (LikeResult, error) {
+	if err := requireNotSuspended(ctx, s.suspension, userID, s.clock()); err != nil {
+		return LikeResult{}, err
+	}
 	n, err := s.store.Like(ctx, postID, userID, s.clock().UTC())
 	if err != nil {
 		return LikeResult{}, err
@@ -100,6 +112,9 @@ func (s *InteractionService) Unlike(ctx context.Context, userID, postID string) 
 
 // CreateComment adds a comment (parentID nil) or a one-level reply.
 func (s *InteractionService) CreateComment(ctx context.Context, userID, postID, body string, parentID *string) (CommentDTO, error) {
+	if err := requireNotSuspended(ctx, s.suspension, userID, s.clock()); err != nil {
+		return CommentDTO{}, err
+	}
 	body, err := domain.NormalizeCommentBody(body)
 	if err != nil {
 		return CommentDTO{}, err
@@ -172,7 +187,7 @@ func commentPage(views []domain.CommentView, limit int) CommentPage {
 func toCommentDTO(v domain.CommentView) CommentDTO {
 	dto := CommentDTO{
 		ID: v.ID, PostID: v.PostID, ParentID: v.ParentCommentID, Author: v.Author, CreatedAt: v.CreatedAt,
-		ReplyCount: v.ReplyCount, IsMine: v.IsMine, Deleted: v.Deleted, Replies: make([]CommentDTO, 0, len(v.Replies)),
+		ReplyCount: v.ReplyCount, IsMine: v.IsMine, Deleted: v.Deleted, RemovedByModerator: v.RemovedByModerator, Replies: make([]CommentDTO, 0, len(v.Replies)),
 	}
 	if !v.Deleted {
 		body := v.Body

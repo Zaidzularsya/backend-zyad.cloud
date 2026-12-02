@@ -28,6 +28,8 @@ type PagePublicService struct {
 	regions RegionNamer
 	posts   PostPager
 	clock   func() time.Time
+	// suspension is optional; see WithSuspension.
+	suspension SuspensionChecker
 }
 
 func NewPagePublicService(store PagePublicStore, regions RegionNamer, posts PostPager, clock func() time.Time) *PagePublicService {
@@ -37,7 +39,16 @@ func NewPagePublicService(store PagePublicStore, regions RegionNamer, posts Post
 	return &PagePublicService{store: store, regions: regions, posts: posts, clock: clock}
 }
 
+// WithSuspension makes following a page refuse suspended users (unfollow stays allowed).
+func (s *PagePublicService) WithSuspension(g SuspensionChecker) *PagePublicService {
+	s.suspension = g
+	return s
+}
+
 func (s *PagePublicService) Follow(ctx context.Context, userID, orgID string) (FollowResult, error) {
+	if err := requireNotSuspended(ctx, s.suspension, userID, s.clock()); err != nil {
+		return FollowResult{}, err
+	}
 	n, err := s.store.FollowPage(ctx, userID, orgID, s.clock().UTC())
 	if err != nil {
 		return FollowResult{}, err

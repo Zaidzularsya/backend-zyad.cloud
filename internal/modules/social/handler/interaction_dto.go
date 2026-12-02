@@ -29,6 +29,8 @@ type commentResponse struct {
 	Replies    []commentResponse `json:"replies"`
 	IsMine     bool              `json:"is_mine"`
 	Deleted    bool              `json:"deleted"`
+	// RemovedByModerator is true on a placeholder left by moderation.
+	RemovedByModerator bool `json:"removed_by_moderator,omitempty"`
 }
 
 type commentPageResponse struct {
@@ -44,7 +46,7 @@ func toCommentResponse(c service.CommentDTO) commentResponse {
 	return commentResponse{
 		ID: c.ID, PostID: c.PostID, ParentID: c.ParentID, Body: c.Body,
 		Author:    authorResponse{ID: c.Author.ID, Name: c.Author.Name, Username: c.Author.Username, AvatarURL: c.Author.AvatarURL},
-		CreatedAt: c.CreatedAt.UTC(), ReplyCount: c.ReplyCount, Replies: replies, IsMine: c.IsMine, Deleted: c.Deleted,
+		CreatedAt: c.CreatedAt.UTC(), ReplyCount: c.ReplyCount, Replies: replies, IsMine: c.IsMine, Deleted: c.Deleted, RemovedByModerator: c.RemovedByModerator,
 	}
 }
 

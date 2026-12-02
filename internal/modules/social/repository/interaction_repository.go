@@ -98,19 +98,20 @@ func (r *InteractionRepository) CreateComment(ctx context.Context, in domain.Com
 		var parentPost string
 		var grandparent *string
 		var deleted *time.Time
+		var parentState string
 		// A parent written by someone blocked either way is hidden from the
 		// replier, so it is treated like an unknown parent.
 		err := tx.QueryRow(ctx, `
-			SELECT c.post_id::text, c.parent_comment_id::text, c.deleted_at FROM social_comments c
+			SELECT c.post_id::text, c.parent_comment_id::text, c.deleted_at, c.moderation_state FROM social_comments c
 			WHERE c.id = $1::uuid AND `+blockedPairSQL("$2::uuid", "c.author_user_id")+`
-			FOR UPDATE`, *in.ParentCommentID, in.AuthorUserID).Scan(&parentPost, &grandparent, &deleted)
+			FOR UPDATE`, *in.ParentCommentID, in.AuthorUserID).Scan(&parentPost, &grandparent, &deleted, &parentState)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Comment{}, domain.ErrCommentParentInvalid
 		}
 		if err != nil {
 			return domain.Comment{}, fmt.Errorf("load parent comment: %w", err)
 		}
-		if parentPost != in.PostID || grandparent != nil || deleted != nil {
+		if parentPost != in.PostID || grandparent != nil || deleted != nil || parentState == "removed" {
 			return domain.Comment{}, domain.ErrCommentParentInvalid
 		}
 	}
@@ -191,9 +192,15 @@ func (r *InteractionRepository) DeleteComment(ctx context.Context, commentID, ac
 	return tx.Commit(ctx)
 }
 
-const commentViewSelect = `
-	SELECT c.id::text, c.post_id::text, c.author_user_id::text, c.parent_comment_id::text, c.body, c.reply_count,
-	       c.created_at, c.deleted_at, cu.name, cu.username, up.avatar_url
+// replyCountSQL is c.reply_count minus the visible replies of currently
+// suspended users (same reasoning as commentCountSQL).
+var replyCountSQL = `(c.reply_count - (SELECT count(*) FROM social_comments hr
+		WHERE hr.parent_comment_id = c.id AND hr.deleted_at IS NULL AND hr.moderation_state = 'visible'
+		AND ` + suspendedUserSQL("hr.author_user_id") + `))`
+
+var commentViewSelect = `
+	SELECT c.id::text, c.post_id::text, c.author_user_id::text, c.parent_comment_id::text, c.body, ` + replyCountSQL + `,
+	       c.created_at, c.deleted_at, cu.name, cu.username, up.avatar_url, c.moderation_state
 	FROM social_comments c
 	JOIN social_posts p ON p.id = c.post_id
 	JOIN users u ON u.id = p.author_user_id
@@ -201,18 +208,21 @@ const commentViewSelect = `
 	LEFT JOIN user_profiles up ON up.user_id = cu.id`
 
 // commentVisibleSQL hides comments of a post the viewer cannot see and
-// active comments whose author is blocked either way (deleted placeholders are
-// anonymised by scanComments, so they stay and keep third-party replies reachable). viewerParam is a placeholder.
+// active comments whose author is blocked either way or currently suspended
+// (deleted and moderator-removed placeholders are anonymised by scanComments,
+// so they stay and keep third-party replies reachable). viewerParam is a placeholder.
 func commentVisibleSQL(viewerParam string) string {
 	return visiblePostSQL + ` AND ` + blockedPairSQL(viewerParam, "p.author_user_id") +
-		` AND (c.deleted_at IS NOT NULL OR ` + blockedPairSQL(viewerParam, "c.author_user_id") + `)`
+		` AND (c.deleted_at IS NOT NULL OR c.moderation_state = 'removed' OR (` +
+		blockedPairSQL(viewerParam, "c.author_user_id") + ` AND NOT ` + suspendedUserSQL("c.author_user_id") + `))`
 }
 
 // topCommentsQuery builds the top-level comment page query. Kept separate so
 // the integration test can EXPLAIN the exact SQL.
 func topCommentsQuery(postID, viewerID string, after *domain.Cursor, limit int) (string, []any) {
 	q := commentViewSelect + ` WHERE c.post_id = $1::uuid AND ` + commentVisibleSQL("$2::uuid") + `
-		AND c.parent_comment_id IS NULL AND (c.deleted_at IS NULL OR c.reply_count > 0)`
+		AND c.parent_comment_id IS NULL
+		AND ((c.deleted_at IS NULL AND c.moderation_state = 'visible') OR c.reply_count > 0)`
 	args := []any{postID, viewerID}
 	if after != nil {
 		q += ` AND (c.created_at, c.id) > ($3, $4::uuid)`
@@ -256,7 +266,8 @@ func (r *InteractionRepository) ListComments(ctx context.Context, postID, viewer
 			SELECT id FROM (
 				SELECT rc.id, row_number() OVER (PARTITION BY rc.parent_comment_id ORDER BY rc.created_at, rc.id) AS rn
 				FROM social_comments rc
-				WHERE rc.parent_comment_id = ANY($1::uuid[]) AND rc.deleted_at IS NULL
+				WHERE rc.parent_comment_id = ANY($1::uuid[]) AND rc.deleted_at IS NULL AND rc.moderation_state = 'visible'
+				  AND NOT `+suspendedUserSQL("rc.author_user_id")+`
 				  AND `+blockedPairSQL("$2::uuid", "rc.author_user_id")+`
 			) x WHERE rn <= 2)
 		ORDER BY c.created_at, c.id`, []any{ids, viewerID}, viewerID)
@@ -288,7 +299,8 @@ func (r *InteractionRepository) ListReplies(ctx context.Context, commentID, view
 	if !ok {
 		return nil, domain.ErrCommentNotFound
 	}
-	q := commentViewSelect + ` WHERE c.parent_comment_id = $1::uuid AND c.deleted_at IS NULL
+	q := commentViewSelect + ` WHERE c.parent_comment_id = $1::uuid AND c.deleted_at IS NULL AND c.moderation_state = 'visible'
+		AND NOT ` + suspendedUserSQL("c.author_user_id") + `
 		AND ` + blockedPairSQL("$2::uuid", "c.author_user_id")
 	args := []any{commentID, viewerID}
 	if after != nil {
@@ -322,7 +334,7 @@ func (r *InteractionRepository) postVisible(ctx context.Context, postID, viewerI
 	return ok, err
 }
 
-// scanComments maps rows to views. Deleted comments are rendered as
+// scanComments maps rows to views. Deleted and moderator-removed comments are rendered as
 // placeholders: no body, no author, never "mine".
 func (r *InteractionRepository) scanComments(ctx context.Context, q string, args []any, viewerID string) ([]domain.CommentView, error) {
 	rows, err := r.db.Query(ctx, q, args...)
@@ -334,12 +346,14 @@ func (r *InteractionRepository) scanComments(ctx context.Context, q string, args
 	for rows.Next() {
 		var v domain.CommentView
 		if err := rows.Scan(&v.ID, &v.PostID, &v.AuthorUserID, &v.ParentCommentID, &v.Body, &v.ReplyCount,
-			&v.CreatedAt, &v.DeletedAt, &v.Author.Name, &v.Author.Username, &v.Author.AvatarURL); err != nil {
+			&v.CreatedAt, &v.DeletedAt, &v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.ModerationState); err != nil {
 			return nil, err
 		}
 		v.Replies = []domain.CommentView{}
-		if v.DeletedAt != nil {
+		removed := v.ModerationState == "removed"
+		if v.DeletedAt != nil || removed {
 			v.Deleted = true
+			v.RemovedByModerator = removed
 			v.Body = ""
 			v.Author = domain.AuthorView{}
 			v.AuthorUserID = ""

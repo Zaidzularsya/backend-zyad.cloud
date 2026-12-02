@@ -100,6 +100,9 @@ type PostDTO struct {
 	IsMine        bool
 	// Page is nil for personal posts.
 	Page *domain.PageBadge
+	// ModerationState is set only when the viewer is the author (visible |
+	// hidden_pending_review); empty for everyone else.
+	ModerationState string
 }
 
 // FeedPage is one keyset page; NextCursor is "" on the last page.
@@ -121,6 +124,7 @@ type FeedService struct {
 	newID      func() string
 	pageSource PageSource
 	pageStore  PageSnapshotStore
+	suspension SuspensionChecker
 	// idemDown is set while the idempotency store fails, so an outage is logged once.
 	idemDown atomic.Bool
 }
@@ -140,6 +144,12 @@ func NewFeedService(posts PostStore, media MediaStore, presigner storage.Presign
 // elsewhere (they need modules this one does not import), so they are set after construction.
 func (s *FeedService) WithPages(source PageSource, store PageSnapshotStore) *FeedService {
 	s.pageSource, s.pageStore = source, store
+	return s
+}
+
+// WithSuspension makes post creation (personal and page) refuse suspended users.
+func (s *FeedService) WithSuspension(g SuspensionChecker) *FeedService {
+	s.suspension = g
 	return s
 }
 
@@ -213,6 +223,9 @@ func (s *FeedService) DeletePagePost(ctx context.Context, scope coretenant.Conte
 
 // createPost is the shared create flow; page is non-nil for a page post.
 func (s *FeedService) createPost(ctx context.Context, userID, body string, mediaIDs []string, idemKey string, page *coretenant.Context) (PostDTO, bool, error) {
+	if err := requireNotSuspended(ctx, s.suspension, userID, s.clock()); err != nil {
+		return PostDTO{}, false, err
+	}
 	body, err := domain.NormalizePostBody(body, len(mediaIDs))
 	if err != nil {
 		return PostDTO{}, false, err
@@ -406,8 +419,13 @@ func (s *FeedService) toDTO(v domain.PostView, now time.Time) PostDTO {
 		}
 		photos = append(photos, PhotoDTO{ID: ph.ID, Width: ph.Width, Height: ph.Height, URL: large, ThumbURL: thumb})
 	}
+	state := ""
+	if v.IsMine {
+		state = v.ModerationState
+	}
 	return PostDTO{
-		ID: v.ID, Status: v.Status, FailureReason: v.FailureReason, Body: v.Body,
+		ModerationState: state,
+		ID:              v.ID, Status: v.Status, FailureReason: v.FailureReason, Body: v.Body,
 		CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt, Author: v.Author, Photos: photos,
 		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, SavedByMe: v.SavedByMe, IsMine: v.IsMine, Page: v.Page,
 	}
