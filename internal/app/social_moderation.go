@@ -9,6 +9,7 @@ import (
 
 	notificationdomain "zyad.cloud/internal/core/notification/domain"
 	notificationpublisher "zyad.cloud/internal/core/notification/publisher"
+	socialdomain "zyad.cloud/internal/modules/social/domain"
 	socialservice "zyad.cloud/internal/modules/social/service"
 	"zyad.cloud/internal/platform/database"
 )
@@ -28,7 +29,13 @@ type socialModerationNotifier struct {
 	maxAttempts int
 }
 
-var _ socialservice.ModerationNotifier = socialModerationNotifier{}
+var (
+	_ socialservice.ModerationNotifier = socialModerationNotifier{}
+	_ socialservice.StorageNotifier    = socialModerationNotifier{}
+)
+
+// eventSocialMediaStorageWarning is also the notification template code.
+const eventSocialMediaStorageWarning = "social.media_storage_warning"
 
 type socialSuperAdmin struct{ id, name, email string }
 
@@ -79,6 +86,50 @@ func (n socialModerationNotifier) PostAutoHidden(ctx context.Context, postID, ex
 				"post_excerpt": excerpt,
 				"report_count": strconv.Itoa(reportCount),
 				"review_url":   reviewURL,
+			},
+			Locale:      n.locale,
+			MaxAttempts: n.maxAttempts,
+		})
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// StorageWarning queues the storage-usage email (template
+// social.media_storage_warning) for every active super admin. Like the
+// auto-hide email it is best-effort per recipient; any failure is returned so
+// the alerter releases its dedup row and retries on the next run.
+func (n socialModerationNotifier) StorageWarning(ctx context.Context, _ int, usage socialdomain.StorageUsage) error {
+	if n.publisher == nil {
+		return errors.New("social: notification publisher is not configured")
+	}
+	admins, err := n.superAdmins(ctx)
+	if err != nil {
+		return err
+	}
+	appName := strings.TrimSpace(n.appName)
+	if appName == "" {
+		appName = "Zyad Cloud"
+	}
+	percent := "0"
+	if usage.Percent != nil {
+		percent = strconv.FormatFloat(*usage.Percent, 'f', -1, 64)
+	}
+	var errs []error
+	for _, a := range admins {
+		_, err := n.publisher.Publish(ctx, notificationpublisher.Event{
+			Type:      eventSocialMediaStorageWarning,
+			UserID:    a.id,
+			Recipient: notificationdomain.NotificationRecipient{Type: "user", UserID: a.id, Name: a.name, Email: a.email},
+			Payload: map[string]any{
+				"app_name":         appName,
+				"percent":          percent,
+				"active_bytes":     strconv.FormatInt(usage.ActiveBytes, 10),
+				"quarantine_bytes": strconv.FormatInt(usage.QuarantineBytes, 10),
+				"total_bytes":      strconv.FormatInt(usage.TotalBytes, 10),
+				"cap_bytes":        strconv.FormatInt(usage.CapBytes, 10),
 			},
 			Locale:      n.locale,
 			MaxAttempts: n.maxAttempts,

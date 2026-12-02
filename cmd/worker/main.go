@@ -97,6 +97,11 @@ func main() {
 		log.Error("failed to build social feed worker", "error", err)
 		os.Exit(1)
 	}
+	// nil when the feed is off or no media cap is configured.
+	var socialStorageAlerter *socialservice.StorageAlerter
+	if socialFeed != nil {
+		socialStorageAlerter = app.NewSocialStorageAlerter(db, cfg, log)
+	}
 	// Always registered (spec §6.13): keeps social_events partitions ahead.
 	socialPartitions := app.NewSocialPartitionMaintainer(db)
 
@@ -106,6 +111,7 @@ func main() {
 			runSocialMediaProcessor(ctx, log, socialFeed.Processor)
 			runSocialMediaJanitor(ctx, log, socialFeed.Janitor)
 			runSocialMediaQuarantine(ctx, log, socialFeed.Quarantiner)
+			runSocialStorageAlert(ctx, log, socialStorageAlerter)
 		}
 		if err := runBatch(ctx, log, worker, notificationService, batchSize); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("worker batch failed", "error", err)
@@ -189,6 +195,11 @@ func main() {
 		go runEvery(ctx, socialMediaJanitorInterval, func() { runSocialMediaJanitor(ctx, log, socialFeed.Janitor) })
 		log.Info("starting social media quarantine", "interval", socialMediaProcessorInterval.String())
 		go runEvery(ctx, socialMediaProcessorInterval, func() { runSocialMediaQuarantine(ctx, log, socialFeed.Quarantiner) })
+		if socialStorageAlerter != nil {
+			// Own ticker: a slow or failing alert never delays the media jobs above.
+			log.Info("starting social storage alert", "interval", socialStorageAlertInterval.String())
+			go runEvery(ctx, socialStorageAlertInterval, func() { runSocialStorageAlert(ctx, log, socialStorageAlerter) })
+		}
 	}
 
 	interval := time.Duration(cfg.Notification.WorkerIntervalSeconds) * time.Second
@@ -385,6 +396,8 @@ const (
 	socialMediaDrainMax        = 20
 	socialMediaJanitorInterval = time.Hour
 	socialPartitionInterval    = 24 * time.Hour
+	// socialStorageAlertInterval: the email itself is deduped per threshold per WIB day in the DB.
+	socialStorageAlertInterval = 15 * time.Minute
 )
 
 // runSocialMediaProcessor drains up to socialMediaDrainMax photos per tick.
@@ -416,6 +429,16 @@ func runSocialMediaQuarantine(ctx context.Context, log *slog.Logger, quarantiner
 		if !handled {
 			return
 		}
+	}
+}
+
+// runSocialStorageAlert warns the super admins at 80%/90% of the media cap (deduped per day in the DB).
+func runSocialStorageAlert(ctx context.Context, log *slog.Logger, alerter *socialservice.StorageAlerter) {
+	if alerter == nil {
+		return
+	}
+	if err := alerter.RunOnce(ctx, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("social storage alert failed", "error", err)
 	}
 }
 

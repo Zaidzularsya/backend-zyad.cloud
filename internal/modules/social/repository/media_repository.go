@@ -95,6 +95,20 @@ func (r *MediaRepository) UserQuotaBytes(ctx context.Context, userID string) (in
 	return total, nil
 }
 
+// UserQuotaLimit returns the per-user quota override set by a super admin, or
+// nil when the user follows the default (SOCIAL_MEDIA_USER_QUOTA_BYTES).
+func (r *MediaRepository) UserQuotaLimit(ctx context.Context, userID string) (*int64, error) {
+	var limit *int64
+	err := r.db.QueryRow(ctx, `SELECT media_quota_bytes FROM social_user_states WHERE user_id = $1::uuid`, userID).Scan(&limit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read user media quota: %w", err)
+	}
+	return limit, nil
+}
+
 // TotalBytes sums every object still in the bucket, including retained ones.
 func (r *MediaRepository) TotalBytes(ctx context.Context) (int64, error) {
 	var total int64

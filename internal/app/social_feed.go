@@ -14,6 +14,8 @@ import (
 
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/middleware"
+	notificationpublisher "zyad.cloud/internal/core/notification/publisher"
+	notificationrepo "zyad.cloud/internal/core/notification/repository"
 	coretenant "zyad.cloud/internal/core/tenant"
 	landingdomain "zyad.cloud/internal/modules/landing/domain"
 	regionservice "zyad.cloud/internal/modules/region/service"
@@ -34,6 +36,8 @@ type socialFeedCore struct {
 	ages    socialhandler.AccountAges
 	// objects is the social bucket, used by the moderator media content endpoint.
 	objects socialservice.MediaObjectStorage
+	// limits are the configured media budgets (default user quota, bucket cap).
+	limits socialservice.FeedLimits
 }
 
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
@@ -54,13 +58,14 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 		counter = redisClient
 	}
 	userStates := socialrepo.NewUserStateRepository(db)
+	limits := socialservice.FeedLimits{UserQuotaBytes: cfg.UserQuotaBytes, TotalCapBytes: cfg.TotalCapBytes}
 	svc := socialservice.NewFeedService(
 		socialrepo.NewPostRepository(db),
 		socialrepo.NewMediaRepository(db),
 		provider,
 		storage.NewSecureLinkSigner(cfg.MediaBaseURL, cfg.LinkSecret),
 		idem,
-		socialservice.FeedLimits{UserQuotaBytes: cfg.UserQuotaBytes, TotalCapBytes: cfg.TotalCapBytes},
+		limits,
 		time.Now,
 	).WithSuspension(userStates)
 	events := socialservice.NewEventService(socialrepo.NewEventRepository(db), time.Now)
@@ -69,7 +74,7 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
 	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
-	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages, objects: provider}, nil
+	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages, objects: provider, limits: limits}, nil
 }
 
 // SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).
@@ -99,6 +104,24 @@ func NewSocialFeedWorker(db *database.Pool, cfg config.SocialFeedConfig, log *sl
 		Janitor:     socialservice.NewMediaJanitor(media, provider, time.Now, log),
 		Quarantiner: socialservice.NewMediaQuarantiner(media, provider, time.Now, log),
 	}, nil
+}
+
+// NewSocialStorageAlerter builds the 80%/90% media storage warning job. It
+// returns nil when the feed is disabled or no cap is configured (nothing to
+// warn about). It shares the super-admin email adapter of the auto-hide notice.
+func NewSocialStorageAlerter(db *database.Pool, cfg config.Config, log *slog.Logger) *socialservice.StorageAlerter {
+	if !cfg.Social.Feed.Enabled || cfg.Social.Feed.TotalCapBytes <= 0 {
+		return nil
+	}
+	notifier := socialModerationNotifier{
+		db:          db,
+		publisher:   notificationpublisher.NewOutboxPublisher(notificationrepo.NewOutboxRepository(db), cfg.Notification.MaxAttempts),
+		appName:     cfg.App.Name,
+		frontendURL: cfg.App.FrontendURL,
+		locale:      cfg.Notification.DefaultLocale,
+		maxAttempts: cfg.Notification.MaxAttempts,
+	}
+	return socialservice.NewStorageAlerter(socialrepo.NewModerationRepository(db), notifier, cfg.Social.Feed.TotalCapBytes, log)
 }
 
 // NewSocialPartitionMaintainer builds the social_events partition job; it has
@@ -294,6 +317,7 @@ func buildSocialModeration(db *database.Pool, core *socialFeedCore) (*socialhand
 	if core == nil {
 		return nil, nil
 	}
-	svc := socialservice.NewModerationService(socialrepo.NewModerationRepository(db), core.objects, time.Now)
+	svc := socialservice.NewModerationService(socialrepo.NewModerationRepository(db), core.objects, time.Now).
+		WithStorage(core.limits, socialrepo.NewMediaRepository(db))
 	return socialhandler.NewModerationHandler(svc), socialhandler.NewPageCommentHandler(svc)
 }

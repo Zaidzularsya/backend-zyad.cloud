@@ -90,6 +90,12 @@ func TestModerationRequiresGlobalPermission(t *testing.T) {
 	if len(fake.calls) != 0 {
 		t.Fatalf("service reached by tenant owner: %v", fake.calls)
 	}
+	if w := do(engine, purgeRoute.method, purgeRoute.path, purgeRoute.body, "owner"); w.Code != http.StatusForbidden {
+		t.Fatalf("tenant owner purge = %d, want 403", w.Code)
+	}
+	if w := do(engine, purgeRoute.method, purgeRoute.path, purgeRoute.body, "admin"); w.Code != http.StatusAccepted {
+		t.Fatalf("super admin purge = %d %s, want 202", w.Code, w.Body.String())
+	}
 	for _, r := range moderationRoutes {
 		if w := do(engine, r.method, r.path, r.body, "admin"); w.Code != http.StatusOK && w.Code != http.StatusNoContent {
 			t.Fatalf("super admin %s %s = %d %s", r.method, r.path, w.Code, w.Body.String())

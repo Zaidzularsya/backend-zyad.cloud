@@ -13,6 +13,7 @@ import (
 	permissionmiddleware "zyad.cloud/internal/core/permission/middleware"
 	"zyad.cloud/internal/modules/social/domain"
 	"zyad.cloud/internal/modules/social/service"
+	"zyad.cloud/internal/shared/response"
 )
 
 // ModerationAPI is the moderation use case (service.ModerationService).
@@ -28,10 +29,19 @@ type ModerationAPI interface {
 	Unsuspend(ctx context.Context, actorID, userID, reason string) error
 	DismissReport(ctx context.Context, actorID, reportID, reason string) error
 	MediaContent(ctx context.Context, mediaID, variant string) (io.ReadCloser, string, error)
+	Storage(ctx context.Context) (domain.StorageUsage, error)
+	UserQuota(ctx context.Context, userID string) (domain.UserQuota, error)
+	SetUserQuota(ctx context.Context, actorID, userID, reason string, quota *int64) error
+	Quarantine(ctx context.Context, userID string, before *time.Time, cursor string, limit int) (service.QuarantinePage, error)
+	PurgePost(ctx context.Context, actorID, postID, reason string) (domain.PurgeResult, error)
 }
 
 // moderationPermission is the global permission that gates every moderation route.
 const moderationPermission = "platform.social.moderate"
+
+// purgePermission additionally gates permanent deletion of quarantined media;
+// only super_admin holds it.
+const purgePermission = "platform.social.purge"
 
 // ModerationHandler serves /social/moderation/*; mounted only when
 // SOCIAL_FEED_ENABLED is true. It has no tenant context: moderators are
@@ -55,6 +65,11 @@ func (h *ModerationHandler) RegisterRoutes(protected *gin.RouterGroup, checker p
 	g.GET("/summary", h.Summary)
 	g.GET("/targets/:type/:id", h.Target)
 	g.GET("/media/:media_id/content", h.MediaContent)
+	g.GET("/storage", h.Storage)
+	g.GET("/quarantine", h.Quarantine)
+	g.DELETE("/quarantine/posts/:post_id", permissionmiddleware.Require(checker, purgePermission), h.PurgePost)
+	g.GET("/users/:id/quota", h.UserQuota)
+	g.PUT("/users/:id/quota", h.SetUserQuota)
 	g.POST("/posts/:id/restore", h.action(func(c *gin.Context, actor string, r reasonRequest) error {
 		return h.svc.RestorePost(c.Request.Context(), actor, c.Param("id"), r.Reason)
 	}))
@@ -165,4 +180,102 @@ func (h *ModerationHandler) MediaContent(c *gin.Context) {
 		contentType = "application/octet-stream"
 	}
 	c.DataFromReader(http.StatusOK, -1, contentType, rc, nil)
+}
+
+func (h *ModerationHandler) Storage(c *gin.Context) {
+	u, err := h.svc.Storage(c.Request.Context())
+	if err != nil {
+		failSocial(c, "moderation storage", err)
+		return
+	}
+	corehttp.OK(c, "success", u)
+}
+
+func (h *ModerationHandler) UserQuota(c *gin.Context) {
+	q, err := h.svc.UserQuota(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failSocial(c, "moderation user quota", err)
+		return
+	}
+	corehttp.OK(c, "success", q)
+}
+
+type quotaRequest struct {
+	// QuotaBytes null (or absent) restores the default from the environment.
+	QuotaBytes *int64 `json:"quota_bytes"`
+	Reason     string `json:"reason"`
+}
+
+func (h *ModerationHandler) SetUserQuota(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	var req quotaRequest
+	if !bindFeedJSON(c, &req) {
+		return
+	}
+	if err := h.svc.SetUserQuota(c.Request.Context(), user.ID, c.Param("id"), req.Reason, req.QuotaBytes); err != nil {
+		failSocial(c, "moderation set user quota", err)
+		return
+	}
+	corehttp.NoContent(c)
+}
+
+type quarantineResponse struct {
+	Items      []domain.QuarantineItem `json:"items"`
+	NextCursor *string                 `json:"next_cursor"`
+}
+
+func (h *ModerationHandler) Quarantine(c *gin.Context) {
+	limit := 0
+	if raw := c.Query("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			failSocial(c, "moderation quarantine", domain.ErrModerationInvalid)
+			return
+		}
+		limit = n
+	}
+	var before *time.Time
+	if raw := c.Query("before"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			failSocial(c, "moderation quarantine", domain.ErrModerationInvalid)
+			return
+		}
+		before = &t
+	}
+	page, err := h.svc.Quarantine(c.Request.Context(), c.Query("user_id"), before, c.Query("cursor"), limit)
+	if err != nil {
+		failSocial(c, "moderation quarantine", err)
+		return
+	}
+	out := quarantineResponse{Items: page.Items}
+	if out.Items == nil {
+		out.Items = []domain.QuarantineItem{}
+	}
+	if page.NextCursor != "" {
+		out.NextCursor = &page.NextCursor
+	}
+	corehttp.OK(c, "success", out)
+}
+
+// PurgePost queues permanent deletion of the post's quarantined files; the
+// worker performs it, so the answer is 202 with the counts.
+func (h *ModerationHandler) PurgePost(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	var req reasonRequest
+	if !bindFeedJSON(c, &req) {
+		return
+	}
+	res, err := h.svc.PurgePost(c.Request.Context(), user.ID, c.Param("post_id"), req.Reason)
+	if err != nil {
+		failSocial(c, "moderation purge post", err)
+		return
+	}
+	response.JSON(c, http.StatusAccepted, "accepted", res, nil)
 }

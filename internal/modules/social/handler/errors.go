@@ -62,6 +62,8 @@ var domainErrors = []struct {
 	{domain.ErrPostDeletedByAuthor, "POST_DELETED_BY_AUTHOR", "Postingan sudah dihapus penulisnya.", http.StatusConflict},
 	{domain.ErrReportNotFound, "REPORT_NOT_FOUND", "Laporan tidak ditemukan.", http.StatusNotFound},
 	{domain.ErrMediaNotFound, "MEDIA_NOT_FOUND", "Media tidak ditemukan.", http.StatusNotFound},
+	{domain.ErrQuarantineNotReady, "QUARANTINE_NOT_READY", "Media postingan belum siap dihapus permanen (belum selesai dikarantina).", http.StatusConflict},
+	{domain.ErrQuotaInvalid, "QUOTA_INVALID", "Kuota harus kosong (default) atau antara 0 dan 1 TiB.", http.StatusUnprocessableEntity},
 	{domain.ErrSocialSuspended, "SOCIAL_SUSPENDED", "Akun Anda sedang dibatasi dari fitur sosial.", http.StatusForbidden},
 }
 

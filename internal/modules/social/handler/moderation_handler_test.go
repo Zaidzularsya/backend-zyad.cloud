@@ -28,6 +28,9 @@ type fakeModerationAPI struct {
 	filter  [3]string
 	limit   int
 	content string
+	quota   *int64
+	qargs   [2]string
+	before  *time.Time
 }
 
 func (f *fakeModerationAPI) rec(name, reason string) error {
@@ -73,6 +76,27 @@ func (f *fakeModerationAPI) Unsuspend(_ context.Context, _, _, r string) error {
 }
 func (f *fakeModerationAPI) DismissReport(_ context.Context, _, _, r string) error {
 	return f.rec("dismiss", r)
+}
+func (f *fakeModerationAPI) Storage(context.Context) (domain.StorageUsage, error) {
+	f.calls = append(f.calls, "storage")
+	pct := 85.0
+	return domain.StorageUsage{ActiveBytes: 700, QuarantineBytes: 150, TotalBytes: 850, CapBytes: 1000, Percent: &pct}, f.err
+}
+func (f *fakeModerationAPI) UserQuota(_ context.Context, id string) (domain.UserQuota, error) {
+	f.calls = append(f.calls, "quota:get:"+id)
+	return domain.UserQuota{DefaultBytes: 1000, UsedBytes: 5}, f.err
+}
+func (f *fakeModerationAPI) SetUserQuota(_ context.Context, _, id, reason string, quota *int64) error {
+	f.quota = quota
+	return f.rec("quota:set:"+id, reason)
+}
+func (f *fakeModerationAPI) Quarantine(_ context.Context, userID string, before *time.Time, cursor string, limit int) (service.QuarantinePage, error) {
+	f.calls, f.qargs, f.before, f.limit = append(f.calls, "quarantine"), [2]string{userID, cursor}, before, limit
+	return service.QuarantinePage{Items: []domain.QuarantineItem{{PostID: hTarget, DeletedBy: "author", FileCount: 2, TotalBytes: 99, State: "quarantined",
+		DeletedAt: time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)}}, NextCursor: "nx"}, f.err
+}
+func (f *fakeModerationAPI) PurgePost(_ context.Context, _, id, reason string) (domain.PurgeResult, error) {
+	return domain.PurgeResult{Requested: 2, Skipped: 1}, f.rec("purge:"+id, reason)
 }
 func (f *fakeModerationAPI) MediaContent(_ context.Context, id, variant string) (io.ReadCloser, string, error) {
 	f.calls = append(f.calls, "media:"+id+":"+variant)
@@ -121,7 +145,14 @@ var moderationRoutes = []struct{ method, path, body string }{
 	{http.MethodPost, modBase + "/users/" + hTarget + "/suspend", `{"reason":"ok"}`},
 	{http.MethodPost, modBase + "/users/" + hTarget + "/unsuspend", `{"reason":"ok"}`},
 	{http.MethodPost, modBase + "/reports/" + hTarget + "/dismiss", `{"reason":"ok"}`},
+	{http.MethodGet, modBase + "/storage", ""},
+	{http.MethodGet, modBase + "/quarantine", ""},
+	{http.MethodGet, modBase + "/users/" + hTarget + "/quota", ""},
+	{http.MethodPut, modBase + "/users/" + hTarget + "/quota", `{"quota_bytes":null,"reason":"ok"}`},
 }
+
+// purgeRoute is separate: it additionally needs platform.social.purge.
+var purgeRoute = struct{ method, path, body string }{http.MethodDelete, modBase + "/quarantine/posts/" + hTarget, `{"reason":"ok"}`}
 
 func TestModerationRoutesAbsentWhenFlagOff(t *testing.T) {
 	for _, r := range moderationRoutes {
@@ -233,5 +264,89 @@ func TestModerationMediaContentStreamsPrivately(t *testing.T) {
 	if w.Code != http.StatusOK || w.Body.String() != "RIFFdata" || w.Header().Get("Content-Type") != "image/webp" ||
 		w.Header().Get("Cache-Control") != "private, no-store" || api.calls[0] != "media:"+hTarget+":thumb" {
 		t.Fatalf("media = %d %q headers=%v calls=%v", w.Code, w.Body.String(), w.Header(), api.calls)
+	}
+}
+
+const purgePerm = "platform.social.purge"
+
+func TestQuarantinePurgeNeedsPurgePermission(t *testing.T) {
+	api := &fakeModerationAPI{}
+	path := modBase + "/quarantine/posts/" + hTarget
+	// A moderator without platform.social.purge is 403 and the service is never reached.
+	engine := newModerationEngine(handler.NewModerationHandler(api), gate{allow: map[string]bool{"platform.social.moderate": true}})
+	if w := do(engine, http.MethodDelete, path, `{"reason":"bersih"}`, "v1"); w.Code != http.StatusForbidden {
+		t.Fatalf("without purge = %d, want 403", w.Code)
+	}
+	if len(api.calls) != 0 {
+		t.Fatalf("service reached: %v", api.calls)
+	}
+	engine = newModerationEngine(handler.NewModerationHandler(api), gate{allow: map[string]bool{"platform.social.moderate": true, purgePerm: true}})
+	w := do(engine, http.MethodDelete, path, `{"reason":"bersih"}`, "v1")
+	if w.Code != http.StatusAccepted || api.reason != "bersih" || api.calls[0] != "purge:"+hTarget {
+		t.Fatalf("with purge = %d %s calls=%v", w.Code, w.Body.String(), api.calls)
+	}
+	for _, want := range []string{`"requested":2`, `"skipped":1`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("body missing %s: %s", want, w.Body.String())
+		}
+	}
+	// Having only the purge permission is not enough: the moderate gate still applies.
+	engine = newModerationEngine(handler.NewModerationHandler(&fakeModerationAPI{}), gate{allow: map[string]bool{purgePerm: true}})
+	if w := do(engine, http.MethodDelete, path, `{"reason":"bersih"}`, "v1"); w.Code != http.StatusForbidden {
+		t.Fatalf("purge only = %d, want 403", w.Code)
+	}
+}
+
+func TestQuarantinePurgeNotReadyIs409(t *testing.T) {
+	api := &fakeModerationAPI{err: domain.ErrQuarantineNotReady}
+	engine := newModerationEngine(handler.NewModerationHandler(api), gate{allow: map[string]bool{"platform.social.moderate": true, purgePerm: true}})
+	w := do(engine, http.MethodDelete, modBase+"/quarantine/posts/"+hTarget, `{"reason":"x"}`, "v1")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "QUARANTINE_NOT_READY") {
+		t.Fatalf("not ready = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStorageAndQuotaEndpoints(t *testing.T) {
+	api := &fakeModerationAPI{}
+	engine := newModerationEngine(handler.NewModerationHandler(api), gate{allow: map[string]bool{"platform.social.moderate": true}})
+	w := do(engine, http.MethodGet, modBase+"/storage", "", "v1")
+	for _, want := range []string{`"active_bytes":700`, `"quarantine_bytes":150`, `"total_bytes":850`, `"cap_bytes":1000`, `"percent":85`} {
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("storage = %d, missing %s: %s", w.Code, want, w.Body.String())
+		}
+	}
+	w = do(engine, http.MethodGet, modBase+"/users/"+hTarget+"/quota", "", "v1")
+	for _, want := range []string{`"quota_bytes":null`, `"default_bytes":1000`, `"used_bytes":5`} {
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("get quota = %d, missing %s: %s", w.Code, want, w.Body.String())
+		}
+	}
+	if w := do(engine, http.MethodPut, modBase+"/users/"+hTarget+"/quota", `{"quota_bytes":2048,"reason":"naik"}`, "v1"); w.Code != http.StatusNoContent ||
+		api.quota == nil || *api.quota != 2048 || api.reason != "naik" {
+		t.Fatalf("set quota = %d quota=%v reason=%q", w.Code, api.quota, api.reason)
+	}
+	if w := do(engine, http.MethodPut, modBase+"/users/"+hTarget+"/quota", `{"quota_bytes":null,"reason":"reset"}`, "v1"); w.Code != http.StatusNoContent || api.quota != nil {
+		t.Fatalf("reset quota = %d quota=%v", w.Code, api.quota)
+	}
+	api.err = domain.ErrQuotaInvalid
+	if w := do(engine, http.MethodPut, modBase+"/users/"+hTarget+"/quota", `{"quota_bytes":-1,"reason":"x"}`, "v1"); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid quota = %d, want 422", w.Code)
+	}
+}
+
+func TestQuarantineListEndpoint(t *testing.T) {
+	api := &fakeModerationAPI{}
+	engine := newModerationEngine(handler.NewModerationHandler(api), gate{allow: map[string]bool{"platform.social.moderate": true}})
+	w := do(engine, http.MethodGet, modBase+"/quarantine?user_id="+hTarget+"&cursor=abc&limit=5&before=2026-12-03T00:00:00Z", "", "v1")
+	if w.Code != http.StatusOK || api.qargs != [2]string{hTarget, "abc"} || api.limit != 5 || api.before == nil {
+		t.Fatalf("list = %d args=%v limit=%d before=%v", w.Code, api.qargs, api.limit, api.before)
+	}
+	for _, want := range []string{`"post_id":"` + hTarget + `"`, `"deleted_by":"author"`, `"file_count":2`, `"total_bytes":99`, `"state":"quarantined"`, `"next_cursor":"nx"`, `"deleted_at":"2026-12-03T01:00:00Z"`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("body missing %s: %s", want, w.Body.String())
+		}
+	}
+	if w := do(engine, http.MethodGet, modBase+"/quarantine?before=kemarin", "", "v1"); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("bad before = %d", w.Code)
 	}
 }

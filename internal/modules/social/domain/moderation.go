@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +18,8 @@ const (
 	AuditUserSuspended          = "social.user_suspended"
 	AuditUserUnsuspended        = "social.user_unsuspended"
 	AuditReportDismissed        = "social.report_dismissed"
+	AuditMediaPurged            = "social.media_purged"
+	AuditUserQuotaChanged       = "social.user_quota_changed"
 )
 
 // Moderation states (social_posts / social_comments.moderation_state).
@@ -48,6 +51,10 @@ var (
 	ErrPostDeletedByAuthor = errors.New("post deleted by author")
 	ErrReportNotFound      = errors.New("report not found")
 	ErrMediaNotFound       = errors.New("media not found")
+	// ErrQuarantineNotReady: the post has no media in the quarantined state to purge.
+	ErrQuarantineNotReady = errors.New("quarantine not ready")
+	// ErrQuotaInvalid: a per-user media quota outside 0..MaxUserQuotaBytes.
+	ErrQuotaInvalid = errors.New("media quota invalid")
 )
 
 // NormalizeReason trims a moderator reason and enforces 1..ModerationReasonMaxChars characters.
@@ -149,4 +156,70 @@ type TargetDetail struct {
 	Photos          []TargetPhoto     `json:"photos"`
 	Reports         []ReportEntry     `json:"reports"`
 	History         []ModerationEvent `json:"history"`
+}
+
+// MaxUserQuotaBytes is the largest per-user media quota a super admin can set (1 TiB).
+const MaxUserQuotaBytes int64 = 1 << 40
+
+// StorageUsage is the social media bucket usage against its cap. Active is
+// every live object not in quarantine; Quarantine is every object moving to,
+// held in, or leaving quarantine. Percent is nil when no cap is configured.
+type StorageUsage struct {
+	ActiveBytes     int64    `json:"active_bytes"`
+	QuarantineBytes int64    `json:"quarantine_bytes"`
+	TotalBytes      int64    `json:"total_bytes"`
+	CapBytes        int64    `json:"cap_bytes"`
+	Percent         *float64 `json:"percent"`
+}
+
+// NewStorageUsage derives total and percent (total / cap * 100, one decimal).
+// A cap of 0 means "no cap configured": Percent stays nil.
+func NewStorageUsage(active, quarantine, capBytes int64) StorageUsage {
+	u := StorageUsage{ActiveBytes: active, QuarantineBytes: quarantine, TotalBytes: active + quarantine, CapBytes: capBytes}
+	if capBytes > 0 {
+		p := math.Round(float64(u.TotalBytes)/float64(capBytes)*1000) / 10
+		u.Percent = &p
+	}
+	return u
+}
+
+// UserQuota is a user's media quota: QuotaBytes is the override (nil = default).
+type UserQuota struct {
+	QuotaBytes   *int64 `json:"quota_bytes"`
+	DefaultBytes int64  `json:"default_bytes"`
+	UsedBytes    int64  `json:"used_bytes"`
+}
+
+// QuarantineFilter selects quarantined posts, newest first; After is the keyset
+// cursor (deleted_at, post_id) and Limit is already clamped by the service.
+type QuarantineFilter struct {
+	UserID string
+	Before *time.Time
+	After  *Cursor
+	Limit  int
+}
+
+// QuarantineItem is one post whose media is in (or moving through) quarantine.
+// State is the aggregate: a transitional state of any file, else quarantined.
+type QuarantineItem struct {
+	PostID     string       `json:"post_id"`
+	Author     TargetPerson `json:"author"`
+	DeletedBy  string       `json:"deleted_by"`
+	DeletedAt  time.Time    `json:"deleted_at"`
+	FileCount  int          `json:"file_count"`
+	TotalBytes int64        `json:"total_bytes"`
+	State      string       `json:"state"`
+}
+
+// Who deleted a quarantined post.
+const (
+	DeletedByAuthor    = "author"
+	DeletedByModerator = "moderator"
+)
+
+// PurgeResult counts the files queued for permanent deletion and the files of
+// the same post skipped because they are not (yet) quarantined.
+type PurgeResult struct {
+	Requested int `json:"requested"`
+	Skipped   int `json:"skipped"`
 }

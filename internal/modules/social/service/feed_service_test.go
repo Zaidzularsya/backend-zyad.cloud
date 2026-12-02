@@ -87,7 +87,12 @@ func (f *fakePostStore) SoftDeletePagePost(_ context.Context, postID, orgID, act
 
 type fakeMediaStore struct {
 	userBytes, totalBytes int64
+	quotaLimit            *int64
 	uploads               []domain.MediaObject
+}
+
+func (f *fakeMediaStore) UserQuotaLimit(context.Context, string) (*int64, error) {
+	return f.quotaLimit, nil
 }
 
 func (f *fakeMediaStore) CreateUpload(_ context.Context, m domain.MediaObject) error {
@@ -184,6 +189,35 @@ func TestCreateUploadQuotaExceeded(t *testing.T) {
 	}
 	if len(f.media.uploads) != 0 || f.pre.key != "" {
 		t.Fatalf("nothing must be created: uploads=%v presign=%q", f.media.uploads, f.pre.key)
+	}
+}
+
+func TestCreateUploadPerUserQuotaOverride(t *testing.T) {
+	ctx := context.Background()
+	// A lower override than the 1 GiB default blocks an upload the default would allow.
+	f := newFeedFixture()
+	low := int64(1 << 20)
+	f.media.quotaLimit = &low
+	if _, err := f.svc.CreateUpload(ctx, feedUser, "image/jpeg", 2<<20); !errors.Is(err, domain.ErrMediaQuotaExceeded) {
+		t.Fatalf("low override: err = %v, want ErrMediaQuotaExceeded", err)
+	}
+	// A higher override allows an upload past the default.
+	f = newFeedFixture()
+	high := int64(4 << 30)
+	f.media.quotaLimit, f.media.userBytes = &high, 2<<30
+	if _, err := f.svc.CreateUpload(ctx, feedUser, "image/jpeg", 2<<20); err != nil {
+		t.Fatalf("high override: %v", err)
+	}
+	// Zero blocks everything; nil falls back to the default.
+	f = newFeedFixture()
+	zero := int64(0)
+	f.media.quotaLimit = &zero
+	if _, err := f.svc.CreateUpload(ctx, feedUser, "image/jpeg", 1); !errors.Is(err, domain.ErrMediaQuotaExceeded) {
+		t.Fatalf("zero override: err = %v", err)
+	}
+	f = newFeedFixture()
+	if _, err := f.svc.CreateUpload(ctx, feedUser, "image/jpeg", 2<<20); err != nil {
+		t.Fatalf("default: %v", err)
 	}
 }
 

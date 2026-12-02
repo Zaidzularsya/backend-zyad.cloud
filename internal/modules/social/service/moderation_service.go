@@ -21,6 +21,16 @@ type ModerationStore interface {
 	Unsuspend(ctx context.Context, userID, actorID, reason string, now time.Time) error
 	DismissReport(ctx context.Context, reportID, actorID, reason string, now time.Time) error
 	MediaForContent(ctx context.Context, mediaID string) (domain.MediaObject, error)
+	StorageUsage(ctx context.Context) (active, quarantine int64, err error)
+	UserQuotaOverride(ctx context.Context, userID string) (*int64, error)
+	SetUserQuota(ctx context.Context, userID, actorID, reason string, quota *int64, now time.Time) error
+	ListQuarantine(ctx context.Context, f domain.QuarantineFilter) ([]domain.QuarantineItem, error)
+	PurgePost(ctx context.Context, postID, actorID, reason string, now time.Time) (domain.PurgeResult, error)
+}
+
+// UserUsage reads how many live media bytes a user holds (repository.MediaRepository).
+type UserUsage interface {
+	UserQuotaBytes(ctx context.Context, userID string) (int64, error)
 }
 
 // ModerationObjects is the part of the social bucket the content endpoint reads.
@@ -45,6 +55,8 @@ type ModerationService struct {
 	store   ModerationStore
 	objects ModerationObjects
 	clock   func() time.Time
+	limits  FeedLimits
+	usage   UserUsage
 }
 
 func NewModerationService(store ModerationStore, objects ModerationObjects, clock func() time.Time) *ModerationService {
@@ -52,6 +64,13 @@ func NewModerationService(store ModerationStore, objects ModerationObjects, cloc
 		clock = time.Now
 	}
 	return &ModerationService{store: store, objects: objects, clock: clock}
+}
+
+// WithStorage sets the byte budgets (default user quota, bucket cap) and the
+// per-user usage reader used by the storage and quota endpoints.
+func (s *ModerationService) WithStorage(limits FeedLimits, usage UserUsage) *ModerationService {
+	s.limits, s.usage = limits, usage
+	return s
 }
 
 // Queue lists reports per target. status defaults to open, limit to 20 (max 100).
@@ -249,4 +268,97 @@ func (s *ModerationService) MediaContent(ctx context.Context, mediaID, variant s
 		return rc, contentType, nil
 	}
 	return nil, "", domain.ErrMediaNotFound
+}
+
+// Storage reports bucket usage against SOCIAL_MEDIA_TOTAL_CAP_BYTES.
+func (s *ModerationService) Storage(ctx context.Context) (domain.StorageUsage, error) {
+	active, quarantine, err := s.store.StorageUsage(ctx)
+	if err != nil {
+		return domain.StorageUsage{}, err
+	}
+	return domain.NewStorageUsage(active, quarantine, s.limits.TotalCapBytes), nil
+}
+
+// UserQuota returns the user's override (nil = default), the default and the live usage.
+func (s *ModerationService) UserQuota(ctx context.Context, userID string) (domain.UserQuota, error) {
+	if !feedUUIDPattern.MatchString(userID) {
+		return domain.UserQuota{}, domain.ErrSocialUserNotFound
+	}
+	override, err := s.store.UserQuotaOverride(ctx, userID)
+	if err != nil {
+		return domain.UserQuota{}, err
+	}
+	q := domain.UserQuota{QuotaBytes: override, DefaultBytes: s.limits.UserQuotaBytes}
+	if s.usage != nil {
+		if q.UsedBytes, err = s.usage.UserQuotaBytes(ctx, userID); err != nil {
+			return domain.UserQuota{}, err
+		}
+	}
+	return q, nil
+}
+
+// SetUserQuota sets the per-user media quota; nil restores the default.
+// A quota must be within 0..domain.MaxUserQuotaBytes.
+func (s *ModerationService) SetUserQuota(ctx context.Context, actorID, userID, reason string, quota *int64) error {
+	reason, err := domain.NormalizeReason(reason)
+	if err != nil {
+		return err
+	}
+	if !feedUUIDPattern.MatchString(userID) {
+		return domain.ErrSocialUserNotFound
+	}
+	if quota != nil && (*quota < 0 || *quota > domain.MaxUserQuotaBytes) {
+		return domain.ErrQuotaInvalid
+	}
+	return s.store.SetUserQuota(ctx, userID, actorID, reason, quota, s.clock().UTC())
+}
+
+// QuarantinePage is one page of the quarantine list.
+type QuarantinePage struct {
+	Items      []domain.QuarantineItem
+	NextCursor string
+}
+
+// Quarantine lists posts whose media is quarantined; userID and before are optional filters.
+func (s *ModerationService) Quarantine(ctx context.Context, userID string, before *time.Time, cursor string, limit int) (QuarantinePage, error) {
+	if userID != "" && !feedUUIDPattern.MatchString(userID) {
+		return QuarantinePage{}, domain.ErrModerationInvalid
+	}
+	f := domain.QuarantineFilter{UserID: userID, Before: before, Limit: limit}
+	if f.Limit <= 0 {
+		f.Limit = queueDefaultLimit
+	}
+	if f.Limit > queueMaxLimit {
+		f.Limit = queueMaxLimit
+	}
+	if cursor != "" {
+		c, err := domain.DecodeCursor(cursor)
+		if err != nil {
+			return QuarantinePage{}, err
+		}
+		f.After = &c
+	}
+	items, err := s.store.ListQuarantine(ctx, f)
+	if err != nil {
+		return QuarantinePage{}, err
+	}
+	page := QuarantinePage{Items: items}
+	if len(items) == f.Limit {
+		last := items[len(items)-1]
+		page.NextCursor = domain.Cursor{At: last.DeletedAt, ID: last.PostID}.Encode()
+	}
+	return page, nil
+}
+
+// PurgePost queues permanent deletion of a post's quarantined files. The
+// delivery layer must already have checked platform.social.purge.
+func (s *ModerationService) PurgePost(ctx context.Context, actorID, postID, reason string) (domain.PurgeResult, error) {
+	reason, err := domain.NormalizeReason(reason)
+	if err != nil {
+		return domain.PurgeResult{}, err
+	}
+	if !feedUUIDPattern.MatchString(postID) {
+		return domain.PurgeResult{}, domain.ErrPostNotFound
+	}
+	return s.store.PurgePost(ctx, postID, actorID, reason, s.clock().UTC())
 }

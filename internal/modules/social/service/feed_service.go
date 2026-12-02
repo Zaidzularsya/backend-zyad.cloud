@@ -50,6 +50,8 @@ type PageSnapshotStore interface {
 type MediaStore interface {
 	CreateUpload(ctx context.Context, m domain.MediaObject) error
 	UserQuotaBytes(ctx context.Context, userID string) (int64, error)
+	// UserQuotaLimit is the super admin override of the user's quota; nil = FeedLimits.UserQuotaBytes.
+	UserQuotaLimit(ctx context.Context, userID string) (*int64, error)
 	TotalBytes(ctx context.Context) (int64, error)
 }
 
@@ -163,7 +165,15 @@ func (s *FeedService) CreateUpload(ctx context.Context, userID, contentType stri
 	if err != nil {
 		return UploadTicket{}, err
 	}
-	if used+size > s.limits.UserQuotaBytes {
+	quota := s.limits.UserQuotaBytes
+	override, err := s.media.UserQuotaLimit(ctx, userID)
+	if err != nil {
+		return UploadTicket{}, err
+	}
+	if override != nil {
+		quota = *override
+	}
+	if used+size > quota {
 		return UploadTicket{}, domain.ErrMediaQuotaExceeded
 	}
 	total, err := s.media.TotalBytes(ctx)

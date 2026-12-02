@@ -26,6 +26,12 @@ type fakeModStore struct {
 	gotScope  string
 	gotUntil  *time.Time
 	gotRemove bool
+
+	// Task 6.
+	active, quarantineBytes int64
+	override                *int64
+	qitems                  []domain.QuarantineItem
+	qfilter                 domain.QuarantineFilter
 }
 
 func (f *fakeModStore) ListQueue(_ context.Context, q domain.QueueFilter) ([]domain.QueueItem, error) {
@@ -58,6 +64,24 @@ func (f *fakeModStore) Unsuspend(context.Context, string, string, string, time.T
 func (f *fakeModStore) DismissReport(context.Context, string, string, string, time.Time) error {
 	f.calls = append(f.calls, "dismiss")
 	return nil
+}
+func (f *fakeModStore) StorageUsage(context.Context) (int64, int64, error) {
+	return f.active, f.quarantineBytes, nil
+}
+func (f *fakeModStore) UserQuotaOverride(context.Context, string) (*int64, error) {
+	return f.override, nil
+}
+func (f *fakeModStore) SetUserQuota(context.Context, string, string, string, *int64, time.Time) error {
+	f.calls = append(f.calls, "quota")
+	return nil
+}
+func (f *fakeModStore) ListQuarantine(_ context.Context, q domain.QuarantineFilter) ([]domain.QuarantineItem, error) {
+	f.qfilter = q
+	return f.qitems, nil
+}
+func (f *fakeModStore) PurgePost(_ context.Context, _, _, reason string, _ time.Time) (domain.PurgeResult, error) {
+	f.calls, f.gotReason = append(f.calls, "purge"), reason
+	return domain.PurgeResult{Requested: 2}, nil
 }
 func (f *fakeModStore) MediaForContent(context.Context, string) (domain.MediaObject, error) {
 	return f.media, nil
@@ -228,5 +252,100 @@ func TestMediaContentPicksKeyByQuarantineState(t *testing.T) {
 				t.Fatalf("opened %v; want %v", objects.opened, tc.wantOpened)
 			}
 		})
+	}
+}
+
+// --- Task 6: quarantine, purge, per-user quota, storage ---
+
+type fakeQuotaUsage struct{ used int64 }
+
+func (f fakeQuotaUsage) UserQuotaBytes(context.Context, string) (int64, error) { return f.used, nil }
+
+func TestSetUserQuotaValidation(t *testing.T) {
+	store := &fakeModStore{}
+	s := newModService(store, nil)
+	ctx := context.Background()
+	i := func(v int64) *int64 { return &v }
+	for _, bad := range []*int64{i(-1), i(domain.MaxUserQuotaBytes + 1)} {
+		if err := s.SetUserQuota(ctx, modActor, modTarget, "alasan", bad); !errors.Is(err, domain.ErrQuotaInvalid) {
+			t.Fatalf("quota %d = %v, want ErrQuotaInvalid", *bad, err)
+		}
+	}
+	if err := s.SetUserQuota(ctx, modActor, modTarget, " ", i(10)); !errors.Is(err, domain.ErrModerationInvalid) {
+		t.Fatalf("blank reason = %v", err)
+	}
+	if err := s.SetUserQuota(ctx, modActor, "bukan-uuid", "alasan", i(10)); !errors.Is(err, domain.ErrSocialUserNotFound) {
+		t.Fatalf("bad id = %v", err)
+	}
+	if len(store.calls) != 0 {
+		t.Fatalf("store reached on invalid input: %v", store.calls)
+	}
+	for _, ok := range []*int64{nil, i(0), i(domain.MaxUserQuotaBytes)} {
+		if err := s.SetUserQuota(ctx, modActor, modTarget, "alasan", ok); err != nil {
+			t.Fatalf("valid quota %v = %v", ok, err)
+		}
+	}
+	if len(store.calls) != 3 {
+		t.Fatalf("calls = %v", store.calls)
+	}
+}
+
+func TestUserQuotaResponse(t *testing.T) {
+	store := &fakeModStore{}
+	s := newModService(store, nil).WithStorage(FeedLimits{UserQuotaBytes: 1000, TotalCapBytes: 5000}, fakeQuotaUsage{used: 123})
+	q, err := s.UserQuota(context.Background(), modTarget)
+	if err != nil || q.QuotaBytes != nil || q.DefaultBytes != 1000 || q.UsedBytes != 123 {
+		t.Fatalf("quota = %+v, %v", q, err)
+	}
+	v := int64(7)
+	store.override = &v
+	if q, _ = s.UserQuota(context.Background(), modTarget); q.QuotaBytes == nil || *q.QuotaBytes != 7 {
+		t.Fatalf("override = %+v", q)
+	}
+}
+
+func TestStorageEndpointUsesCap(t *testing.T) {
+	store := &fakeModStore{active: 600, quarantineBytes: 200}
+	s := newModService(store, nil).WithStorage(FeedLimits{TotalCapBytes: 1000}, fakeQuotaUsage{})
+	u, err := s.Storage(context.Background())
+	if err != nil || u.TotalBytes != 800 || u.Percent == nil || *u.Percent != 80 || u.CapBytes != 1000 {
+		t.Fatalf("storage = %+v, %v", u, err)
+	}
+}
+
+func TestPurgePostNeedsReasonAndUUID(t *testing.T) {
+	store := &fakeModStore{}
+	s := newModService(store, nil)
+	if _, err := s.PurgePost(context.Background(), modActor, modTarget, ""); !errors.Is(err, domain.ErrModerationInvalid) {
+		t.Fatalf("no reason = %v", err)
+	}
+	if _, err := s.PurgePost(context.Background(), modActor, "x", "alasan"); !errors.Is(err, domain.ErrPostNotFound) {
+		t.Fatalf("bad id = %v", err)
+	}
+	if len(store.calls) != 0 {
+		t.Fatalf("store reached: %v", store.calls)
+	}
+	res, err := s.PurgePost(context.Background(), modActor, modTarget, " bersih ")
+	if err != nil || res.Requested != 2 || store.gotReason != "bersih" {
+		t.Fatalf("purge = %+v, %v reason=%q", res, err, store.gotReason)
+	}
+}
+
+func TestQuarantineListPaginatesAndValidates(t *testing.T) {
+	store := &fakeModStore{qitems: []domain.QuarantineItem{{PostID: modTarget, DeletedAt: modNow}}}
+	s := newModService(store, nil)
+	ctx := context.Background()
+	if _, err := s.Quarantine(ctx, "bukan-uuid", nil, "", 0); !errors.Is(err, domain.ErrModerationInvalid) {
+		t.Fatalf("bad user_id = %v", err)
+	}
+	if _, err := s.Quarantine(ctx, "", nil, "###", 0); err == nil {
+		t.Fatal("bad cursor must fail")
+	}
+	page, err := s.Quarantine(ctx, modActor, nil, "", 1)
+	if err != nil || len(page.Items) != 1 || page.NextCursor == "" || store.qfilter.UserID != modActor || store.qfilter.Limit != 1 {
+		t.Fatalf("page = %+v, %v filter=%+v", page, err, store.qfilter)
+	}
+	if _, err := s.Quarantine(ctx, "", nil, "", 1000); err != nil || store.qfilter.Limit != 100 {
+		t.Fatalf("limit not clamped: %+v", store.qfilter)
 	}
 }

@@ -64,20 +64,24 @@ func (r *MediaRepository) RequestRestore(ctx context.Context, postID string, now
 	return requestRestore(ctx, r.db, postID, now)
 }
 
-// RequestPurge queues permanent deletion of the quarantined objects (quarantined -> purge_pending).
-func (r *MediaRepository) RequestPurge(ctx context.Context, postID string, now time.Time) error {
-	return r.request(ctx, `
+// requestPurge queues quarantined -> purge_pending and returns how many objects moved.
+// Objects still pending/restore_pending are left alone: they are not purgeable yet.
+func requestPurge(ctx context.Context, db sqlExecer, postID string, now time.Time) (int64, error) {
+	tag, err := db.Exec(ctx, `
 		UPDATE social_media_objects
 		SET quarantine_state = 'purge_pending', quarantine_next_at = GREATEST($2, quarantine_next_at), quarantine_attempts = 0,
 		    quarantine_token = quarantine_token + 1
 		WHERE post_id = $1::uuid AND quarantine_state = 'quarantined'`, postID, now)
+	if err != nil {
+		return 0, fmt.Errorf("request media purge: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
-func (r *MediaRepository) request(ctx context.Context, sql, postID string, now time.Time) error {
-	if _, err := r.db.Exec(ctx, sql, postID, now); err != nil {
-		return fmt.Errorf("request media quarantine change: %w", err)
-	}
-	return nil
+// RequestPurge queues permanent deletion of the quarantined objects (quarantined -> purge_pending).
+func (r *MediaRepository) RequestPurge(ctx context.Context, postID string, now time.Time) error {
+	_, err := requestPurge(ctx, r.db, postID, now)
+	return err
 }
 
 // ClaimQuarantineJob leases one due job. The lease is expressed by pushing
