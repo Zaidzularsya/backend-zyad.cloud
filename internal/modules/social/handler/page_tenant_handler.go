@@ -65,7 +65,7 @@ func toPageObject(p domain.Page) *pageObject {
 	}
 	return &pageObject{
 		OrganizationID: p.OrganizationID, Status: p.Status, DisplayName: p.DisplayName, LogoURL: p.LogoURL,
-		ServiceAreaCodes: codes, ActivatedAt: p.ActivatedAt, RefreshedAt: p.RefreshedAt,
+		ServiceAreaCodes: codes, ActivatedAt: p.ActivatedAt.UTC(), RefreshedAt: p.RefreshedAt.UTC(),
 	}
 }
 
