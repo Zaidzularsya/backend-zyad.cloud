@@ -171,6 +171,9 @@ type MediaObject struct {
 	ProcessedAt   *time.Time
 	DeletedAt     *time.Time
 	PurgeAfter    *time.Time
+
+	QuarantineState    string
+	QuarantineAttempts int
 }
 
 // ReadyMedia is the processed result of one photo, handed from the worker to
@@ -337,6 +340,30 @@ func SniffImage(head []byte) (string, bool) {
 		return "image/webp", true
 	}
 	return "", false
+}
+
+// Quarantine states (social_media_objects.quarantine_state, spec §5.6).
+const (
+	QuarantineNone           = "none"
+	QuarantinePending        = "pending"
+	QuarantineQuarantined    = "quarantined"
+	QuarantineRestorePending = "restore_pending"
+	QuarantinePurgePending   = "purge_pending"
+	QuarantinePurged         = "purged"
+)
+
+// QuarantineRetryDelay is the wait after the attempt-th failed quarantine job
+// (1-based). It never gives up: past the third attempt it retries hourly.
+func QuarantineRetryDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 1:
+		return 30 * time.Second
+	case attempt == 2:
+		return 2 * time.Minute
+	case attempt == 3:
+		return 10 * time.Minute
+	}
+	return time.Hour
 }
 
 // RetryDelay is the wait after the attempt-th failed processing attempt

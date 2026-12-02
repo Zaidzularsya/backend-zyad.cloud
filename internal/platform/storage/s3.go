@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -143,6 +144,30 @@ func (p *S3Provider) Delete(ctx context.Context, key string) error {
 		Key:    aws.String(cleaned),
 	}); err != nil {
 		return fmt.Errorf("delete s3 object: %w", err)
+	}
+	return nil
+}
+
+// Copy duplicates an object inside the bucket (server-side CopyObject). A
+// missing source is ErrObjectNotFound; an existing destination is overwritten.
+func (p *S3Provider) Copy(ctx context.Context, srcKey, dstKey string) error {
+	src, dst := cleanObjectKey(srcKey), cleanObjectKey(dstKey)
+	if src == "" || dst == "" {
+		return ErrInvalidTenantObject
+	}
+	segments := strings.Split(src, "/")
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
+	}
+	if _, err := p.client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:     aws.String(p.bucket),
+		Key:        aws.String(dst),
+		CopySource: aws.String(p.bucket + "/" + strings.Join(segments, "/")),
+	}); err != nil {
+		if isS3NotFound(err) {
+			return ErrObjectNotFound
+		}
+		return fmt.Errorf("copy s3 object: %w", err)
 	}
 	return nil
 }

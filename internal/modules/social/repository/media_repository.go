@@ -12,8 +12,9 @@ import (
 	"zyad.cloud/internal/platform/database"
 )
 
-// MediaPurgeRetention is how long media of deleted/failed posts is kept before
-// the purge job removes the objects.
+// MediaPurgeRetention is how long media of failed posts is kept before the
+// janitor removes the objects. Media of deleted posts is never purged
+// automatically; it is quarantined (media_quarantine.go).
 const MediaPurgeRetention = 30 * 24 * time.Hour
 
 // MediaFailureReason is the user-facing post failure text (spec §6.3).
@@ -21,7 +22,8 @@ const MediaFailureReason = "Foto tidak bisa diproses"
 
 const mediaColumns = `id::text, owner_user_id::text, kind, status, source_key, content_type, declared_bytes,
 	size_bytes, key_1080, key_320, width, height, post_id::text, position, attempts, lease_until,
-	next_attempt_at, error, created_at, processed_at, deleted_at, purge_after`
+	next_attempt_at, error, created_at, processed_at, deleted_at, purge_after,
+	quarantine_state, quarantine_attempts`
 
 // MediaRepository reads/writes social_media_objects (global table, no RLS). It
 // is the source of per-user quota and the worker queue.
@@ -38,7 +40,8 @@ func scanMedia(row pgx.CollectableRow) (domain.MediaObject, error) {
 	var position, attempts *int16
 	err := row.Scan(&m.ID, &m.OwnerUserID, &m.Kind, &m.Status, &m.SourceKey, &m.ContentType, &m.DeclaredBytes,
 		&m.SizeBytes, &m.Key1080, &m.Key320, &m.Width, &m.Height, &m.PostID, &position, &attempts, &m.LeaseUntil,
-		&m.NextAttemptAt, &m.Error, &m.CreatedAt, &m.ProcessedAt, &m.DeletedAt, &m.PurgeAfter)
+		&m.NextAttemptAt, &m.Error, &m.CreatedAt, &m.ProcessedAt, &m.DeletedAt, &m.PurgeAfter,
+		&m.QuarantineState, &m.QuarantineAttempts)
 	if err != nil {
 		return m, err
 	}
@@ -162,7 +165,13 @@ func (r *MediaRepository) MarkReady(ctx context.Context, id string, attempt int,
 	tag, err := tx.Exec(ctx, `
 		UPDATE social_media_objects
 		SET status = 'ready', key_1080 = $2, key_320 = $3, width = $4, height = $5, size_bytes = $6,
-		    processed_at = now(), lease_until = NULL, next_attempt_at = NULL, error = NULL
+		    processed_at = now(), lease_until = NULL, next_attempt_at = NULL, error = NULL,
+		    -- Result of a photo whose post was deleted meanwhile: the variants were just
+		    -- written to their public keys, so the move to quarantine runs again. Zeroed
+		    -- attempts make the mover's in-flight MarkQuarantined stale.
+		    quarantine_state = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN 'pending' ELSE quarantine_state END,
+		    quarantine_next_at = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN now() ELSE quarantine_next_at END,
+		    quarantine_attempts = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN 0 ELSE quarantine_attempts END
 		WHERE id = $1::uuid AND status = 'processing' AND attempts = $7`,
 		id, res.LargeKey, res.ThumbKey, res.Width, res.Height, res.SizeBytes, attempt)
 	if err != nil {
@@ -256,11 +265,13 @@ func (r *MediaRepository) ListStaleUploads(ctx context.Context, olderThan time.T
 	return pgx.CollectRows(rows, scanMedia)
 }
 
-// ListPurgeable returns objects whose retention window has passed.
+// ListPurgeable returns objects whose retention window has passed. Only media
+// of failed posts carries purge_after now; quarantined media is never listed.
 func (r *MediaRepository) ListPurgeable(ctx context.Context, now time.Time, limit int) ([]domain.MediaObject, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT `+mediaColumns+` FROM social_media_objects
 		WHERE purge_after IS NOT NULL AND purge_after <= $1 AND status <> 'deleted'
+		  AND quarantine_state = 'none'
 		ORDER BY purge_after, id LIMIT $2`, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list purgeable media: %w", err)
@@ -283,7 +294,8 @@ func (r *MediaRepository) MarkStaleDeleted(ctx context.Context, id string) error
 func (r *MediaRepository) MarkPurged(ctx context.Context, id string, now time.Time) error {
 	return r.markDeleted(ctx, `
 		UPDATE social_media_objects SET status = 'deleted', deleted_at = now()
-		WHERE id = $1::uuid AND status <> 'deleted' AND purge_after IS NOT NULL AND purge_after <= $2`, id, now)
+		WHERE id = $1::uuid AND status <> 'deleted' AND purge_after IS NOT NULL AND purge_after <= $2
+		  AND quarantine_state = 'none'`, id, now)
 }
 
 func (r *MediaRepository) markDeleted(ctx context.Context, sql string, args ...any) error {

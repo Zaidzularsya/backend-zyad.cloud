@@ -91,6 +91,7 @@ type fakeObjects struct {
 	objects   map[string][]byte
 	openErr   error
 	deleteErr error
+	copyErr   error
 	puts      []putCall
 	deleted   []string
 }
@@ -119,6 +120,20 @@ func (s *fakeObjects) Put(_ context.Context, key string, r io.Reader, contentTyp
 	defer s.mu.Unlock()
 	s.puts = append(s.puts, putCall{key: key, contentType: contentType, size: size, body: b})
 	s.objects[key] = b
+	return nil
+}
+
+func (s *fakeObjects) Copy(_ context.Context, srcKey, dstKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.copyErr != nil {
+		return s.copyErr
+	}
+	b, ok := s.objects[srcKey]
+	if !ok {
+		return storage.ErrObjectNotFound
+	}
+	s.objects[dstKey] = append([]byte(nil), b...)
 	return nil
 }
 

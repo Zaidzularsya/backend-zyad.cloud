@@ -105,6 +105,7 @@ func main() {
 		if socialFeed != nil {
 			runSocialMediaProcessor(ctx, log, socialFeed.Processor)
 			runSocialMediaJanitor(ctx, log, socialFeed.Janitor)
+			runSocialMediaQuarantine(ctx, log, socialFeed.Quarantiner)
 		}
 		if err := runBatch(ctx, log, worker, notificationService, batchSize); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("worker batch failed", "error", err)
@@ -186,6 +187,8 @@ func main() {
 		go runEvery(ctx, socialMediaProcessorInterval, func() { runSocialMediaProcessor(ctx, log, socialFeed.Processor) })
 		log.Info("starting social media janitor", "interval", socialMediaJanitorInterval.String())
 		go runEvery(ctx, socialMediaJanitorInterval, func() { runSocialMediaJanitor(ctx, log, socialFeed.Janitor) })
+		log.Info("starting social media quarantine", "interval", socialMediaProcessorInterval.String())
+		go runEvery(ctx, socialMediaProcessorInterval, func() { runSocialMediaQuarantine(ctx, log, socialFeed.Quarantiner) })
 	}
 
 	interval := time.Duration(cfg.Notification.WorkerIntervalSeconds) * time.Second
@@ -395,6 +398,22 @@ func runSocialMediaProcessor(ctx context.Context, log *slog.Logger, processor *s
 			return
 		}
 		if !processed {
+			return
+		}
+	}
+}
+
+// runSocialMediaQuarantine drains up to socialMediaDrainMax quarantine jobs per tick.
+func runSocialMediaQuarantine(ctx context.Context, log *slog.Logger, quarantiner *socialservice.MediaQuarantiner) {
+	for i := 0; i < socialMediaDrainMax; i++ {
+		handled, err := quarantiner.RunOnce(ctx)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				log.Error("social media quarantine failed", "error", err)
+			}
+			return
+		}
+		if !handled {
 			return
 		}
 	}

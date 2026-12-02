@@ -232,7 +232,7 @@ func (r *PostRepository) IsVisible(ctx context.Context, postID string) (bool, er
 	return ok, err
 }
 
-// SoftDelete hides the post (author only) and schedules its media for purge.
+// SoftDelete hides the post (author only) and queues its media for quarantine.
 func (r *PostRepository) SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -248,10 +248,8 @@ func (r *PostRepository) SoftDelete(ctx context.Context, postID, actorID string,
 	if tag.RowsAffected() == 0 {
 		return domain.ErrPostNotFound
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE social_media_objects SET purge_after = $2 WHERE post_id = $1::uuid AND status <> 'deleted'`,
-		postID, now.Add(MediaPurgeRetention)); err != nil {
-		return fmt.Errorf("schedule media purge: %w", err)
+	if err := requestQuarantine(ctx, tx, postID, now); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -275,10 +273,8 @@ func (r *PostRepository) SoftDeletePagePost(ctx context.Context, postID, orgID, 
 	if tag.RowsAffected() == 0 {
 		return domain.ErrPostNotFound
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE social_media_objects SET purge_after = $2 WHERE post_id = $1::uuid AND status <> 'deleted'`,
-		postID, now.Add(MediaPurgeRetention)); err != nil {
-		return fmt.Errorf("schedule media purge: %w", err)
+	if err := requestQuarantine(ctx, tx, postID, now); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -332,7 +328,7 @@ func (r *PostRepository) photosFor(ctx context.Context, postIDs []string) (map[s
 	rows, err := r.db.Query(ctx, `
 		SELECT post_id::text, id::text, COALESCE(width, 0), COALESCE(height, 0), key_1080, key_320
 		FROM social_media_objects
-		WHERE post_id = ANY($1::uuid[]) AND status = 'ready' AND key_1080 IS NOT NULL AND key_320 IS NOT NULL
+		WHERE post_id = ANY($1::uuid[]) AND status = 'ready' AND quarantine_state = 'none' AND key_1080 IS NOT NULL AND key_320 IS NOT NULL
 		ORDER BY post_id, position`, postIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query photos: %w", err)

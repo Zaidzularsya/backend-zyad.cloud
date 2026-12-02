@@ -74,6 +74,8 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 type SocialFeedWorker struct {
 	Processor *socialservice.MediaProcessor
 	Janitor   *socialservice.MediaJanitor
+	// Quarantiner moves media of deleted posts to quarantine/ (and back/purge).
+	Quarantiner *socialservice.MediaQuarantiner
 }
 
 // NewSocialFeedWorker returns nil when SOCIAL_FEED_ENABLED=false (jobs are not
@@ -91,8 +93,9 @@ func NewSocialFeedWorker(db *database.Pool, cfg config.SocialFeedConfig, log *sl
 	}
 	media := socialrepo.NewMediaRepository(db)
 	return &SocialFeedWorker{
-		Processor: socialservice.NewMediaProcessor(media, provider, socialservice.NewVipsConverter(cfg.VipsBin), time.Now, log),
-		Janitor:   socialservice.NewMediaJanitor(media, provider, time.Now, log),
+		Processor:   socialservice.NewMediaProcessor(media, provider, socialservice.NewVipsConverter(cfg.VipsBin), time.Now, log),
+		Janitor:     socialservice.NewMediaJanitor(media, provider, time.Now, log),
+		Quarantiner: socialservice.NewMediaQuarantiner(media, provider, time.Now, log),
 	}, nil
 }
 

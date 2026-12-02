@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -108,5 +110,36 @@ func TestPresignPutSignsContentLength(t *testing.T) {
 		if !slices.Contains(signed, "content-type") || res.Headers["Content-Type"] != "image/jpeg" {
 			t.Fatalf("sign=%v: content-type must stay signed: %v %v", sign, signed, res.Headers)
 		}
+	}
+}
+
+func TestS3ProviderCopy(t *testing.T) {
+	var gotPath, gotSource string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotSource = r.URL.Path, r.Header.Get("X-Amz-Copy-Source")
+		if strings.Contains(r.URL.Path, "missing") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><Error><Code>NoSuchKey</Code><Message>x</Message></Error>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><CopyObjectResult><ETag>"abc"</ETag></CopyObjectResult>`))
+	}))
+	defer srv.Close()
+	provider, err := NewS3Provider(S3Config{Endpoint: srv.URL, Bucket: "b", AccessKey: "k", SecretKey: "s", UsePathStyle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := provider.Copy(ctx, "photo/2026/11/a_1080.webp", "quarantine/photo/2026/11/a_1080.webp"); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	if gotPath != "/b/quarantine/photo/2026/11/a_1080.webp" || gotSource != "b/photo/2026/11/a_1080.webp" {
+		t.Fatalf("path=%q copy-source=%q", gotPath, gotSource)
+	}
+	if err := provider.Copy(ctx, "photo/missing.webp", "quarantine/photo/missing.webp"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("Copy missing = %v, want ErrObjectNotFound", err)
+	}
+	if err := provider.Copy(ctx, "../x", "y"); !errors.Is(err, ErrInvalidTenantObject) {
+		t.Fatalf("Copy unsafe = %v", err)
 	}
 }
