@@ -28,6 +28,16 @@ func requestQuarantine(ctx context.Context, db sqlExecer, postID string, now tim
 		WHERE post_id = $1::uuid AND quarantine_state = 'none' AND status <> 'deleted'`, postID, now); err != nil {
 		return fmt.Errorf("request media quarantine: %w", err)
 	}
+	// A restore that has not finished yet is turned around: the token bump makes
+	// the in-flight restore worker fail its pre-delete recheck and its mark, and
+	// GREATEST keeps a live lease from being shortened.
+	if _, err := db.Exec(ctx, `
+		UPDATE social_media_objects
+		SET quarantine_state = 'pending', quarantine_next_at = GREATEST($2, quarantine_next_at), quarantine_attempts = 0,
+		    quarantine_token = quarantine_token + 1
+		WHERE post_id = $1::uuid AND quarantine_state = 'restore_pending' AND status <> 'deleted'`, postID, now); err != nil {
+		return fmt.Errorf("request media re-quarantine: %w", err)
+	}
 	return nil
 }
 

@@ -208,3 +208,49 @@ func TestJanitorNoLongerPurgesDeletedPosts(t *testing.T) {
 		}
 	}
 }
+
+// Fix round 1: a re-remove arriving while a restore worker is mid-move must
+// leave a copy of every key and end quarantined with no public originals.
+func TestReRemoveDuringInFlightRestoreEndsQuarantined(t *testing.T) {
+	e := newQuarantineEnv(t)
+	objects := newFakeObjects()
+	postID := e.post(domain.PostPublished, true)
+	id, large, thumb := e.mediaWithKeys(postID, domain.MediaReady, objects)
+	now := time.Now().UTC()
+	if err := e.media.RequestQuarantine(e.ctx, postID, now); err != nil {
+		t.Fatal(err)
+	}
+	e.drain(NewMediaQuarantiner(e.media, objects, time.Now, slog.New(&logRecorder{})), id, domain.QuarantineQuarantined)
+	if err := e.media.RequestRestore(e.ctx, postID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	removed := false
+	objects.onCopy = func(src, dst string) {
+		if !removed && dst == large { // restore worker copied quarantine -> original; now the moderator removes again
+			removed = true
+			if err := e.media.RequestQuarantine(e.ctx, postID, time.Now().UTC()); err != nil {
+				t.Errorf("RequestQuarantine: %v", err)
+			}
+		}
+	}
+	a := NewMediaQuarantiner(e.media, objects, time.Now, slog.New(&logRecorder{}))
+	e.drain(a, id, domain.QuarantinePending)
+	for _, k := range []string{large, thumb} {
+		if !has(objects, k) && !has(objects, QuarantineKey(k)) {
+			t.Fatalf("key %s lost: no copy left", k)
+		}
+	}
+	if !has(objects, QuarantineKey(large)) {
+		t.Fatal("superseded restore worker deleted the quarantine copy")
+	}
+
+	objects.onCopy = nil
+	later := NewMediaQuarantiner(e.media, objects, func() time.Time { return now.Add(10 * time.Minute) }, slog.New(&logRecorder{}))
+	e.drain(later, id, domain.QuarantineQuarantined)
+	for _, k := range []string{large, thumb} {
+		if has(objects, k) || !has(objects, QuarantineKey(k)) {
+			t.Fatalf("key %s not quarantined (orig=%v q=%v)", k, has(objects, k), has(objects, QuarantineKey(k)))
+		}
+	}
+}

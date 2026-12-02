@@ -269,3 +269,56 @@ func TestQuarantinedMediaHasNoPhotoInPostViews(t *testing.T) {
 		t.Fatal("restored media must show again")
 	}
 }
+
+// Fix round 1: remove -> restore -> remove again while the restore is unfinished
+// must turn the media back to pending and invalidate the in-flight restore claim.
+func TestRequestQuarantineTurnsAroundPendingRestore(t *testing.T) {
+	f := newMediaFixture(t)
+	now := time.Now().UTC()
+	postID := f.post(domain.PostPublished)
+	id := f.media(domain.MediaReady, mib, postID, 0)
+	if err := f.repo.RequestQuarantine(f.ctx, postID, now); err != nil {
+		t.Fatal(err)
+	}
+	tok := f.claimMine(id, now).QuarantineToken
+	if err := f.repo.MarkQuarantined(f.ctx, id, tok, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.RequestRestore(f.ctx, postID, now); err != nil {
+		t.Fatal(err)
+	}
+	restoreTok := f.claimMine(id, now).QuarantineToken // worker leases the restore
+	_, _, leased, _, _ := f.qstate(id)
+
+	if err := f.repo.RequestQuarantine(f.ctx, postID, now); err != nil {
+		t.Fatal(err)
+	}
+	st, att, next, _, purge := f.qstate(id)
+	if st != domain.QuarantinePending || att != 0 || purge != nil || next == nil || next.Before(*leased) {
+		t.Fatalf("after re-remove: %s attempts=%d next=%v (lease %v) purge=%v", st, att, next, leased, purge)
+	}
+	var cur int64
+	if err := f.db.QueryRow(f.ctx, `SELECT quarantine_token FROM social_media_objects WHERE id = $1::uuid`, id).Scan(&cur); err != nil {
+		t.Fatal(err)
+	}
+	if cur <= restoreTok {
+		t.Fatalf("token %d not bumped past restore claim %d", cur, restoreTok)
+	}
+	if err := f.repo.MarkRestored(f.ctx, id, restoreTok); !errors.Is(err, domain.ErrMediaStateChanged) {
+		t.Fatalf("stale MarkRestored = %v, want ErrMediaStateChanged", err)
+	}
+	if held, err := f.repo.QuarantineHeld(f.ctx, id, domain.QuarantineRestorePending, restoreTok); err != nil || held {
+		t.Fatalf("stale restore claim still held: %v %v", held, err)
+	}
+	// Other states are untouched: a quarantined row is not re-queued.
+	tok = f.claimMine(id, now.Add(time.Hour)).QuarantineToken
+	if err := f.repo.MarkQuarantined(f.ctx, id, tok, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.RequestQuarantine(f.ctx, postID, now); err != nil {
+		t.Fatal(err)
+	}
+	if st, _, _, _, _ := f.qstate(id); st != domain.QuarantineQuarantined {
+		t.Fatalf("quarantined row changed to %s", st)
+	}
+}

@@ -443,3 +443,22 @@ func TestModerationMediaForContent(t *testing.T) {
 		t.Fatalf("unprocessed upload = %v", err)
 	}
 }
+
+// Fix round 1: author deletion shares requestQuarantine, so it also turns a
+// pending restore around (the post was removed, restored, then deleted).
+func TestAuthorDeleteDuringPendingRestoreRequarantines(t *testing.T) {
+	m := newModFixture(t)
+	author := m.user("active")
+	post := m.seed(author, time.Now().UTC())
+	media := m.upload(author)
+	if _, err := m.db.Exec(m.ctx, `UPDATE social_media_objects SET post_id = $2::uuid, status = 'ready', position = 0, quarantine_state = 'restore_pending',
+		quarantine_next_at = now() WHERE id = $1::uuid`, media, post); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.repo.SoftDelete(m.ctx, post, author, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.mediaState(media); got != "pending" {
+		t.Fatalf("media after author delete = %s; want pending", got)
+	}
+}
