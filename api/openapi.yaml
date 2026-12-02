@@ -10749,7 +10749,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          description: "Email not verified (`EMAIL_NOT_VERIFIED`); or suspended from the social features (`SOCIAL_SUSPENDED`)"
           content:
             application/json:
               schema:
@@ -11013,7 +11013,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          description: "Email not verified (`EMAIL_NOT_VERIFIED`); or suspended from the social features (`SOCIAL_SUSPENDED`)"
           content:
             application/json:
               schema:
@@ -11591,7 +11591,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          description: "Email not verified (`EMAIL_NOT_VERIFIED`); or suspended from the social features (`SOCIAL_SUSPENDED`)"
           content:
             application/json:
               schema:
@@ -12119,7 +12119,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          description: "Email not verified (`EMAIL_NOT_VERIFIED`); or suspended from the social features (`SOCIAL_SUSPENDED`)"
           content:
             application/json:
               schema:
@@ -12238,7 +12238,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Email not verified (`EMAIL_NOT_VERIFIED`)
+          description: "Email not verified (`EMAIL_NOT_VERIFIED`); or suspended from the social features (`SOCIAL_SUSPENDED`)"
           content:
             application/json:
               schema:
@@ -13004,7 +13004,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Forbidden (missing permission, tenant) or email not verified (`EMAIL_NOT_VERIFIED`)
+          description: "Forbidden (missing permission, tenant) or email not verified (`EMAIL_NOT_VERIFIED`); or suspended from the social features (`SOCIAL_SUSPENDED`)"
           content:
             application/json:
               schema:
@@ -17303,6 +17303,10 @@ paths:
               schema:
                 type: string
                 format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
         "404":
           description: "`MEDIA_NOT_FOUND` or the social feed is disabled"
           content:
@@ -17575,7 +17579,7 @@ paths:
         - BearerAuth: []
       description: >
         Queues permanent deletion of the post's quarantined files; the worker performs it, so the answer is 202. Only quarantined files are queued (`requested`); files of the same post that are not (yet) quarantined are counted in `skipped`.
-        When the post has no quarantined file at all the answer is 409 `QUARANTINE_NOT_READY`. `reason` is required (1 to 500 characters) and is sent as the JSON body of the DELETE. Audited (`social.media_purged`).
+        When the post has no quarantined file at all the answer is 409 `QUARANTINE_NOT_READY`. `reason` is required (1 to 500 characters) and is sent as the JSON body of the DELETE (clients whose generators drop DELETE bodies must send it manually). Audited (`social.media_purged`).
         Requires the global permission `platform.social.purge` in addition to `platform.social.moderate`; only the super admin holds it. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       parameters:
         - name: post_id
@@ -17651,7 +17655,7 @@ paths:
       security:
         - BearerAuth: []
       description: >
-        Tenant moderator action: removes (moderation state `removed`) a comment on a post published as the calling organization's page. Requires `social.moderate` (organization owner and admin; a global holder also passes). `reason` is required (1 to 500 characters) and is sent as the JSON body. Clients then see a placeholder with `removed_by_moderator: true`.
+        Tenant moderator action: removes (moderation state `removed`) a comment on a post published as the calling organization's page. Requires `social.moderate` (organization owner and admin; a global holder also passes). `reason` is required (1 to 500 characters) and is sent as the JSON body of the DELETE (clients whose generators drop DELETE bodies must send it manually). Clients then see a placeholder with `removed_by_moderator: true`.
         A comment on any other post, an unknown or malformed id, a deleted comment or an already removed comment is 404 `COMMENT_NOT_FOUND`. Requires a verified email. Audited (`social.comment_removed_by_tenant`). The organization comes from the tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       parameters:
         - name: id
