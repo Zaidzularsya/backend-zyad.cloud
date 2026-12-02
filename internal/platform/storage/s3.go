@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,15 +26,20 @@ type S3Config struct {
 	SecretKey     string
 	UsePathStyle  bool
 	PresignExpiry time.Duration
+	// SignContentLength: PresignPut ikut menandatangani Content-Length (ukuran
+	// yang dideklarasikan) sehingga client tidak bisa meng-upload lebih besar
+	// dari yang dihitung kuota. Dipakai storage sosial; aset tenant tetap false.
+	SignContentLength bool
 }
 
 // S3Provider menyimpan object di bucket S3-compatible. Object key dipetakan 1:1
 // ke S3 key (hasil BuildObjectKey), tanpa prefix tambahan.
 type S3Provider struct {
-	client        *s3.Client
-	presign       *s3.PresignClient
-	bucket        string
-	presignExpiry time.Duration
+	client            *s3.Client
+	presign           *s3.PresignClient
+	bucket            string
+	presignExpiry     time.Duration
+	signContentLength bool
 }
 
 var (
@@ -73,10 +79,11 @@ func NewS3Provider(cfg S3Config) (*S3Provider, error) {
 	})
 
 	return &S3Provider{
-		client:        client,
-		presign:       s3.NewPresignClient(client),
-		bucket:        cfg.Bucket,
-		presignExpiry: expiry,
+		client:            client,
+		presign:           s3.NewPresignClient(client),
+		bucket:            cfg.Bucket,
+		presignExpiry:     expiry,
+		signContentLength: cfg.SignContentLength,
 	}, nil
 }
 
@@ -185,7 +192,7 @@ func (p *S3Provider) PresignPut(
 	ctx context.Context,
 	key string,
 	contentType string,
-	_ int64,
+	size int64,
 ) (PresignedResult, error) {
 	cleaned := cleanObjectKey(key)
 	if cleaned == "" {
@@ -201,6 +208,10 @@ func (p *S3Provider) PresignPut(
 		// sama persis saat PUT.
 		input.ContentType = aws.String(contentType)
 		headers["Content-Type"] = contentType
+	}
+	if p.signContentLength && size > 0 {
+		input.ContentLength = aws.Int64(size)
+		headers["Content-Length"] = strconv.FormatInt(size, 10)
 	}
 	req, err := p.presign.PresignPutObject(ctx, input, s3.WithPresignExpires(p.presignExpiry))
 	if err != nil {

@@ -1,0 +1,52 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSocialFeedConfigValidate(t *testing.T) {
+	if err := (SocialFeedConfig{}).Validate(); err != nil {
+		t.Fatalf("flag off harus nil, got %v", err)
+	}
+	full := SocialFeedConfig{Enabled: true, MediaBaseURL: "https://m.example.test/v/dev", LinkSecret: "s"}
+	full.Storage.Endpoint, full.Storage.Bucket, full.Storage.AccessKey, full.Storage.SecretKey = "e", "b", "a", "k"
+	if err := full.Validate(); err != nil {
+		t.Fatalf("lengkap harus nil, got %v", err)
+	}
+	noSecret := full
+	noSecret.LinkSecret = ""
+	err := noSecret.Validate()
+	if err == nil || !strings.Contains(err.Error(), "SOCIAL_MEDIA_LINK_SECRET") {
+		t.Fatalf("err = %v, want mention SOCIAL_MEDIA_LINK_SECRET", err)
+	}
+}
+
+func TestLoadSocialFeedDefaults(t *testing.T) {
+	for _, k := range []string{"SOCIAL_FEED_ENABLED", "SOCIAL_STORAGE_REGION", "SOCIAL_MEDIA_USER_QUOTA_BYTES", "SOCIAL_MEDIA_TOTAL_CAP_BYTES", "SOCIAL_VIPS_BIN"} {
+		t.Setenv(k, "")
+	}
+	f := LoadSocial("http://f", "jwt").Feed
+	if f.Enabled || f.Storage.Region != "us-east-1" || !f.Storage.UsePathStyle || f.Storage.PresignExpiry.Minutes() != 15 ||
+		f.UserQuotaBytes != 1073741824 || f.TotalCapBytes != 42949672960 || f.VipsBin != "vipsthumbnail" {
+		t.Fatalf("Feed = %+v", f)
+	}
+}
+
+func TestSocialFeedConfigValidateMediaBaseURL(t *testing.T) {
+	base := SocialFeedConfig{Enabled: true, LinkSecret: "s"}
+	base.Storage.Endpoint, base.Storage.Bucket, base.Storage.AccessKey, base.Storage.SecretKey = "e", "b", "a", "k"
+	for _, bad := range []string{"media.example.test/v/dev", "http://m.example.test/v/dev", "https://m.example.test", "https://m.example.test/", "https:///v/dev"} {
+		c := base
+		c.MediaBaseURL = bad
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "SOCIAL_MEDIA_BASE_URL") {
+			t.Fatalf("MediaBaseURL %q: err = %v, want SOCIAL_MEDIA_BASE_URL error", bad, err)
+		}
+	}
+	ok := base
+	ok.MediaBaseURL = "https://m.example.test/v/dev/"
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid base URL rejected: %v", err)
+	}
+}

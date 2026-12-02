@@ -12,6 +12,12 @@ type Handlers struct {
 	Me     *handler.MeHandler
 	// Tenant is mounted by the router on /app/social with tenant middleware.
 	Tenant *handler.TenantHandler
+	// Feed is nil when SOCIAL_FEED_ENABLED=false, so its routes do not exist (404).
+	Feed *handler.FeedHandler
+	// Interaction (likes, comments) is nil together with Feed.
+	Interaction *handler.InteractionHandler
+	// Event (POST /social/events) is nil together with Feed.
+	Event *handler.EventHandler
 }
 
 // RegisterRoutes mounts public routes on the plain api group and /social/me/* on
@@ -22,5 +28,14 @@ func RegisterRoutes(api, protected *gin.RouterGroup, h Handlers) {
 	}
 	if h.Me != nil {
 		h.Me.RegisterRoutes(protected)
+	}
+	if h.Feed != nil {
+		h.Feed.RegisterRoutes(protected)
+	}
+	if h.Interaction != nil {
+		h.Interaction.RegisterRoutes(protected)
+	}
+	if h.Event != nil {
+		h.Event.RegisterRoutes(protected)
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/businesstime"
 	notificationdomain "zyad.cloud/internal/core/notification/domain"
 	notificationpublisher "zyad.cloud/internal/core/notification/publisher"
@@ -47,9 +48,14 @@ type socialConfig struct {
 	MaxAttempts  int
 	Publisher    notificationPublisher
 	Verifier     socialservice.EmailVerifier
+	Feed         config.SocialFeedConfig
 }
 
-func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) socialModule {
+func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
+	feed, interactions, events, err := buildSocialFeed(db, redisClient, cfg.Feed)
+	if err != nil {
+		return socialModule{}, err
+	}
 	shareURLBase := cfg.ShareURLBase
 	attribution := socialservice.NewAttributionService(socialrepo.NewAttributionRepository(db), shareURLBase, cfg.IPHashSecret)
 	tenants := socialTenantScope{
@@ -83,11 +89,14 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 		StaffLinks:  staffLinks,
 		Settings:    settings,
 		Handlers: social.Handlers{
-			Public: socialhandler.NewPublicHandler(attribution, redisClient),
-			Me:     socialhandler.NewMeHandler(attribution, relations, claims, invites, redisClient),
-			Tenant: socialhandler.NewTenantHandler(settings, invites, staffLinks, redisClient),
+			Public:      socialhandler.NewPublicHandler(attribution, redisClient),
+			Me:          socialhandler.NewMeHandler(attribution, relations, claims, invites, redisClient),
+			Tenant:      socialhandler.NewTenantHandler(settings, invites, staffLinks, redisClient),
+			Feed:        feed,
+			Interaction: interactions,
+			Event:       events,
 		},
-	}
+	}, nil
 }
 
 // socialUserDirectory looks users up by email for staff link requests, without

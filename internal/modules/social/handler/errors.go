@@ -29,6 +29,22 @@ var domainErrors = []struct {
 	{domain.ErrInviteExpired, "CLAIM_INVITE_EXPIRED", "Undangan sudah kedaluwarsa.", http.StatusGone},
 	{domain.ErrContactEmailMissing, "CONTACT_EMAIL_REQUIRED", "Kontak belum memiliki email.", http.StatusUnprocessableEntity},
 	{domain.ErrEmailNotVerified, "EMAIL_NOT_VERIFIED", "Verifikasi email Anda terlebih dahulu.", http.StatusForbidden},
+	// Feed (3b-1).
+	{domain.ErrPostEmpty, "POST_EMPTY", "Tulis sesuatu atau tambahkan foto.", http.StatusUnprocessableEntity},
+	{domain.ErrPostBodyTooLong, "POST_BODY_TOO_LONG", "Teks postingan maksimal 2000 karakter.", http.StatusUnprocessableEntity},
+	{domain.ErrTooManyPhotos, "TOO_MANY_PHOTOS", "Maksimal 4 foto per postingan.", http.StatusUnprocessableEntity},
+	{domain.ErrUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Foto harus JPEG, PNG, atau WebP.", http.StatusUnprocessableEntity},
+	{domain.ErrMediaTooLarge, "MEDIA_TOO_LARGE", "Ukuran foto maksimal 10 MB.", http.StatusUnprocessableEntity},
+	{domain.ErrMediaInvalid, "MEDIA_INVALID", "Foto tidak valid atau sudah dipakai.", http.StatusUnprocessableEntity},
+	{domain.ErrCursorInvalid, "CURSOR_INVALID", "Kursor halaman tidak valid.", http.StatusUnprocessableEntity},
+	{domain.ErrFeedScopeUnsupported, "FEED_SCOPE_UNSUPPORTED", "Jenis feed belum tersedia.", http.StatusUnprocessableEntity},
+	{domain.ErrMediaQuotaExceeded, "MEDIA_QUOTA_EXCEEDED", "Kuota penyimpanan foto Anda sudah penuh.", http.StatusUnprocessableEntity},
+	{domain.ErrMediaStorageFull, "MEDIA_STORAGE_FULL", "Penyimpanan foto sedang penuh. Coba lagi nanti.", http.StatusServiceUnavailable},
+	{domain.ErrCommentInvalid, "COMMENT_INVALID", "Komentar harus 1 sampai 1000 karakter.", http.StatusUnprocessableEntity},
+	{domain.ErrCommentParentInvalid, "COMMENT_PARENT_INVALID", "Komentar yang dibalas tidak valid.", http.StatusUnprocessableEntity},
+	{domain.ErrCommentNotFound, "COMMENT_NOT_FOUND", "Komentar tidak ditemukan.", http.StatusNotFound},
+	{domain.ErrEventInvalid, "EVENT_INVALID", "Event tidak valid.", http.StatusUnprocessableEntity},
+	{domain.ErrPostNotFound, "POST_NOT_FOUND", "Postingan tidak ditemukan.", http.StatusNotFound},
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

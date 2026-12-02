@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -192,4 +193,35 @@ func isProduction(env string) bool {
 	default:
 		return false
 	}
+}
+
+// Validate: flag mati → selalu valid (env SOCIAL_* boleh kosong). Flag hidup → semua env wajib terisi.
+func (c SocialFeedConfig) Validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	required := []struct{ env, value string }{
+		{"SOCIAL_STORAGE_ENDPOINT", c.Storage.Endpoint},
+		{"SOCIAL_STORAGE_BUCKET", c.Storage.Bucket},
+		{"SOCIAL_STORAGE_ACCESS_KEY", c.Storage.AccessKey},
+		{"SOCIAL_STORAGE_SECRET_KEY", c.Storage.SecretKey},
+		{"SOCIAL_MEDIA_BASE_URL", c.MediaBaseURL},
+		{"SOCIAL_MEDIA_LINK_SECRET", c.LinkSecret},
+	}
+	var missing []string
+	for _, r := range required {
+		if strings.TrimSpace(r.value) == "" {
+			missing = append(missing, r.env)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("SOCIAL_FEED_ENABLED=true requires: %s", strings.Join(missing, ", "))
+	}
+	// Signed photo URLs embed the base path in the secure_link hash, so it must
+	// be an absolute https URL with a path (e.g. https://media.example/v/dev).
+	u, err := url.Parse(strings.TrimSpace(c.MediaBaseURL))
+	if err != nil || u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") == "" {
+		return fmt.Errorf("SOCIAL_MEDIA_BASE_URL must be an absolute https URL with a path")
+	}
+	return nil
 }

@@ -77,6 +77,9 @@ func New(ctx context.Context) (*App, error) {
 	if err := cfg.ValidateForApp(); err != nil {
 		return nil, err
 	}
+	if err := cfg.Social.Feed.Validate(); err != nil {
+		return nil, fmt.Errorf("social feed config: %w", err)
+	}
 
 	log := logger.New(cfg.App.Env)
 	corevalidation.RegisterGinValidators()
@@ -150,7 +153,7 @@ func New(ctx context.Context) (*App, error) {
 	authService.SetNotificationPublisher(notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts))
 	authHandler := userhandler.NewAuthHandler(authService, redisClient, cfg.App.FrontendURL)
 	// Social: referral attribution is fed by sign-ups through SignupHooks (best-effort).
-	socialMod := buildSocial(db, redisClient, socialConfig{
+	socialMod, err := buildSocial(db, redisClient, socialConfig{
 		ShareURLBase: cfg.Social.ShareURLBase,
 		ClaimURLBase: cfg.Social.ClaimURLBase,
 		IPHashSecret: cfg.Social.IPHashSecret,
@@ -159,7 +162,11 @@ func New(ctx context.Context) (*App, error) {
 		MaxAttempts:  cfg.Notification.MaxAttempts,
 		Publisher:    notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts),
 		Verifier:     socialEmailVerifier{users: authRepo},
+		Feed:         cfg.Social.Feed,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("build social module: %w", err)
+	}
 	authService.SetSignupHooks(socialSignupHooks{attribution: socialMod.Attribution, log: log})
 	userRepo := userrepo.NewUserRepository(db)
 	userService := userservice.NewUserService(userRepo)

@@ -1,0 +1,250 @@
+package handler
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	coreerrors "zyad.cloud/internal/core/errors"
+	corehttp "zyad.cloud/internal/core/http"
+	"zyad.cloud/internal/core/middleware"
+	"zyad.cloud/internal/modules/social/domain"
+	"zyad.cloud/internal/modules/social/service"
+)
+
+// FeedAPI is the feed use case (service.FeedService).
+type FeedAPI interface {
+	CreateUpload(ctx context.Context, userID, contentType string, size int64) (service.UploadTicket, error)
+	CreatePost(ctx context.Context, userID, body string, mediaIDs []string, idemKey string) (service.PostDTO, bool, error)
+	Feed(ctx context.Context, viewerID, scope, cursor string, limit int) (service.FeedPage, error)
+	Get(ctx context.Context, viewerID, postID string) (service.PostDTO, error)
+	Mine(ctx context.Context, userID, cursor string, limit int) (service.FeedPage, error)
+	Delete(ctx context.Context, userID, postID string) error
+}
+
+// AccountAges reads users.created_at (the auth context does not carry it).
+type AccountAges interface {
+	UserCreatedAt(ctx context.Context, userID string) (time.Time, error)
+}
+
+// Per-user write limits (spec §6.11). Accounts younger than newAccountAge get
+// half; the per-IP bucket allows ipLimitFactor times the user limit.
+const (
+	uploadUserLimit = 40
+	postUserLimit   = 10
+	feedWriteWindow = time.Hour
+	newAccountAge   = 24 * time.Hour
+	ipLimitFactor   = 3
+)
+
+// FeedHandler serves uploads, posts and the global feed. It is only mounted
+// when SOCIAL_FEED_ENABLED is true.
+type FeedHandler struct {
+	svc     FeedAPI
+	counter middleware.RateCounter
+	ages    AccountAges
+	now     func() time.Time
+}
+
+func NewFeedHandler(svc FeedAPI, counter middleware.RateCounter, ages AccountAges) *FeedHandler {
+	return &FeedHandler{svc: svc, counter: counter, ages: ages, now: time.Now}
+}
+
+// RegisterRoutes mounts on the protected group (auth, no tenant middleware).
+func (h *FeedHandler) RegisterRoutes(protected *gin.RouterGroup) {
+	verified := middleware.RequireVerifiedEmail()
+	protected.POST("/social/media/uploads", h.chain(verified, h.writeLimits("upload", uploadUserLimit), h.CreateUpload)...)
+	protected.POST("/social/posts", h.chain(verified, h.writeLimits("post", postUserLimit), h.CreatePost)...)
+	protected.GET("/social/feed", h.Feed)
+	protected.GET("/social/posts/:id", h.Get)
+	protected.GET("/social/me/posts", h.Mine)
+	protected.DELETE("/social/posts/:id", verified, h.Delete)
+}
+
+func (h *FeedHandler) chain(first gin.HandlerFunc, mid []gin.HandlerFunc, last gin.HandlerFunc) []gin.HandlerFunc {
+	out := append([]gin.HandlerFunc{first}, mid...)
+	return append(out, last)
+}
+
+// writeLimits returns the per-IP and per-user buckets for one action.
+func (h *FeedHandler) writeLimits(action string, userLimit int) []gin.HandlerFunc {
+	return h.limiter().limits(action, userLimit, feedWriteWindow)
+}
+
+func (h *FeedHandler) limiter() writeLimiter {
+	return writeLimiter{counter: h.counter, ages: h.ages, now: h.now}
+}
+
+// writeLimiter builds the shared write rate limits of the feed endpoints.
+type writeLimiter struct {
+	counter middleware.RateCounter
+	ages    AccountAges
+	now     func() time.Time
+}
+
+// limits returns the per-IP and per-user buckets for one action, keyed
+// rl:social:feed:<action>:{ip,user}:. Young accounts share the user bucket at
+// half the limit.
+func (l writeLimiter) limits(action string, userLimit int, window time.Duration) []gin.HandlerFunc {
+	prefix := "rl:social:feed:" + action + ":"
+	userKey := func(c *gin.Context) string {
+		if user, ok := middleware.AuthenticatedUserFromContext(c); ok && user.ID != "" {
+			return user.ID
+		}
+		return "unknown"
+	}
+	perIP := middleware.RateLimit(l.counter, prefix+"ip:", ipLimitFactor*userLimit, window,
+		func(c *gin.Context) string { return c.ClientIP() })
+	full := middleware.RateLimit(l.counter, prefix+"user:", userLimit, window, userKey)
+	half := middleware.RateLimit(l.counter, prefix+"user:", userLimit/2, window, userKey)
+	perUser := func(c *gin.Context) {
+		if l.counter != nil && l.isNewAccount(c) {
+			half(c)
+			return
+		}
+		full(c)
+	}
+	return []gin.HandlerFunc{perIP, perUser}
+}
+
+// isNewAccount fails open (full limit) when the age cannot be read.
+func (l writeLimiter) isNewAccount(c *gin.Context) bool {
+	if l.ages == nil {
+		return false
+	}
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		return false
+	}
+	created, err := l.ages.UserCreatedAt(c.Request.Context(), user.ID)
+	if err != nil {
+		slog.WarnContext(c.Request.Context(), "social account age lookup failed, using full rate limit", "error", err)
+		return false
+	}
+	return l.now().Sub(created) < newAccountAge
+}
+
+func (h *FeedHandler) CreateUpload(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	var req createUploadRequest
+	if !bindFeedJSON(c, &req) {
+		return
+	}
+	ticket, err := h.svc.CreateUpload(c.Request.Context(), user.ID, strings.TrimSpace(req.ContentType), req.SizeBytes)
+	if err != nil {
+		failSocial(c, "create social upload", err)
+		return
+	}
+	corehttp.Created(c, "success", uploadResponse{
+		MediaID: ticket.MediaID,
+		Upload:  uploadTarget{URL: ticket.URL, Method: ticket.Method, Headers: ticket.Headers, ExpiresAt: ticket.ExpiresAt.UTC()},
+	})
+}
+
+func (h *FeedHandler) CreatePost(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	var req createPostRequest
+	if !bindFeedJSON(c, &req) {
+		return
+	}
+	post, created, err := h.svc.CreatePost(c.Request.Context(), user.ID, req.Body, req.MediaIDs,
+		strings.TrimSpace(c.GetHeader("Idempotency-Key")))
+	if err != nil {
+		failSocial(c, "create social post", err)
+		return
+	}
+	if created {
+		corehttp.Created(c, "success", toPostResponse(post))
+		return
+	}
+	corehttp.OK(c, "success", toPostResponse(post))
+}
+
+func (h *FeedHandler) Feed(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	page, err := h.svc.Feed(c.Request.Context(), user.ID, c.Query("scope"), c.Query("cursor"), queryLimit(c))
+	if err != nil {
+		failSocial(c, "social feed", err)
+		return
+	}
+	corehttp.OK(c, "success", toFeedPageResponse(page))
+}
+
+func (h *FeedHandler) Get(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	postID := c.Param("id")
+	if !isUUID(postID) {
+		failSocial(c, "get social post", domain.ErrPostNotFound)
+		return
+	}
+	post, err := h.svc.Get(c.Request.Context(), user.ID, postID)
+	if err != nil {
+		failSocial(c, "get social post", err)
+		return
+	}
+	corehttp.OK(c, "success", toPostResponse(post))
+}
+
+func (h *FeedHandler) Mine(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	page, err := h.svc.Mine(c.Request.Context(), user.ID, c.Query("cursor"), queryLimit(c))
+	if err != nil {
+		failSocial(c, "my social posts", err)
+		return
+	}
+	corehttp.OK(c, "success", toFeedPageResponse(page))
+}
+
+func (h *FeedHandler) Delete(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	postID := c.Param("id")
+	if !isUUID(postID) {
+		failSocial(c, "delete social post", domain.ErrPostNotFound)
+		return
+	}
+	if err := h.svc.Delete(c.Request.Context(), user.ID, postID); err != nil {
+		failSocial(c, "delete social post", err)
+		return
+	}
+	corehttp.NoContent(c)
+}
+
+// queryLimit: a missing or malformed limit means the default (the service clamps).
+func queryLimit(c *gin.Context) int {
+	n, err := strconv.Atoi(c.Query("limit"))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func bindFeedJSON(c *gin.Context, dst any) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "Format permintaan tidak valid.", http.StatusUnprocessableEntity))
+		return false
+	}
+	return true
+}

@@ -1,0 +1,371 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"sync/atomic"
+	"time"
+
+	"zyad.cloud/internal/modules/social/domain"
+	"zyad.cloud/internal/modules/social/repository"
+	"zyad.cloud/internal/platform/storage"
+)
+
+const (
+	defaultFeedLimit = 20
+	maxFeedLimit     = 50
+	// FeedScopeGlobal is the only feed scope of 3b-1; region comes later.
+	FeedScopeGlobal = "global"
+	// idempotencyTTL: a retried create within this window returns the first post.
+	idempotencyTTL = 24 * time.Hour
+	// storageWarnPercent of TotalCapBytes triggers a warning log (notification in 3c).
+	storageWarnPercent = 80
+	maxIdempotencyKey  = 128
+)
+
+var feedUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// PostStore is the post persistence the feed needs (repository.PostRepository).
+type PostStore interface {
+	Create(ctx context.Context, in repository.CreatePostInput) (domain.Post, error)
+	ListFeed(ctx context.Context, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error)
+	ListByAuthor(ctx context.Context, authorID string, after *domain.Cursor, limit int) ([]domain.PostView, error)
+	Get(ctx context.Context, postID, viewerID string) (domain.PostView, error)
+	SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error
+}
+
+// MediaStore is the media persistence the upload flow needs (repository.MediaRepository).
+type MediaStore interface {
+	CreateUpload(ctx context.Context, m domain.MediaObject) error
+	UserQuotaBytes(ctx context.Context, userID string) (int64, error)
+	TotalBytes(ctx context.Context) (int64, error)
+}
+
+// IdempotencyStore remembers which post an Idempotency-Key produced.
+// Remember is SETNX: it stores postID unless the key exists, and then returns
+// the stored id instead. Lookup returns "" for an unknown key.
+type IdempotencyStore interface {
+	Lookup(ctx context.Context, key string) (string, error)
+	Remember(ctx context.Context, key, postID string, ttl time.Duration) (existing string, err error)
+}
+
+// FeedLimits are the byte budgets from config (SOCIAL_MEDIA_*).
+type FeedLimits struct {
+	UserQuotaBytes int64
+	TotalCapBytes  int64
+}
+
+// UploadTicket tells the app where to PUT the photo.
+type UploadTicket struct {
+	MediaID   string
+	URL       string
+	Method    string
+	Headers   map[string]string
+	ExpiresAt time.Time
+}
+
+type PhotoDTO struct {
+	ID            string
+	Width, Height int
+	URL           string
+	ThumbURL      string
+}
+
+// PostDTO is a post with signed photo URLs, ready for the delivery layer.
+type PostDTO struct {
+	ID            string
+	Status        string
+	FailureReason *string
+	Body          string
+	CreatedAt     time.Time
+	PublishedAt   *time.Time
+	Author        domain.AuthorView
+	Photos        []PhotoDTO
+	LikeCount     int
+	CommentCount  int
+	LikedByMe     bool
+	IsMine        bool
+}
+
+// FeedPage is one keyset page; NextCursor is "" on the last page.
+type FeedPage struct {
+	Items      []PostDTO
+	NextCursor string
+}
+
+// FeedService implements uploads, posting, the global feed and deletion.
+type FeedService struct {
+	posts     PostStore
+	media     MediaStore
+	presigner storage.PresignedStorage
+	signer    storage.MediaURLSigner
+	idem      IdempotencyStore
+	limits    FeedLimits
+	clock     func() time.Time
+	log       *slog.Logger
+	newID     func() string
+	// idemDown is set while the idempotency store fails, so an outage is logged once.
+	idemDown atomic.Bool
+}
+
+func NewFeedService(posts PostStore, media MediaStore, presigner storage.PresignedStorage, signer storage.MediaURLSigner,
+	idem IdempotencyStore, cfg FeedLimits, clock func() time.Time) *FeedService {
+	if clock == nil {
+		clock = time.Now
+	}
+	return &FeedService{
+		posts: posts, media: media, presigner: presigner, signer: signer, idem: idem,
+		limits: cfg, clock: clock, log: slog.Default(), newID: newUUIDv4,
+	}
+}
+
+// CreateUpload reserves quota for one photo and presigns its PUT.
+func (s *FeedService) CreateUpload(ctx context.Context, userID, contentType string, size int64) (UploadTicket, error) {
+	ext, err := domain.PhotoExtension(contentType, size)
+	if err != nil {
+		return UploadTicket{}, err
+	}
+	used, err := s.media.UserQuotaBytes(ctx, userID)
+	if err != nil {
+		return UploadTicket{}, err
+	}
+	if used+size > s.limits.UserQuotaBytes {
+		return UploadTicket{}, domain.ErrMediaQuotaExceeded
+	}
+	total, err := s.media.TotalBytes(ctx)
+	if err != nil {
+		return UploadTicket{}, err
+	}
+	if s.limits.TotalCapBytes > 0 {
+		if total >= s.limits.TotalCapBytes {
+			s.log.ErrorContext(ctx, "social media storage cap reached", "total_bytes", total, "cap_bytes", s.limits.TotalCapBytes)
+			return UploadTicket{}, domain.ErrMediaStorageFull
+		}
+		if total*100 >= s.limits.TotalCapBytes*storageWarnPercent {
+			s.log.WarnContext(ctx, "social media storage above 80% of cap", "total_bytes", total, "cap_bytes", s.limits.TotalCapBytes)
+		}
+	}
+
+	id := s.newID()
+	source, _, _ := domain.MediaKeys(id, s.clock().UTC(), ext)
+	// Presigning is a local signature; do it before inserting so a failure
+	// leaves no row reserving quota.
+	signed, err := s.presigner.PresignPut(ctx, source, contentType, size)
+	if err != nil {
+		return UploadTicket{}, fmt.Errorf("presign social upload: %w", err)
+	}
+	declared := size
+	if err := s.media.CreateUpload(ctx, domain.MediaObject{
+		ID: id, OwnerUserID: userID, Status: domain.MediaUploading,
+		SourceKey: &source, ContentType: &contentType, DeclaredBytes: &declared,
+	}); err != nil {
+		return UploadTicket{}, err
+	}
+	return UploadTicket{MediaID: id, URL: signed.URL, Method: signed.Method, Headers: signed.Headers, ExpiresAt: signed.ExpiresAt}, nil
+}
+
+// CreatePost validates and creates a post. created=false means idemKey matched
+// an earlier post, which is returned unchanged.
+func (s *FeedService) CreatePost(ctx context.Context, userID, body string, mediaIDs []string, idemKey string) (PostDTO, bool, error) {
+	body, err := domain.NormalizePostBody(body, len(mediaIDs))
+	if err != nil {
+		return PostDTO{}, false, err
+	}
+	seen := make(map[string]bool, len(mediaIDs))
+	for _, id := range mediaIDs {
+		if !feedUUIDPattern.MatchString(id) || seen[id] {
+			return PostDTO{}, false, domain.ErrMediaInvalid
+		}
+		seen[id] = true
+	}
+
+	key := s.idempotencyKey(userID, idemKey)
+	if key != "" {
+		existing, ok := s.lookupIdempotent(ctx, key)
+		if !ok {
+			key = "" // store unavailable: proceed without idempotency
+		} else if existing != "" {
+			dto, err := s.Get(ctx, userID, existing)
+			return dto, false, err
+		}
+	}
+
+	post, err := s.posts.Create(ctx, repository.CreatePostInput{AuthorID: userID, Body: body, MediaIDs: mediaIDs, Now: s.clock().UTC()})
+	if err != nil {
+		// A concurrent duplicate may have attached the same media first.
+		if key != "" && errors.Is(err, domain.ErrMediaInvalid) {
+			if existing, ok := s.lookupIdempotent(ctx, key); ok && existing != "" {
+				dto, getErr := s.Get(ctx, userID, existing)
+				return dto, false, getErr
+			}
+		}
+		return PostDTO{}, false, err
+	}
+	if key != "" {
+		existing, err := s.idem.Remember(ctx, key, post.ID, idempotencyTTL)
+		switch {
+		case err != nil:
+			s.idempotencyFailed(ctx, err)
+		case existing != "" && existing != post.ID:
+			// Lost a race with a concurrent duplicate: keep the first post only.
+			if delErr := s.posts.SoftDelete(ctx, post.ID, userID, s.clock().UTC()); delErr != nil {
+				s.log.WarnContext(ctx, "drop duplicate social post failed", "post_id", post.ID, "error", delErr)
+			}
+			dto, getErr := s.Get(ctx, userID, existing)
+			return dto, false, getErr
+		default:
+			s.idemDown.Store(false)
+		}
+	}
+	dto, err := s.Get(ctx, userID, post.ID)
+	return dto, true, err
+}
+
+func (s *FeedService) idempotencyKey(userID, key string) string {
+	if key == "" || s.idem == nil {
+		return ""
+	}
+	if len(key) > maxIdempotencyKey {
+		sum := sha256.Sum256([]byte(key))
+		key = hex.EncodeToString(sum[:])
+	}
+	return "idem:social:post:" + userID + ":" + key
+}
+
+// lookupIdempotent returns ok=false when the store is unavailable.
+func (s *FeedService) lookupIdempotent(ctx context.Context, key string) (string, bool) {
+	existing, err := s.idem.Lookup(ctx, key)
+	if err != nil {
+		s.idempotencyFailed(ctx, err)
+		return "", false
+	}
+	return existing, true
+}
+
+func (s *FeedService) idempotencyFailed(ctx context.Context, err error) {
+	if s.idemDown.CompareAndSwap(false, true) {
+		s.log.WarnContext(ctx, "social post idempotency store unavailable, continuing without it", "error", err)
+	}
+}
+
+// Feed returns the global feed page. Only scope "global" (or empty) exists in 3b-1.
+func (s *FeedService) Feed(ctx context.Context, viewerID, scope, cursor string, limit int) (FeedPage, error) {
+	if scope != "" && scope != FeedScopeGlobal {
+		return FeedPage{}, domain.ErrFeedScopeUnsupported
+	}
+	after, err := parseCursor(cursor)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	limit = clampFeedLimit(limit)
+	views, err := s.posts.ListFeed(ctx, viewerID, after, limit+1)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	return s.page(views, limit, func(v domain.PostView) time.Time {
+		if v.PublishedAt != nil {
+			return *v.PublishedAt
+		}
+		return v.CreatedAt
+	}), nil
+}
+
+// Mine returns the caller's own posts in every status except deleted.
+func (s *FeedService) Mine(ctx context.Context, userID, cursor string, limit int) (FeedPage, error) {
+	after, err := parseCursor(cursor)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	limit = clampFeedLimit(limit)
+	views, err := s.posts.ListByAuthor(ctx, userID, after, limit+1)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	return s.page(views, limit, func(v domain.PostView) time.Time { return v.CreatedAt }), nil
+}
+
+func (s *FeedService) Get(ctx context.Context, viewerID, postID string) (PostDTO, error) {
+	view, err := s.posts.Get(ctx, postID, viewerID)
+	if err != nil {
+		return PostDTO{}, err
+	}
+	return s.toDTO(view, s.clock()), nil
+}
+
+// Delete soft-deletes the caller's own post; anything else is ErrPostNotFound.
+func (s *FeedService) Delete(ctx context.Context, userID, postID string) error {
+	return s.posts.SoftDelete(ctx, postID, userID, s.clock().UTC())
+}
+
+func (s *FeedService) page(views []domain.PostView, limit int, at func(domain.PostView) time.Time) FeedPage {
+	next := ""
+	if len(views) > limit {
+		views = views[:limit]
+		last := views[len(views)-1]
+		next = domain.Cursor{At: at(last), ID: last.ID}.Encode()
+	}
+	now := s.clock()
+	items := make([]PostDTO, 0, len(views))
+	for _, v := range views {
+		items = append(items, s.toDTO(v, now))
+	}
+	return FeedPage{Items: items, NextCursor: next}
+}
+
+// toDTO signs photo URLs; a photo whose keys cannot be signed is left out.
+func (s *FeedService) toDTO(v domain.PostView, now time.Time) PostDTO {
+	photos := make([]PhotoDTO, 0, len(v.Photos))
+	for _, ph := range v.Photos {
+		large, thumb := s.signer.SignURL(ph.LargeKey, now), s.signer.SignURL(ph.ThumbKey, now)
+		if large == "" || thumb == "" {
+			continue
+		}
+		photos = append(photos, PhotoDTO{ID: ph.ID, Width: ph.Width, Height: ph.Height, URL: large, ThumbURL: thumb})
+	}
+	return PostDTO{
+		ID: v.ID, Status: v.Status, FailureReason: v.FailureReason, Body: v.Body,
+		CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt, Author: v.Author, Photos: photos,
+		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, IsMine: v.IsMine,
+	}
+}
+
+func parseCursor(cursor string) (*domain.Cursor, error) {
+	if cursor == "" {
+		return nil, nil
+	}
+	c, err := domain.DecodeCursor(cursor)
+	if err != nil {
+		return nil, err
+	}
+	c.At = c.At.UTC()
+	return &c, nil
+}
+
+func clampFeedLimit(limit int) int {
+	switch {
+	case limit <= 0:
+		return defaultFeedLimit
+	case limit > maxFeedLimit:
+		return maxFeedLimit
+	}
+	return limit
+}
+
+// newUUIDv4 generates media ids in Go because object keys embed them before
+// the row exists.
+func newUUIDv4() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Sprintf("crypto/rand: %v", err))
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}

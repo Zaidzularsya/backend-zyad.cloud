@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zyad.cloud/internal/platform/storage"
 )
 
 func LoadApp() AppConfig {
@@ -112,6 +114,27 @@ func LoadSocial(frontendURL, jwtSecret string) SocialConfig {
 		ShareURLBase: getEnv("SOCIAL_SHARE_URL_BASE", frontendURL),
 		ClaimURLBase: getEnv("SOCIAL_CLAIM_URL_BASE", frontendURL),
 		IPHashSecret: getEnv("SOCIAL_IP_HASH_SECRET", jwtSecret),
+		Feed:         LoadSocialFeed(),
+	}
+}
+
+func LoadSocialFeed() SocialFeedConfig {
+	return SocialFeedConfig{
+		Enabled: getEnvBool("SOCIAL_FEED_ENABLED", false),
+		Storage: storage.S3Config{
+			Endpoint:      getEnv("SOCIAL_STORAGE_ENDPOINT", ""),
+			Region:        getEnv("SOCIAL_STORAGE_REGION", "us-east-1"),
+			Bucket:        getEnv("SOCIAL_STORAGE_BUCKET", ""),
+			AccessKey:     getEnv("SOCIAL_STORAGE_ACCESS_KEY", ""),
+			SecretKey:     getEnv("SOCIAL_STORAGE_SECRET_KEY", ""),
+			UsePathStyle:  true,
+			PresignExpiry: 15 * time.Minute,
+		},
+		MediaBaseURL:   getEnv("SOCIAL_MEDIA_BASE_URL", ""),
+		LinkSecret:     getEnv("SOCIAL_MEDIA_LINK_SECRET", ""),
+		UserQuotaBytes: getEnvInt64("SOCIAL_MEDIA_USER_QUOTA_BYTES", 1<<30),
+		TotalCapBytes:  getEnvInt64("SOCIAL_MEDIA_TOTAL_CAP_BYTES", 40<<30),
+		VipsBin:        getEnv("SOCIAL_VIPS_BIN", "vipsthumbnail"),
 	}
 }
 
@@ -335,6 +358,18 @@ func getEnvInt(key string, fallback int) int {
 	}
 	n, err := strconv.Atoi(value)
 	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getEnvInt64(key string, fallback int64) int64 {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n <= 0 {
 		return fallback
 	}
 	return n
