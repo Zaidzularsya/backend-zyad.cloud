@@ -460,6 +460,22 @@ type fakeUserListRepository struct {
 	auditLogsErr        error
 	auditLogFilter      AuditLogFilter
 	identities          []IdentityRecord
+	regionSetCalls      int
+	regionSetCode       string
+	regionSetSource     string
+	regionClearCalls    int
+}
+
+func (r *fakeUserListRepository) SetUserRegion(_ context.Context, _, code, source string) error {
+	r.regionSetCalls++
+	r.regionSetCode = code
+	r.regionSetSource = source
+	return nil
+}
+
+func (r *fakeUserListRepository) ClearUserRegion(_ context.Context, _ string) error {
+	r.regionClearCalls++
+	return nil
 }
 
 func (r *fakeUserListRepository) DeleteUser(_ context.Context, userID string, _ UserLifecycleMetadata, deletedAt time.Time) error {

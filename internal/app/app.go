@@ -235,6 +235,10 @@ func New(ctx context.Context) (*App, error) {
 		organizationEntitlementRuntimeService,
 		organizationservice.WithOrganizationTypeResolver(organizationrepo.NewOrganizationRepository(db)),
 	)
+	// Region: the service-area cap comes from the same QuotaEnforcer as other quotas.
+	regionMod := buildRegion(db, redisClient, newCRMQuotaEnforcer(entitlementGuard, db))
+	userService.SetRegionValidator(userRegionValidator{svc: regionMod.Service})
+	userHandler.SetRateCounter(redisClient)
 	organizationSelfService := organizationservice.NewSelfService(
 		organizationrepo.NewSelfRepository(db),
 		organizationservice.NewMembershipService(
@@ -802,6 +806,7 @@ func New(ctx context.Context) (*App, error) {
 		OrganizationResolver:             organizationResolver,
 		PublicHostResolver:               publicHostResolver,
 		SocialHandlers:                   socialMod.Handlers,
+		RegionHandlers:                   regionMod.Handlers,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure trusted proxies: %w", err)

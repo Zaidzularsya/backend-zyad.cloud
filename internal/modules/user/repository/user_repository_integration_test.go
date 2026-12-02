@@ -757,3 +757,69 @@ func TestUserRepositoryListIdentitiesExcludesLocalIntegration(t *testing.T) {
 		t.Fatalf("identities = %+v, want only google", items)
 	}
 }
+
+func TestSetRegionUpsertsMissingProfile(t *testing.T) {
+	db := testutil.OpenTestDatabase(t)
+	repo := NewUserRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	userID := insertListUser(t, ctx, db, fmt.Sprintf("region-%d@example.test", time.Now().UnixNano()), "Region User", model.UserStatusActive, nil)
+	t.Cleanup(func() {
+		if _, err := db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID); err != nil {
+			t.Errorf("cleanup user: %v", err)
+		}
+	})
+
+	var profiles int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM user_profiles WHERE user_id = $1`, userID).Scan(&profiles); err != nil || profiles != 0 {
+		t.Fatalf("precondition: profiles = %d err = %v", profiles, err)
+	}
+
+	detail, err := repo.FindUserDetail(ctx, userID, false)
+	if err != nil || detail.Region != nil {
+		t.Fatalf("unset region: %#v err = %v", detail.Region, err)
+	}
+
+	if err := repo.SetUserRegion(ctx, userID, "32.16.04", "gps"); err != nil {
+		t.Fatalf("SetUserRegion (no profile row): %v", err)
+	}
+	detail, err = repo.FindUserDetail(ctx, userID, false)
+	if err != nil || detail.Region == nil {
+		t.Fatalf("region after set: %#v err = %v", detail.Region, err)
+	}
+	if got := detail.Region; got.Code != "32.16.04" || got.Source != "gps" || got.DistrictName == "" || got.RegencyName == "" || got.ProvinceName != "Jawa Barat" {
+		t.Fatalf("region = %#v", got)
+	}
+
+	// Free to change: second call replaces both code and source.
+	if err := repo.SetUserRegion(ctx, userID, "32.16.09", "manual"); err != nil {
+		t.Fatalf("SetUserRegion (change): %v", err)
+	}
+	detail, _ = repo.FindUserDetail(ctx, userID, false)
+	if detail.Region == nil || detail.Region.Code != "32.16.09" || detail.Region.Source != "manual" {
+		t.Fatalf("region after change = %#v", detail.Region)
+	}
+
+	// Unknown codes never reach the row: FK rejects (the service validates first, this is the backstop).
+	if err := repo.SetUserRegion(ctx, userID, "99.99.99", "manual"); err == nil {
+		t.Fatal("expected FK violation for unknown region code")
+	}
+	if err := repo.SetUserRegion(ctx, userID, "32.16.04", "wifi"); err == nil {
+		t.Fatal("expected CHECK violation for unknown source")
+	}
+
+	if err := repo.ClearUserRegion(ctx, userID); err != nil {
+		t.Fatalf("ClearUserRegion: %v", err)
+	}
+	detail, _ = repo.FindUserDetail(ctx, userID, false)
+	if detail.Region != nil {
+		t.Fatalf("region after clear = %#v", detail.Region)
+	}
+	// Clearing for a user without a profile row is a no-op, not an error.
+	other := insertListUser(t, ctx, db, fmt.Sprintf("region2-%d@example.test", time.Now().UnixNano()), "Region User 2", model.UserStatusActive, nil)
+	t.Cleanup(func() { _, _ = db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, other) })
+	if err := repo.ClearUserRegion(ctx, other); err != nil {
+		t.Fatalf("ClearUserRegion without profile: %v", err)
+	}
+}

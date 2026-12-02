@@ -43,6 +43,9 @@ type UserListRepository interface {
 	UpdateUserStatus(ctx context.Context, change UserStatusChange) error
 	ListLoginHistories(ctx context.Context, filter LoginHistoryFilter) ([]model.LoginHistory, int64, error)
 	ListAuditLogs(ctx context.Context, filter AuditLogFilter) ([]model.AuditLog, int64, error)
+	// SetUserRegion upserts the user's profile row and stores the (already validated) district.
+	SetUserRegion(ctx context.Context, userID, regionCode, source string) error
+	ClearUserRegion(ctx context.Context, userID string) error
 }
 
 type UserListFilter struct {
@@ -126,6 +129,7 @@ type UserDetailRecord struct {
 	UsernameChangedAt *time.Time
 	HasPassword       bool
 	Profile           UserProfileRecord
+	Region            *UserRegionRecord
 	Roles             []UserRoleRecord
 	Permissions       []UserPermissionRecord
 	Sessions          UserSessionSummaryRecord
@@ -261,6 +265,7 @@ type UserService struct {
 	avatarStorage         AvatarStorage
 	avatarPrefix          string
 	avatarPublicBaseURL   string
+	regions               RegionValidator
 }
 
 func NewUserService(repo UserListRepository) *UserService {
@@ -669,6 +674,7 @@ func (s *UserService) GetMe(ctx context.Context, userID, sessionID string) (dto.
 	me := dto.MeResponse{
 		UserDetailResponse: userDetailResponse(user),
 		HasPassword:        user.HasPassword,
+		Region:             userRegionResponse(user.Region),
 	}
 	if user.UsernameChangedAt != nil {
 		availableAt := user.UsernameChangedAt.UTC().Add(UsernameChangeCooldown)

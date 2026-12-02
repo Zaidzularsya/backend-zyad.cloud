@@ -335,7 +335,7 @@ paths:
         - Users
       security:
         - BearerAuth: []
-      description: Full user detail plus account fields (`has_password`, `username_change_available_at`, `current_organization`). The extra fields are additive; existing fields are unchanged.
+      description: Full user detail plus account fields (`has_password`, `username_change_available_at`, `current_organization`, `region`). The extra fields are additive; existing fields are unchanged.
       responses:
         "200":
           description: User retrieved successfully
@@ -527,6 +527,69 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorDataResponse"
+  /api/v1/users/me/region:
+    put:
+      summary: Set own district (kecamatan)
+      operationId: setSelfRegion
+      tags:
+        - Users
+      security:
+        - BearerAuth: []
+      description: >
+        Stores the caller's own district; it can be changed at any time. Only the
+        district code and how it was chosen are accepted (no coordinates). No
+        tenant context and no verified email required. Rate limited to 30
+        changes per user per hour.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetUserRegionRequest"
+      responses:
+        "200":
+          description: Region updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserRegionEnvelope"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >
+            `REGION_INVALID` (code is not an existing active district) or
+            `VALIDATION_ERROR` (missing body fields or `source` not `gps`/`manual`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Clear own district (kecamatan)
+      operationId: clearSelfRegion
+      tags:
+        - Users
+      security:
+        - BearerAuth: []
+      description: "Idempotent; `GET /users/me` then returns `region` as null."
+      responses:
+        "204":
+          description: Region cleared
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/users/me/identities:
     get:
       summary: List external identities linked to the authenticated user
@@ -872,6 +935,106 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Invalid entitlement override payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/organizations/{id}/service-areas:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationID"
+    get:
+      summary: Get an organization's service area
+      operationId: getPlatformOrganizationServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Same response as `GET /app/service-areas` for the organization in the
+        path. Platform organization context and `platform.organization.manage`
+        required.
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "403":
+          description: Platform organization context or permission is missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Organization was not found (`ORGANIZATION_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The `id` is not a UUID (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Replace an organization's service area
+      operationId: replacePlatformOrganizationServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Same rules as `PUT /app/service-areas`, including the limit (raise it
+        through the entitlement override, not here); audited with the
+        operator as actor. Platform organization context and
+        `platform.organization.manage` required. Not rate limited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceServiceAreasRequest"
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "403":
+          description: Platform organization context or permission is missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Organization was not found (`ORGANIZATION_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >
+            `REGION_INVALID` (a code is not an existing active district;
+            `data.region_code` names it), `SERVICE_AREA_LIMIT_EXCEEDED` (the
+            new count is above the limit and larger than the current count;
+            `data.limit` holds the limit), or `VALIDATION_ERROR` (`id` not a UUID, body not
+            `{region_codes: [...]}`, more than 1000 codes, or a code longer
+            than 32 characters)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
           content:
             application/json:
               schema:
@@ -9814,6 +9977,297 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/public/regions:
+    get:
+      summary: List child regions
+      operationId: listPublicRegions
+      tags:
+        - Regions
+      description: >
+        Public endpoint (no bearer token, no tenant host). Returns the active
+        direct children of `parent`, ordered by name; without `parent` it
+        returns the provinces. An unknown code returns an empty list.
+        `regency_name`/`province_name` are always null here (use the parent
+        chain the client is browsing). Responses carry
+        `Cache-Control: public, max-age=86400`. Rate limited together with the
+        other `/public/regions` routes to 120 requests per minute per client IP.
+      parameters:
+        - name: parent
+          in: query
+          required: false
+          description: Dotted Kemendagri code (`32`, `32.16`, `32.16.09`).
+          schema:
+            type: string
+            pattern: '^[0-9]{2}(\.[0-9]{2}){0,2}$'
+      responses:
+        "200":
+          description: Child regions
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: public, max-age=86400
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegionListEnvelope"
+        "422":
+          description: Malformed `parent` (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/public/regions/search:
+    get:
+      summary: Search regions by name
+      operationId: searchPublicRegions
+      tags:
+        - Regions
+      description: >
+        Public endpoint for the region picker. `q` is stripped of invalid
+        UTF-8 and NUL bytes, then normalized with the same per-level rules as
+        the dataset (lower case, no punctuation, administrative prefix such as
+        `kec`/`kecamatan` removed; a district named "Kota Baru" keeps "kota").
+        Returns active regions whose normalized name contains the query:
+        prefix matches first, then contains matches, ties broken by name.
+        A query that is empty after normalization (e.g. only emoji) returns an
+        empty list. Responses carry `Cache-Control: public, max-age=86400`.
+        Shares the 120 requests/minute/IP limit of `/public/regions`.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: 3 to 100 characters after sanitization.
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 100
+        - name: level
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [province, regency, district]
+            default: district
+        - name: limit
+          in: query
+          required: false
+          description: Values above 50 are clamped to 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: Matching regions with regency and province names
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: public, max-age=86400
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegionListEnvelope"
+        "422":
+          description: >
+            `q` shorter than 3 or longer than 100 characters, unknown `level`,
+            or non-positive/non-integer `limit` (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/public/regions/resolve:
+    post:
+      summary: Resolve geocoder place names to a district
+      operationId: resolvePublicRegion
+      tags:
+        - Regions
+      description: >
+        Public endpoint. Accepts only the place names a phone's reverse
+        geocoder produced — never coordinates. Province and regency are soft
+        hints: when recognized (normalized name or a small alias table, e.g.
+        "West Java", "Bekasi Regency", "Kota Administrasi …") they narrow the
+        candidates; when not recognized they are ignored. Stage 1 matches the
+        normalized district name exactly within the recognized scope; if none,
+        stage 2 tolerates an edit distance of up to 2 inside a recognized
+        regency/province, or up to 1 nationwide (short names allow fewer
+        edits: about one per four characters). At most 5 candidates, best
+        score first (1 = exact). Exactly one candidate → `matched`, more →
+        `ambiguous`, none → `not_found`. The body is neither stored nor
+        logged; responses carry `Cache-Control: no-store`. Shares the
+        120 requests/minute/IP limit of `/public/regions`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegionResolveRequest"
+      responses:
+        "200":
+          description: Resolve result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegionResolveEnvelope"
+        "422":
+          description: >
+            Body is not JSON, a field is longer than 100 characters, or
+            `district` is empty after sanitization (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Body larger than 4 KB (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/app/service-areas:
+    get:
+      summary: Get the tenant service area (Area Layanan)
+      operationId: getServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Districts the organization serves, with `used`, `limit` (`null` =
+        unlimited) and `over_limit` (`used > limit`, e.g. after a grant
+        expired). An empty list means no service area yet. Any member of the
+        tenant may read. Tenant: customer or platform organization.
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (tenant not active, wrong organization type, or `FEATURE_NOT_ENABLED` when an explicit entitlement row disables the key)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Replace the tenant service area
+      operationId: replaceServiceAreas
+      tags:
+        - Regions
+      security:
+        - BearerAuth: []
+      description: >
+        Replaces the whole list (idempotent). Every code must be an active
+        district (`32.16.09`). Permission: `service_area.manage`.
+        Rate limit: 30 per hour per organization (`429 RATE_LIMITED`).
+        The limit is the `social.max_service_areas` entitlement; with no
+        effective entitlement row (none, expired or inactive) it is 10.
+        Platform organizations are unlimited (`limit: null`). When the
+        organization already holds as many districts as the limit or more,
+        a replace is accepted as long as the new count does not grow
+        (removing or swapping districts), so a tenant left over the limit
+        can still shrink. Duplicates are ignored. The change is audited
+        (`audit_logs` module `region`, event `service_areas_replaced`,
+        metadata `{before, after}`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceServiceAreasRequest"
+      responses:
+        "200":
+          description: Service area with quota state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceAreaEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (missing `service_area.manage`, tenant not active, or `FEATURE_NOT_ENABLED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >
+            `REGION_INVALID` (a code is not an existing active district;
+            `data.region_code` names it), `SERVICE_AREA_LIMIT_EXCEEDED` (the
+            new count is above the limit and larger than the current count;
+            `data.limit` holds the limit), or `VALIDATION_ERROR` (body not
+            `{region_codes: [...]}`, more than 1000 codes, or a code longer
+            than 32 characters)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/social/me/attribution:
     get:
       summary: Own referral code, share link and totals
@@ -16653,6 +17107,141 @@ components:
           properties:
             valid:
               type: boolean
+    RegionItem:
+      type: object
+      required: [code, parent_code, level, name, regency_kind, regency_name, province_name]
+      properties:
+        code:
+          type: string
+          description: Dotted Kemendagri code
+          example: "32.16.09"
+        parent_code:
+          type: string
+          nullable: true
+          description: Null for provinces
+          example: "32.16"
+        level:
+          type: string
+          enum: [province, regency, district]
+        name:
+          type: string
+          example: Cikarang Utara
+        regency_kind:
+          type: string
+          nullable: true
+          enum: [kabupaten, kota]
+          description: Only set for level `regency`
+        regency_name:
+          type: string
+          nullable: true
+          description: Set for districts in search/resolve results
+          example: Kabupaten Bekasi
+        province_name:
+          type: string
+          nullable: true
+          description: Set for districts and regencies in search/resolve results
+          example: Jawa Barat
+    RegionListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegionItem"
+    RegionResolveRequest:
+      type: object
+      required: [district]
+      properties:
+        province:
+          type: string
+          maxLength: 100
+          example: West Java
+        regency:
+          type: string
+          maxLength: 100
+          example: Bekasi Regency
+        district:
+          type: string
+          maxLength: 100
+          example: Cikarang Utara
+    RegionResolveEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [status, candidates]
+          properties:
+            status:
+              type: string
+              enum: [matched, ambiguous, not_found]
+            candidates:
+              type: array
+              maxItems: 5
+              items:
+                allOf:
+                  - $ref: "#/components/schemas/RegionItem"
+                  - type: object
+                    required: [score]
+                    properties:
+                      score:
+                        type: number
+                        format: double
+                        minimum: 0
+                        maximum: 1
+    ReplaceServiceAreasRequest:
+      type: object
+      required: [region_codes]
+      properties:
+        region_codes:
+          type: array
+          maxItems: 1000
+          description: District codes; an empty array clears the service area
+          items:
+            type: string
+            maxLength: 32
+            example: "32.16.09"
+    ServiceAreaEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [items, used, limit, over_limit]
+          properties:
+            items:
+              type: array
+              description: Districts with regency and province names, ordered by province, regency and name
+              items:
+                $ref: "#/components/schemas/RegionItem"
+            used:
+              type: integer
+              example: 3
+            limit:
+              type: integer
+              format: int64
+              nullable: true
+              description: Null = unlimited (platform organization or a grant without a limit)
+              example: 10
+            over_limit:
+              type: boolean
+              description: True when used > limit; only shrinking or swapping is accepted then
     AttributionVisitRequest:
       type: object
       required: [code]
@@ -18022,7 +18611,13 @@ components:
             - has_password
             - username_change_available_at
             - current_organization
+            - region
           properties:
+            region:
+              nullable: true
+              description: The user's own district (kecamatan); null until chosen.
+              allOf:
+                - $ref: "#/components/schemas/UserRegion"
             has_password:
               type: boolean
             username_change_available_at:
@@ -18035,6 +18630,49 @@ components:
               description: Active organization of the session; null when none is resolvable.
               allOf:
                 - $ref: "#/components/schemas/UserOrganization"
+    UserRegion:
+      type: object
+      required: [code, district_name, regency_name, province_name, source]
+      properties:
+        code:
+          type: string
+          example: "32.16.04"
+        district_name:
+          type: string
+          example: Tambun Selatan
+        regency_name:
+          type: string
+          example: Bekasi
+        province_name:
+          type: string
+          example: Jawa Barat
+        source:
+          type: string
+          enum: [gps, manual]
+          description: How the district was chosen. Coordinates are never sent to or stored by the server.
+    SetUserRegionRequest:
+      type: object
+      required: [region_code, source]
+      properties:
+        region_code:
+          type: string
+          maxLength: 32
+          example: "32.16.04"
+        source:
+          type: string
+          enum: [gps, manual]
+    UserRegionEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+          example: region updated successfully
+        data:
+          $ref: "#/components/schemas/UserRegion"
     MeEnvelope:
       type: object
       required: [success, message, data]

@@ -9,6 +9,7 @@ import (
 
 	corehttp "zyad.cloud/internal/core/http"
 	"zyad.cloud/internal/core/middleware"
+	"zyad.cloud/internal/modules/region"
 	"zyad.cloud/internal/modules/social"
 	"zyad.cloud/internal/platform/storage"
 
@@ -167,6 +168,8 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	// Social: public referral endpoints on the plain api group (no auth, no tenant host);
 	// /social/me/* on protected without tenant middleware (data is keyed by user).
 	social.RegisterRoutes(api, protected, deps.SocialHandlers)
+	// Regions: public reference data (browse/search/resolve) on the plain api group.
+	region.RegisterRoutes(api, deps.RegionHandlers)
 	if deps.NotificationTemplateHandler != nil {
 		deps.NotificationTemplateHandler.RegisterRoutes(protected)
 	}
@@ -377,6 +380,20 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 			middleware.RequireCustomerOrPlatformTenant(),
 		)
 		deps.SocialHandlers.Tenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
+	}
+
+	// Service areas (Area Layanan): same tenant rules as social settings, no entitlement gate
+	// (the cap is enforced by the service). Reading is open to every tenant member.
+	if deps.RegionHandlers.Tenant != nil {
+		serviceAreaGroup := protected.Group("/app/service-areas")
+		serviceAreaGroup.Use(
+			middleware.RequireActiveTenant(),
+			middleware.RequireCustomerOrPlatformTenant(),
+		)
+		deps.RegionHandlers.Tenant.RegisterRoutes(serviceAreaGroup, deps.PermissionChecker)
+	}
+	if deps.RegionHandlers.Platform != nil {
+		deps.RegionHandlers.Platform.RegisterRoutes(protected, deps.PermissionChecker)
 	}
 
 	registerMikrotikRoutes(protected, deps)
