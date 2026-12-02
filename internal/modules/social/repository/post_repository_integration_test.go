@@ -200,7 +200,7 @@ func TestListFeedKeysetStable(t *testing.T) {
 	deleted := ""
 	for page := 0; page < 3; page++ {
 		limit := 10
-		items, err := f.repo.ListFeed(f.ctx, viewer, cur, limit)
+		items, err := f.repo.ListFeed(f.ctx, viewer, domain.ScopeGlobal, cur, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -278,7 +278,7 @@ func TestVisibilityRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	inFeed := func(id string) bool {
-		items, err := f.repo.ListFeed(f.ctx, viewer, nil, 50)
+		items, err := f.repo.ListFeed(f.ctx, viewer, domain.ScopeGlobal, nil, 50)
 		if err != nil {
 			t.Fatal(err)
 		}

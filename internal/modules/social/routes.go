@@ -12,12 +12,24 @@ type Handlers struct {
 	Me     *handler.MeHandler
 	// Tenant is mounted by the router on /app/social with tenant middleware.
 	Tenant *handler.TenantHandler
+	// PageTenant (/app/social/page) is nil when SOCIAL_FEED_ENABLED=false, so its routes do not exist (404).
+	PageTenant *handler.PageTenantHandler
+	// PagePost (/app/social/page/posts) is nil together with PageTenant.
+	PagePost *handler.PagePostHandler
 	// Feed is nil when SOCIAL_FEED_ENABLED=false, so its routes do not exist (404).
 	Feed *handler.FeedHandler
 	// Interaction (likes, comments) is nil together with Feed.
 	Interaction *handler.InteractionHandler
 	// Event (POST /social/events) is nil together with Feed.
 	Event *handler.EventHandler
+	// Relation (follow, block, mute, user lists) is nil together with Feed.
+	Relation *handler.RelationHandler
+	// Profile (public profiles, user post lists) is nil together with Feed.
+	Profile *handler.ProfileHandler
+	// PagePublic (public tenant pages, page follow) is nil together with Feed.
+	PagePublic *handler.PagePublicHandler
+	// Save (save/unsave, saved list) is nil together with Feed.
+	Save *handler.SaveHandler
 }
 
 // RegisterRoutes mounts public routes on the plain api group and /social/me/* on
@@ -37,5 +49,17 @@ func RegisterRoutes(api, protected *gin.RouterGroup, h Handlers) {
 	}
 	if h.Event != nil {
 		h.Event.RegisterRoutes(protected)
+	}
+	if h.Relation != nil {
+		h.Relation.RegisterRoutes(protected)
+	}
+	if h.Profile != nil {
+		h.Profile.RegisterRoutes(protected)
+	}
+	if h.PagePublic != nil {
+		h.PagePublic.RegisterRoutes(protected)
+	}
+	if h.Save != nil {
+		h.Save.RegisterRoutes(protected)
 	}
 }

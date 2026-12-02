@@ -99,7 +99,7 @@ func TestProcessorSkipsDeletedPost(t *testing.T) {
 		t.Fatalf("media=%s post=%s deleted=%v purge=%v; want ready/processing/deleted/purge scheduled",
 			mediaStatus, postStatus, deleted, purge)
 	}
-	feed, err := posts.ListFeed(ctx, userID, nil, 50)
+	feed, err := posts.ListFeed(ctx, userID, domain.ScopeGlobal, nil, 50)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,7 +56,17 @@ type postResponse struct {
 	LikeCount     int             `json:"like_count"`
 	CommentCount  int             `json:"comment_count"`
 	LikedByMe     bool            `json:"liked_by_me"`
+	SavedByMe     bool            `json:"saved_by_me"`
 	IsMine        bool            `json:"is_mine"`
+	Page          *pageBadge      `json:"page"`
+}
+
+// pageBadge marks a post published as a tenant page; null for personal posts.
+type pageBadge struct {
+	OrganizationID string  `json:"organization_id"`
+	Name           string  `json:"name"`
+	LogoURL        *string `json:"logo_url"`
+	Official       bool    `json:"official"`
 }
 
 type feedPageResponse struct {
@@ -74,11 +84,16 @@ func toPostResponse(p service.PostDTO) postResponse {
 		t := p.PublishedAt.UTC()
 		published = &t
 	}
+	var badge *pageBadge
+	if p.Page != nil {
+		badge = &pageBadge{OrganizationID: p.Page.OrganizationID, Name: p.Page.Name, LogoURL: p.Page.LogoURL, Official: true}
+	}
 	return postResponse{
-		ID: p.ID, Status: p.Status, FailureReason: p.FailureReason, Body: p.Body,
+		Page: badge,
+		ID:   p.ID, Status: p.Status, FailureReason: p.FailureReason, Body: p.Body,
 		CreatedAt: p.CreatedAt.UTC(), PublishedAt: published,
 		Author: authorResponse{ID: p.Author.ID, Name: p.Author.Name, Username: p.Author.Username, AvatarURL: p.Author.AvatarURL},
-		Photos: photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, IsMine: p.IsMine,
+		Photos: photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
 	}
 }
 

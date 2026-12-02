@@ -21,15 +21,18 @@ const (
 )
 
 type fakePostStore struct {
-	creates    []repository.CreatePostInput
-	views      map[string]domain.PostView
-	createErr  error
-	feedLimit  int
-	feedAfter  *domain.Cursor
-	mineLimit  int
-	deleted    []string
-	deleteTime time.Time
-	nextID     int
+	creates          []repository.CreatePostInput
+	views            map[string]domain.PostView
+	createErr        error
+	feedLimit        int
+	feedAfter        *domain.Cursor
+	feedScope        domain.FeedScope
+	mineLimit        int
+	deleted          []string
+	deleteTime       time.Time
+	nextID           int
+	pageDeletes      [][3]string
+	pageDeleteManage bool
 }
 
 func (f *fakePostStore) Create(_ context.Context, in repository.CreatePostInput) (domain.Post, error) {
@@ -48,8 +51,8 @@ func (f *fakePostStore) Create(_ context.Context, in repository.CreatePostInput)
 	return p, nil
 }
 
-func (f *fakePostStore) ListFeed(_ context.Context, _ string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
-	f.feedLimit, f.feedAfter = limit, after
+func (f *fakePostStore) ListFeed(_ context.Context, _ string, scope domain.FeedScope, after *domain.Cursor, limit int) ([]domain.PostView, error) {
+	f.feedLimit, f.feedAfter, f.feedScope = limit, after, scope
 	return nil, nil
 }
 
@@ -73,6 +76,12 @@ func (f *fakePostStore) SoftDelete(_ context.Context, postID, _ string, now time
 	f.deleted = append(f.deleted, postID)
 	f.deleteTime = now
 	delete(f.views, postID)
+	return nil
+}
+
+func (f *fakePostStore) SoftDeletePagePost(_ context.Context, postID, orgID, actorID string, canManage bool, now time.Time) error {
+	f.pageDeletes = append(f.pageDeletes, [3]string{postID, orgID, actorID})
+	f.pageDeleteManage = canManage
 	return nil
 }
 
@@ -309,8 +318,9 @@ func TestPostDTOSignsPhotosAndSkipsUnsigned(t *testing.T) {
 	f := newFeedFixture()
 	published := feedNow.Add(-time.Hour)
 	f.posts.views[feedPost] = domain.PostView{
-		Post:   domain.Post{ID: feedPost, AuthorUserID: feedUser, Status: domain.PostPublished, PublishedAt: &published},
-		Author: domain.AuthorView{ID: feedUser, Name: "Ani"},
+		Post:      domain.Post{ID: feedPost, AuthorUserID: feedUser, Status: domain.PostPublished, PublishedAt: &published},
+		Author:    domain.AuthorView{ID: feedUser, Name: "Ani"},
+		SavedByMe: true,
 		Photos: []domain.PhotoView{
 			{ID: "p1", Width: 1080, Height: 810, LargeKey: "photo/2026/11/p1_1080.webp", ThumbKey: "photo/2026/11/p1_320.webp"},
 			{ID: "p2", LargeKey: "", ThumbKey: "photo/2026/11/p2_320.webp"},
@@ -319,6 +329,9 @@ func TestPostDTOSignsPhotosAndSkipsUnsigned(t *testing.T) {
 	got, err := f.svc.Get(context.Background(), feedUser, feedPost)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !got.SavedByMe {
+		t.Fatal("SavedByMe not mapped to PostDTO")
 	}
 	if len(got.Photos) != 1 {
 		t.Fatalf("photos = %+v", got.Photos)
@@ -333,8 +346,16 @@ func TestPostDTOSignsPhotosAndSkipsUnsigned(t *testing.T) {
 
 func TestFeedScopeAndLimit(t *testing.T) {
 	f := newFeedFixture()
-	if _, err := f.svc.Feed(context.Background(), feedUser, "region", "", 20); !errors.Is(err, domain.ErrFeedScopeUnsupported) {
-		t.Fatalf("region err = %v", err)
+	if _, err := f.svc.Feed(context.Background(), feedUser, "bogus", "", 20); !errors.Is(err, domain.ErrFeedScopeUnsupported) {
+		t.Fatalf("bogus err = %v", err)
+	}
+	for scope, want := range map[string]domain.FeedScope{"": domain.ScopeGlobal, "global": domain.ScopeGlobal, "following": domain.ScopeFollowing, "region": domain.ScopeRegion} {
+		if _, err := f.svc.Feed(context.Background(), feedUser, scope, "", 20); err != nil {
+			t.Fatalf("scope %q: %v", scope, err)
+		}
+		if f.posts.feedScope != want {
+			t.Fatalf("scope %q passed %q; want %q", scope, f.posts.feedScope, want)
+		}
 	}
 	if _, err := f.svc.Feed(context.Background(), feedUser, "global", "%%%", 20); !errors.Is(err, domain.ErrCursorInvalid) {
 		t.Fatalf("cursor err = %v", err)
@@ -361,7 +382,7 @@ type pagedPostStore struct {
 	rows []domain.PostView
 }
 
-func (p *pagedPostStore) ListFeed(_ context.Context, _ string, _ *domain.Cursor, limit int) ([]domain.PostView, error) {
+func (p *pagedPostStore) ListFeed(_ context.Context, _ string, _ domain.FeedScope, _ *domain.Cursor, limit int) ([]domain.PostView, error) {
 	if limit > len(p.rows) {
 		limit = len(p.rows)
 	}

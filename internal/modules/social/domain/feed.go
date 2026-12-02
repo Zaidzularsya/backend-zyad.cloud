@@ -49,10 +49,74 @@ var (
 	ErrCommentParentInvalid = errors.New("comment parent invalid")
 	ErrCommentNotFound      = errors.New("comment not found")
 	ErrFeedScopeUnsupported = errors.New("feed scope unsupported")
+	ErrRegionNotSet         = errors.New("viewer region not set")
 	ErrCursorInvalid        = errors.New("cursor invalid")
 	ErrEventInvalid         = errors.New("event invalid")
 	ErrLeaseLost            = errors.New("media lease lost")
+
+	// Relations (3b-2a). ErrSocialUserNotFound is deliberately separate from
+	// ErrUserNotFound, which the claim flow maps to an email-specific message.
+	ErrSocialUserNotFound = errors.New("social user not found")
+	ErrCannotFollowSelf   = errors.New("cannot follow self")
+	ErrCannotTargetSelf   = errors.New("cannot block or mute self")
+
+	// Pages (3b-2b).
+	ErrPageNotAllowed = errors.New("organization cannot activate a social page")
+	ErrPageNotActive  = errors.New("social page is not active")
+	ErrPageNotFound   = errors.New("social page not found")
 )
+
+// Page statuses (social_pages.status).
+const (
+	PageActive   = "active"
+	PageInactive = "inactive"
+)
+
+// Page is the social_pages row: an organization's official page. Display data
+// is a snapshot taken in the tenant context, because the source tables are RLS.
+type Page struct {
+	OrganizationID   string
+	Status           string
+	DisplayName      string
+	LogoURL          *string
+	ServiceAreaCodes []string
+	ActivatedAt      time.Time
+	RefreshedAt      time.Time
+}
+
+// PageSnapshot is the display data copied into social_pages.
+type PageSnapshot struct {
+	DisplayName      string
+	LogoURL          *string
+	ServiceAreaCodes []string
+}
+
+// FeedScope selects which feed ListFeed builds.
+type FeedScope string
+
+const (
+	ScopeGlobal    FeedScope = "global"
+	ScopeFollowing FeedScope = "following"
+	ScopeRegion    FeedScope = "region"
+)
+
+// Server-written event types for relations (never accepted from clients).
+const (
+	EventFollow = "follow"
+	EventSave   = "save"
+	EventHide   = "hide"
+)
+
+// UserSummary is a compact user row for follow/block/mute lists. At is the
+// relation's created_at and drives the keyset cursor.
+type UserSummary struct {
+	ID           string
+	Name         string
+	Username     *string
+	AvatarURL    *string
+	FollowedByMe bool
+	At           time.Time
+}
 
 // Post mirrors social_posts.
 type Post struct {
@@ -67,6 +131,15 @@ type Post struct {
 	PublishedAt   *time.Time
 	DeletedAt     *time.Time
 	DeletedBy     *string
+	// PageOrganizationID is set when the post was published as a tenant page.
+	PageOrganizationID *string
+}
+
+// PageBadge is the page a post was published as (the official badge in the feed).
+type PageBadge struct {
+	OrganizationID string
+	Name           string
+	LogoURL        *string
 }
 
 // MediaObject mirrors social_media_objects.
@@ -136,7 +209,12 @@ type PostView struct {
 	Author    AuthorView
 	Photos    []PhotoView
 	LikedByMe bool
+	SavedByMe bool
 	IsMine    bool
+	// Page is nil for personal posts.
+	Page *PageBadge
+	// SavedAt is set only by the saved list (keyset cursor of that list).
+	SavedAt *time.Time
 }
 
 type CommentView struct {
@@ -264,4 +342,39 @@ func RetryDelay(attempt int) (time.Duration, bool) {
 		return 10 * time.Minute, true
 	}
 	return 0, false
+}
+
+// Profile is the public profile of a user as seen by one viewer. It carries
+// no contact (email/phone), tenant or billing data. FollowerCount counts only
+// followers whose account is active (the single definition, also used by the
+// follow/unfollow response).
+type Profile struct {
+	ID             string
+	Name           string
+	Username       *string
+	AvatarURL      *string
+	Bio            *string
+	RegionCode     *string
+	FollowerCount  int
+	FollowingCount int
+	PostCount      int
+	FollowedByMe   bool
+	FollowsMe      bool
+	IsMe           bool
+	MutedByMe      bool
+}
+
+// PublicPage is the viewer-facing business page: snapshot display data plus
+// counters. It deliberately carries no contact, member or billing data.
+type PublicPage struct {
+	OrganizationID   string
+	Name             string
+	LogoURL          *string
+	ServiceAreaCodes []string
+	FollowerCount    int
+	PostCount        int
+	FollowedByMe     bool
+	// LandingURL is https://<host> of the organization's active custom domain,
+	// else its active subdomain; nil when it has neither.
+	LandingURL *string
 }

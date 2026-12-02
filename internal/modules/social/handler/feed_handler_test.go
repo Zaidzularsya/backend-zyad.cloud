@@ -33,6 +33,7 @@ type fakeFeedAPI struct {
 	gotBody   string
 	gotMedia  []string
 	feedScope string
+	feedErr   error
 }
 
 func samplePost() service.PostDTO {
@@ -42,7 +43,7 @@ func samplePost() service.PostDTO {
 		ID: hPost, Status: domain.PostPublished, Body: "halo", CreatedAt: created, PublishedAt: &created,
 		Author:    domain.AuthorView{ID: hUser, Name: "Ani", Username: &username},
 		Photos:    []service.PhotoDTO{{ID: "p1", Width: 1080, Height: 810, URL: "https://m.test/a", ThumbURL: "https://m.test/b"}},
-		LikeCount: 3, CommentCount: 2, IsMine: true,
+		LikeCount: 3, CommentCount: 2, IsMine: true, SavedByMe: true,
 	}
 }
 
@@ -61,6 +62,9 @@ func (f *fakeFeedAPI) CreatePost(_ context.Context, userID, body string, mediaID
 func (f *fakeFeedAPI) Feed(_ context.Context, _, scope, _ string, _ int) (service.FeedPage, error) {
 	f.calls = append(f.calls, "feed")
 	f.feedScope = scope
+	if f.feedErr != nil {
+		return service.FeedPage{}, f.feedErr
+	}
 	return service.FeedPage{Items: []service.PostDTO{samplePost()}}, nil
 }
 
@@ -218,7 +222,7 @@ func TestCreatePostResponseContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(keysOf(env.Data), ",")
-	want := "author,body,comment_count,created_at,failure_reason,id,is_mine,like_count,liked_by_me,photos,published_at,status"
+	want := "author,body,comment_count,created_at,failure_reason,id,is_mine,like_count,liked_by_me,page,photos,published_at,saved_by_me,status"
 	if got != want {
 		t.Fatalf("post keys = %s\nwant      %s", got, want)
 	}
@@ -232,6 +236,9 @@ func TestCreatePostResponseContract(t *testing.T) {
 	photo := env.Data["photos"].([]any)[0].(map[string]any)
 	if strings.Join(keysOf(photo), ",") != "height,id,thumb_url,url,width" {
 		t.Fatalf("photo = %v", photo)
+	}
+	if env.Data["saved_by_me"] != true || env.Data["liked_by_me"] != false {
+		t.Fatalf("saved_by_me = %v liked_by_me = %v", env.Data["saved_by_me"], env.Data["liked_by_me"])
 	}
 	if env.Data["created_at"] != "2026-11-30T03:00:00Z" {
 		t.Fatalf("created_at = %v", env.Data["created_at"])
@@ -307,6 +314,24 @@ func TestPostRateLimitHalvedForNewAccounts(t *testing.T) {
 		}
 		if !userKey || !ipKey {
 			t.Fatalf("%s: counter keys = %v", tc.name, counter.counts)
+		}
+	}
+}
+
+func TestFeedScopeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code int
+		body string
+	}{
+		{domain.ErrRegionNotSet, http.StatusConflict, "REGION_NOT_SET"},
+		{domain.ErrFeedScopeUnsupported, http.StatusUnprocessableEntity, "FEED_SCOPE_UNSUPPORTED"},
+	} {
+		api := &fakeFeedAPI{feedErr: tc.err}
+		engine := newFeedEngine(handler.NewFeedHandler(api, nil, nil))
+		w := do(engine, http.MethodGet, "/api/v1/social/feed?scope=region", "", "v1")
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.body) {
+			t.Fatalf("%v -> %d %s", tc.err, w.Code, w.Body.String())
 		}
 	}
 }

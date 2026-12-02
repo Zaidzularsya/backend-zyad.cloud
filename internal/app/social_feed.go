@@ -5,12 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode"
 
+	"github.com/jackc/pgx/v5"
 	goredis "github.com/redis/go-redis/v9"
 
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/middleware"
+	coretenant "zyad.cloud/internal/core/tenant"
+	landingdomain "zyad.cloud/internal/modules/landing/domain"
+	regionservice "zyad.cloud/internal/modules/region/service"
+	socialdomain "zyad.cloud/internal/modules/social/domain"
 	socialhandler "zyad.cloud/internal/modules/social/handler"
 	socialrepo "zyad.cloud/internal/modules/social/repository"
 	socialservice "zyad.cloud/internal/modules/social/service"
@@ -19,16 +26,24 @@ import (
 	"zyad.cloud/internal/platform/storage"
 )
 
+// socialFeedCore is what page posting reuses from the feed: the service and
+// the write rate-limit inputs. Nil when SOCIAL_FEED_ENABLED=false.
+type socialFeedCore struct {
+	svc     *socialservice.FeedService
+	counter middleware.RateCounter
+	ages    socialhandler.AccountAges
+}
+
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
 // and no social S3 provider (SOCIAL_STORAGE_* may be empty). The social
 // storage is its own S3Provider, separate from the tenant asset storage.
-func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, error) {
+func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig, regions socialservice.RegionNamer) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, *socialhandler.RelationHandler, *socialhandler.ProfileHandler, *socialhandler.SaveHandler, *socialFeedCore, error) {
 	if !cfg.Enabled {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	provider, err := newSocialFeedStorage(cfg.Storage)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("social feed storage: %w", err)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("social feed storage: %w", err)
 	}
 	var idem socialservice.IdempotencyStore
 	var counter middleware.RateCounter
@@ -47,8 +62,11 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	)
 	events := socialservice.NewEventService(socialrepo.NewEventRepository(db), time.Now)
 	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now)
+	relations := socialservice.NewRelationService(socialrepo.NewRelationRepository(db), events, time.Now)
+	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
+	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
-	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), nil
+	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages}, nil
 }
 
 // SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).
@@ -123,4 +141,134 @@ func (a socialAccountAges) UserCreatedAt(ctx context.Context, userID string) (ti
 		return time.Time{}, fmt.Errorf("read user created_at: %w", err)
 	}
 	return created, nil
+}
+
+// socialPageBranding reads the tenant's default landing branding (RLS table).
+type socialPageBranding interface {
+	GetDefault(ctx context.Context, scope coretenant.Scope) (landingdomain.LandingBranding, error)
+}
+
+// socialPageAreas lists the tenant's Area Layanan (RLS table).
+type socialPageAreas interface {
+	List(ctx context.Context, scope coretenant.Context) (regionservice.ServiceAreaView, error)
+}
+
+// socialPageSource implements socialservice.PageSource: it reads the page
+// snapshot inputs from organizations (no RLS), landing branding and service
+// areas (RLS, read in the tenant context) so the social module imports none of them.
+type socialPageSource struct {
+	db          *database.Pool
+	branding    socialPageBranding
+	areas       socialPageAreas
+	frontendURL string
+}
+
+// Stable reasons returned by Eligibility.
+const (
+	pageReasonNotCustomer = "not_customer"
+	pageReasonInactive    = "inactive"
+	pageReasonCheckout    = "checkout_workspace"
+)
+
+func (s socialPageSource) Eligibility(ctx context.Context, scope coretenant.Context) (bool, string, error) {
+	orgType, status, _, checkout, err := s.org(ctx, scope.OrganizationID())
+	if err != nil {
+		return false, "", err
+	}
+	switch {
+	case orgType != "customer":
+		return false, pageReasonNotCustomer, nil
+	case status != "active":
+		return false, pageReasonInactive, nil
+	case checkout:
+		return false, pageReasonCheckout, nil
+	}
+	return true, "", nil
+}
+
+func (s socialPageSource) org(ctx context.Context, orgID string) (orgType, status, name string, checkout bool, err error) {
+	err = s.db.QueryRow(ctx, `
+		SELECT type, status, name, COALESCE(metadata, '{}'::jsonb) ? 'tenant_checkout_organization_id'
+		FROM organizations WHERE id = $1::uuid`, orgID).Scan(&orgType, &status, &name, &checkout)
+	if err != nil {
+		return "", "", "", false, fmt.Errorf("read organization for social page: %w", err)
+	}
+	return orgType, status, name, checkout, nil
+}
+
+func (s socialPageSource) Snapshot(ctx context.Context, scope coretenant.Context) (socialdomain.PageSnapshot, error) {
+	_, _, name, _, err := s.org(ctx, scope.OrganizationID())
+	if err != nil {
+		return socialdomain.PageSnapshot{}, err
+	}
+	snap := socialdomain.PageSnapshot{DisplayName: name, ServiceAreaCodes: []string{}}
+
+	tenantScope, err := coretenant.NewScope(scope)
+	if err != nil {
+		return socialdomain.PageSnapshot{}, fmt.Errorf("tenant scope: %w", err)
+	}
+	branding, err := s.branding.GetDefault(ctx, tenantScope)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return socialdomain.PageSnapshot{}, fmt.Errorf("read branding: %w", err)
+	}
+	if err == nil {
+		snap.LogoURL = absoluteLogoURL(branding.LogoLightURL, s.frontendURL)
+	}
+
+	view, err := s.areas.List(ctx, scope)
+	if err != nil {
+		return socialdomain.PageSnapshot{}, fmt.Errorf("read service areas: %w", err)
+	}
+	for _, a := range view.Items {
+		snap.ServiceAreaCodes = append(snap.ServiceAreaCodes, a.Code)
+	}
+	return snap, nil
+}
+
+// absoluteLogoURL returns nil for an empty or unsafe logo. Only absolute
+// http(s):// URLs and relative "/…" paths are accepted (the latter made absolute
+// with the frontend origin); protocol-relative "//host", other schemes and
+// values with quotes, whitespace or control characters are rejected because the
+// URL ends up in markup rendered by clients.
+func absoluteLogoURL(logo, frontendURL string) *string {
+	logo = strings.TrimSpace(logo)
+	if logo == "" || strings.ContainsAny(logo, "\"'<> \t\r\n\\") || strings.IndexFunc(logo, unicode.IsControl) >= 0 {
+		return nil
+	}
+	switch {
+	case strings.HasPrefix(logo, "https://"), strings.HasPrefix(logo, "http://"):
+	case strings.HasPrefix(logo, "/") && !strings.HasPrefix(logo, "//"):
+		logo = strings.TrimRight(frontendURL, "/") + logo
+	default:
+		return nil
+	}
+	return &logo
+}
+
+// buildSocialPageTenant returns nil when SOCIAL_FEED_ENABLED=false (routes absent, 404).
+func buildSocialPageTenant(db *database.Pool, enabled bool, source socialservice.PageSource) *socialhandler.PageTenantHandler {
+	if !enabled {
+		return nil
+	}
+	svc := socialservice.NewPageService(source, socialrepo.NewPageRepository(db), time.Now)
+	return socialhandler.NewPageTenantHandler(svc)
+}
+
+// buildSocialPagePost enables posting as a page on the feed service and returns
+// its handler; nil when the feed is disabled.
+func buildSocialPagePost(db *database.Pool, core *socialFeedCore, source socialservice.PageSource) *socialhandler.PagePostHandler {
+	if core == nil {
+		return nil
+	}
+	core.svc.WithPages(source, socialrepo.NewPageRepository(db))
+	return socialhandler.NewPagePostHandler(core.svc, core.counter, core.ages)
+}
+
+// buildSocialPagePublic returns nil when the feed is disabled (routes absent, 404).
+func buildSocialPagePublic(db *database.Pool, core *socialFeedCore, regions socialservice.RegionNamer) *socialhandler.PagePublicHandler {
+	if core == nil {
+		return nil
+	}
+	svc := socialservice.NewPagePublicService(socialrepo.NewPagePublicRepository(db), regions, core.svc, time.Now)
+	return socialhandler.NewPagePublicHandler(svc, core.counter, core.ages)
 }

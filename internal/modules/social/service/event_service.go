@@ -18,6 +18,11 @@ const (
 	partitionRetainMonth = 12
 )
 
+// eventSurfaces lists the feed surfaces the app may report from; anything else rejects the batch.
+var eventSurfaces = map[string]bool{
+	"global": true, "following": true, "region": true, "saved": true, "profile": true, "page": true,
+}
+
 var eventUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // EventStore is the event persistence (repository.EventRepository).
@@ -60,7 +65,7 @@ func (s *EventService) Record(ctx context.Context, userID string, in []EventInpu
 	now := s.clock().UTC()
 	events := make([]domain.Event, 0, len(in))
 	for _, e := range in {
-		if !eventUUID.MatchString(e.PostID) || (e.Surface != "global" && e.Surface != "profile") {
+		if !eventUUID.MatchString(e.PostID) || !eventSurfaces[e.Surface] {
 			return domain.ErrEventInvalid
 		}
 		switch e.Type {

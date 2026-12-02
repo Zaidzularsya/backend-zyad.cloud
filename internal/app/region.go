@@ -14,6 +14,7 @@ import (
 	regionhandler "zyad.cloud/internal/modules/region/handler"
 	regionrepo "zyad.cloud/internal/modules/region/repository"
 	regionservice "zyad.cloud/internal/modules/region/service"
+	socialservice "zyad.cloud/internal/modules/social/service"
 	userservice "zyad.cloud/internal/modules/user/service"
 	"zyad.cloud/internal/platform/database"
 	"zyad.cloud/internal/platform/redis"
@@ -23,6 +24,7 @@ import (
 // shared with consumers that validate district codes (service areas, user district).
 type regionModule struct {
 	Service  *regionservice.RegionService
+	Areas    *regionservice.ServiceAreaService
 	Handlers region.Handlers
 }
 
@@ -37,6 +39,7 @@ func buildRegion(db *database.Pool, redisClient *redis.Client, limits regionserv
 	)
 	return regionModule{
 		Service: svc,
+		Areas:   areas,
 		Handlers: region.Handlers{
 			Public:   regionhandler.NewPublicHandler(svc, redisClient),
 			Tenant:   regionhandler.NewTenantHandler(areas, redisClient),
@@ -86,4 +89,24 @@ func (v userRegionValidator) ValidateDistrict(ctx context.Context, code string) 
 		RegencyName:  r.RegencyName,
 		ProvinceName: r.ProvinceName,
 	}, nil
+}
+
+// socialRegionNamer adapts the region module to social/service.RegionNamer so
+// the social module never imports region. A code that is no longer an active
+// district yields (nil, nil): the profile then shows region null.
+type socialRegionNamer struct {
+	svc interface {
+		ValidateDistrict(ctx context.Context, code string) (regionservice.RegionWithAncestors, error)
+	}
+}
+
+func (n socialRegionNamer) Describe(ctx context.Context, code string) (*socialservice.RegionNameDTO, error) {
+	r, err := n.svc.ValidateDistrict(ctx, code)
+	if errors.Is(err, regiondomain.ErrRegionNotDistrict) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &socialservice.RegionNameDTO{Code: r.Code, DistrictName: r.Name, RegencyName: r.RegencyName}, nil
 }

@@ -380,6 +380,12 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 			middleware.RequireCustomerOrPlatformTenant(),
 		)
 		deps.SocialHandlers.Tenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		if deps.SocialHandlers.PageTenant != nil {
+			deps.SocialHandlers.PageTenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		}
+		if deps.SocialHandlers.PagePost != nil {
+			deps.SocialHandlers.PagePost.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		}
 	}
 
 	// Service areas (Area Layanan): same tenant rules as social settings, no entitlement gate

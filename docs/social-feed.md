@@ -131,3 +131,118 @@ TEST_DB_HOST=localhost TEST_DB_USERNAME=<role_test> TEST_DB_PASSWORD=<password> 
 ```
 
 Bila DB test atau `vipsthumbnail` tidak tersedia, test terkait belum dijalankan; jangan dianggap lulus.
+
+## Relasi, tab, profil, dan simpan (Tahap 3b-2a)
+
+Endpoint (semua di belakang `SOCIAL_FEED_ENABLED`, auth user tanpa tenant; kontrak lengkap di
+`api/openapi.yaml`):
+
+| Area | Endpoint |
+|---|---|
+| Ikuti | `PUT/DELETE /social/users/{id}/follow` (200 `{following, follower_count}`) |
+| Blokir / bisukan | `PUT/DELETE /social/users/{id}/block`, `.../mute` (204), `GET /social/me/blocks`, `GET /social/me/mutes` |
+| Profil | `GET /social/users/{id}`, `GET /social/users/by-username/{username}`, `GET /social/users/{id}/posts`, `.../followers`, `.../following` |
+| Simpan | `PUT/DELETE /social/posts/{id}/save` (200 `{saved}`), `GET /social/me/saved` |
+| Tab feed | `GET /social/feed?scope=global\|following\|region` |
+
+Objek postingan di semua respons kini memiliki `saved_by_me` (penambahan field, bukan breaking change).
+
+### Aturan
+
+- **Blokir dua arah.** Bila A memblokir B atau sebaliknya, keduanya tidak melihat postingan, komentar, profil,
+  maupun entri daftar pengikut satu sama lain, dan ikuti/suka/komentar/simpan terhadap pihak itu menjadi 404
+  (tanpa membocorkan blokir). Memblokir menghapus follow dua arah dalam satu transaksi; membuka blokir tidak
+  mengembalikannya. Like/komentar lama tidak dihapus, hanya tersembunyi selama blokir.
+- **Balasan.** Membalas komentar yang penulisnya terblokir dua arah mengembalikan 422 `COMMENT_PARENT_INVALID`
+  (sama dengan parent tidak dikenal), bukan 404.
+- **Bisukan satu arah dan hanya feed.** Menyaring tiga scope feed (`global`, `following`, `region`); tidak
+  memengaruhi profil, detail postingan, daftar postingan user, Tersimpan, atau komentar.
+- **Tab.** `following` = postingan yang diikuti + postingan sendiri yang sudah `published`. `region` = postingan
+  dengan snapshot kecamatan sama dengan kecamatan profil penonton (postingan lama tanpa snapshot tidak muncul);
+  penonton tanpa kecamatan mendapat 409 `REGION_NOT_SET`. Scope tak dikenal: 422 `FEED_SCOPE_UNSUPPORTED`.
+- **Profil.** Tanpa email/telepon/tenant/tagihan. `follower_count` hanya menghitung pengikut aktif;
+  `following_count` menghitung semua yang diikuti. `region` bernilai `null` bila belum diatur atau kode tersimpan
+  sudah bukan kecamatan aktif. User tidak ada/tidak aktif/terblokir dua arah: 404 `USER_NOT_FOUND`.
+- **Simpan.** Idempoten. Hanya postingan yang terlihat; membatalkan simpan pada postingan yang sudah tidak
+  terlihat mengembalikan 404. `GET /social/me/saved` hanya memuat yang masih terlihat, urut waktu simpan terbaru.
+- **Kode error baru:** `USER_NOT_FOUND` ("Pengguna tidak ditemukan.", 404), `CANNOT_FOLLOW_SELF` (422),
+  `CANNOT_TARGET_SELF` (422), `REGION_NOT_SET` (409). `USER_NOT_FOUND` juga dipakai endpoint lama
+  `/app/social/customer-invites` dengan pesan berbeda; bedakan lewat konteks endpoint.
+- **Event server:** `follow`, `save`, `hide` (bisukan); tidak ada di whitelist klien (`impression|view`).
+
+### Rate limit tambahan
+
+| Aksi | Batas |
+|---|---|
+| ikuti / batal ikuti (satu bucket) | 60 / jam |
+| blokir, buka blokir, bisukan, batal bisukan (satu bucket) | 60 / jam |
+| simpan / batal simpan (satu bucket) | 120 / menit |
+
+Aturan per-IP 3x dan akun baru setengah batas berlaku sama seperti di atas.
+
+## Halaman tenant (Tahap 3b-2b)
+
+Organisasi pelanggan dapat punya satu halaman sosial resmi: postingan tampil dengan lencana `page` dan warga
+dapat mengikuti halamannya. Seluruhnya di belakang `SOCIAL_FEED_ENABLED` (route tenant dan publik tidak ada
+bila mati) dan tanpa gate entitlement. Kontrak lengkap di `api/openapi.yaml`.
+
+| Area | Endpoint |
+|---|---|
+| Status / aktifkan / nonaktifkan | `GET`, `PUT`, `DELETE /app/social/page` (tenant) |
+| Posting sebagai halaman | `POST /app/social/page/posts`, `DELETE /app/social/page/posts/{id}` (tenant) |
+| Halaman publik | `GET /social/pages/{org_id}`, `GET /social/pages/{org_id}/posts` |
+| Ikuti halaman | `PUT/DELETE /social/pages/{org_id}/follow` (200 `{following, follower_count}`) |
+
+Organisasi selalu berasal dari konteks tenant, tidak pernah dari body atau path endpoint tenant.
+
+### Izin
+
+| Izin | Pemegang | Dipakai untuk |
+|---|---|---|
+| `social.page.manage` | `organization_owner` | `PUT`/`DELETE /app/social/page`; menghapus postingan halaman milik orang lain |
+| `social.post` | `organization_owner`, `admin` | `POST /app/social/page/posts` |
+
+`GET /app/social/page` terbuka untuk semua anggota tenant. `DELETE /app/social/page/posts/{id}` sengaja tanpa
+gate izin: penulis tetap dapat menghapus postingannya walau `social.post`-nya dicabut; pemegang
+`social.page.manage` dapat menghapus postingan halaman siapa pun; selain itu 404 `POST_NOT_FOUND` (termasuk
+postingan halaman tenant lain dan postingan pribadi).
+
+### Kelayakan dan snapshot
+
+- `GET /app/social/page` -> `{status: active|inactive|none, can_activate, reason|null, page|null}`.
+  `reason`: `not_customer`, `inactive`, `checkout_workspace` (workspace hasil checkout tenant).
+- `PUT` mengaktifkan (atau mengaktifkan ulang) dan menyegarkan snapshot; tidak layak -> 409 `PAGE_NOT_ALLOWED`
+  dan tidak ada baris dibuat. `DELETE` -> 204; belum pernah aktif -> 404 `PAGE_NOT_FOUND`.
+- Snapshot: `display_name` = nama organisasi; `logo_url` = logo terang branding (path relatif dijadikan
+  absolut dengan base URL frontend, kosong -> `null`); `service_area_codes` = Area Layanan saat ini.
+  Disegarkan saat aktivasi dan setiap kali memposting sebagai halaman.
+
+### Postingan halaman
+
+- Alur sama dengan postingan pribadi (upload foto 3b-1, <= 4 foto, `Idempotency-Key`, email terverifikasi) dan
+  memakai bucket rate limit `post` yang sama (10 / jam per user). Kunci idempotensi dipisah per organisasi,
+  jadi postingan pribadi dan halaman tidak berbagi kunci.
+- Halaman bukan `active` -> 409 `PAGE_NOT_ACTIVE`.
+- Kecamatan postingan = `service_area_codes` halaman (kosong -> tanpa baris wilayah, tidak muncul di tab
+  Wilayah). Staf tanpa kecamatan profil tetap boleh memposting.
+- Objek postingan memiliki field `page`: `null` untuk postingan pribadi, atau
+  `{organization_id, name, logo_url, official: true}` (penambahan field, bukan breaking change). `author`
+  tetap staf penulis.
+
+### Visibilitas dan ikuti
+
+- Postingan halaman terlihat bila aturan postingan biasa terpenuhi **dan** halaman `active` **dan**
+  organisasi `active`. Blokir/bisukan terhadap staf penulis tetap berlaku (bisukan tidak berlaku di daftar
+  postingan halaman). Halaman dinonaktifkan -> postingannya hilang dari Global, Wilayah, Mengikuti, detail, dan
+  halaman publik; diaktifkan lagi -> tampil kembali.
+- Tab Mengikuti = penulis diikuti OR halaman diikuti OR milik sendiri.
+- Halaman publik: `{organization_id, name, logo_url, service_areas, follower_count, post_count,
+  followed_by_me, landing_url}` tanpa email/telepon/anggota/tagihan. `landing_url` = `https://<host>` domain
+  kustom aktif dengan TLS aktif (`ssl_status = 'active'`), kalau tidak ada subdomain aktif, kalau tidak ada `null`.
+- Halaman tidak aktif / tidak dikenal / id salah format: 404 `PAGE_NOT_FOUND`. Ikuti idempoten, butuh email
+  terverifikasi, bucket rate limit `follow` (60 / jam) dibagi dengan ikuti user. `follower_count` hanya
+  menghitung pengikut dengan akun aktif.
+
+### Kode error baru
+
+`PAGE_NOT_ALLOWED` (409), `PAGE_NOT_ACTIVE` (409), `PAGE_NOT_FOUND` (404).

@@ -38,6 +38,7 @@ var domainErrors = []struct {
 	{domain.ErrMediaInvalid, "MEDIA_INVALID", "Foto tidak valid atau sudah dipakai.", http.StatusUnprocessableEntity},
 	{domain.ErrCursorInvalid, "CURSOR_INVALID", "Kursor halaman tidak valid.", http.StatusUnprocessableEntity},
 	{domain.ErrFeedScopeUnsupported, "FEED_SCOPE_UNSUPPORTED", "Jenis feed belum tersedia.", http.StatusUnprocessableEntity},
+	{domain.ErrRegionNotSet, "REGION_NOT_SET", "Atur kecamatan Anda di profil untuk melihat feed wilayah.", http.StatusConflict},
 	{domain.ErrMediaQuotaExceeded, "MEDIA_QUOTA_EXCEEDED", "Kuota penyimpanan foto Anda sudah penuh.", http.StatusUnprocessableEntity},
 	{domain.ErrMediaStorageFull, "MEDIA_STORAGE_FULL", "Penyimpanan foto sedang penuh. Coba lagi nanti.", http.StatusServiceUnavailable},
 	{domain.ErrCommentInvalid, "COMMENT_INVALID", "Komentar harus 1 sampai 1000 karakter.", http.StatusUnprocessableEntity},
@@ -45,6 +46,14 @@ var domainErrors = []struct {
 	{domain.ErrCommentNotFound, "COMMENT_NOT_FOUND", "Komentar tidak ditemukan.", http.StatusNotFound},
 	{domain.ErrEventInvalid, "EVENT_INVALID", "Event tidak valid.", http.StatusUnprocessableEntity},
 	{domain.ErrPostNotFound, "POST_NOT_FOUND", "Postingan tidak ditemukan.", http.StatusNotFound},
+	// Relations (3b-2a). Distinct sentinel from ErrUserNotFound above.
+	{domain.ErrSocialUserNotFound, "USER_NOT_FOUND", "Pengguna tidak ditemukan.", http.StatusNotFound},
+	{domain.ErrCannotFollowSelf, "CANNOT_FOLLOW_SELF", "Anda tidak dapat mengikuti diri sendiri.", http.StatusUnprocessableEntity},
+	{domain.ErrCannotTargetSelf, "CANNOT_TARGET_SELF", "Anda tidak dapat memblokir atau membisukan diri sendiri.", http.StatusUnprocessableEntity},
+	// Pages (3b-2b).
+	{domain.ErrPageNotAllowed, "PAGE_NOT_ALLOWED", "Organisasi ini tidak dapat mengaktifkan halaman sosial.", http.StatusConflict},
+	{domain.ErrPageNotActive, "PAGE_NOT_ACTIVE", "Halaman sosial belum aktif.", http.StatusConflict},
+	{domain.ErrPageNotFound, "PAGE_NOT_FOUND", "Halaman tidak ditemukan.", http.StatusNotFound},
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
