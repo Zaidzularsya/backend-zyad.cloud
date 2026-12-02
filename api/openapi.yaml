@@ -11833,7 +11833,7 @@ paths:
       security:
         - BearerAuth: []
       description: >
-        Public data only (no email, phone, tenant or billing data). 404 `USER_NOT_FOUND` for an unknown, malformed, inactive or two-way blocked user. `follower_count` counts only followers whose account is active; `following_count` counts everyone the user follows. `region` is null when the user has not set one or when the stored district is no longer an active district. Does not require a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+        Public data only (no email, phone, tenant or billing data). 404 `USER_NOT_FOUND` for an unknown, malformed, inactive, suspended (see `POST /social/moderation/users/{id}/suspend`) or two-way blocked user. `follower_count` counts only followers whose account is active; `following_count` counts everyone the user follows. `region` is null when the user has not set one or when the stored district is no longer an active district. Does not require a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       parameters:
         - name: id
           in: path
@@ -16564,6 +16564,1141 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/social/reports:
+    post:
+      summary: Report a post, comment or user
+      operationId: createSocialReport
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Targets: `post`, `comment` or `user`; `reason` is one of `spam`, `gambling`, `pornography`, `sara`, `violence`, `fraud`, `other`.
+        `note` is trimmed, at most 500 characters, and mandatory for `other`; anything else is 422 `REPORT_INVALID`.
+        Reporting yourself or your own content is 422 `REPORT_SELF`. A target the caller cannot see is 404 (`POST_NOT_FOUND`,
+        `COMMENT_NOT_FOUND` or `USER_NOT_FOUND`). 201 creates a report; 200 returns the reporter's existing open report on
+        the same target (idempotent). The third eligible report on a `visible` post (distinct reporters, account at least 24 hours old,
+        report `open`) moves it to `hidden_pending_review` and emails the super admins once per transition.
+        Requires a verified email. A suspended user gets 403 `SOCIAL_SUSPENDED`.
+        Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 20 per hour (`429 RATE_LIMITED`). Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialCreateReportRequest"
+      responses:
+        "201":
+          description: Report created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialReport"
+        "200":
+          description: The reporter already has an open report on this target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialReport"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`) or suspended (`SOCIAL_SUSPENDED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Target not found or the social feed is disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`REPORT_INVALID` or `REPORT_SELF`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited (`RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/reports:
+    get:
+      summary: List reported targets (queue)
+      operationId: listSocialModerationReports
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Reports grouped per target, newest report first (keyset cursor). `status` defaults to `open`; `limit` defaults to 20 (max 100, values of 0 or less use the default).
+        An unknown `status` or `target_type`, or a non-numeric `limit`, is 422 `MODERATION_INVALID`; a malformed `cursor` is 422 `CURSOR_INVALID`. Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [open, resolved, dismissed]
+            default: open
+        - name: target_type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [post, comment, user]
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialModerationQueue"
+        "422":
+          description: "`MODERATION_INVALID` or `CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/summary:
+    get:
+      summary: Moderation badge counts
+      operationId: getSocialModerationSummary
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Counts of open reports and of posts in `hidden_pending_review`. Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialModerationSummary"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/targets/{type}/{id}:
+    get:
+      summary: Reported target detail
+      operationId: getSocialModerationTarget
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Full content of a reported target with its reports and moderation history, including a post already deleted by its author (`deleted_by_author`).
+        `type` other than `post`, `comment` or `user` is 422 `MODERATION_INVALID`; an unknown or malformed id is 404 (`POST_NOT_FOUND`, `COMMENT_NOT_FOUND` or `USER_NOT_FOUND`).
+        Photos are fetched through `GET /social/moderation/media/{media_id}/content`; storage keys are never returned. Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [post, comment, user]
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialModerationTarget"
+        "404":
+          description: Target not found or the social feed is disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/posts/{id}/restore:
+    post:
+      summary: Restore a removed or hidden post
+      operationId: restoreSocialModerationPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Sets the post back to `visible` and resolves its open reports; photos quarantined by a removal are moved back (a merely hidden post never had its photos moved). Already `visible` is 409 `MODERATION_STATE_CONFLICT`; a post its author deleted is 409 `POST_DELETED_BY_AUTHOR`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`POST_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`MODERATION_STATE_CONFLICT` or `POST_DELETED_BY_AUTHOR`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/posts/{id}/remove:
+    post:
+      summary: Remove a post
+      operationId: removeSocialModerationPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Sets the post to `removed`, resolves its open reports and moves its photos to quarantine (never deleted permanently here). Already `removed` is 409 `MODERATION_STATE_CONFLICT`; a post its author deleted is 409 `POST_DELETED_BY_AUTHOR`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`POST_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`MODERATION_STATE_CONFLICT` or `POST_DELETED_BY_AUTHOR`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/comments/{id}/remove:
+    post:
+      summary: Remove a comment
+      operationId: removeSocialModerationComment
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Sets the comment to `removed`; clients see a placeholder with `removed_by_moderator: true`. Already removed is 409 `MODERATION_STATE_CONFLICT`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`COMMENT_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`MODERATION_STATE_CONFLICT`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/comments/{id}/restore:
+    post:
+      summary: Restore a removed comment
+      operationId: restoreSocialModerationComment
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Sets the comment back to `visible`. Already visible is 409 `MODERATION_STATE_CONFLICT`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`COMMENT_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`MODERATION_STATE_CONFLICT`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/users/{id}/suspend:
+    post:
+      summary: Suspend a user from the social features
+      operationId: suspendSocialUser
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        `until` (RFC 3339, must be in the future, otherwise 422 `MODERATION_INVALID`) is optional; null or absent means no end date. Suspending yourself is 422 `CANNOT_TARGET_SELF`.
+        While suspended the user gets 403 `SOCIAL_SUSPENDED` for posting, commenting, liking, following, reporting and posting as a tenant page; their content disappears from feeds and their profile is 404 `USER_NOT_FOUND`.
+        Posts they wrote as a tenant page stay visible. Suspending an already suspended user updates the record. An expired `until` counts as active again. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationSuspendRequest"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`USER_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID` or `CANNOT_TARGET_SELF`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/users/{id}/unsuspend:
+    post:
+      summary: Lift a user's suspension
+      operationId: unsuspendSocialUser
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        A user who is not suspended is 409 `MODERATION_STATE_CONFLICT`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`USER_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`MODERATION_STATE_CONFLICT`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/reports/{id}/dismiss:
+    post:
+      summary: Dismiss a report
+      operationId: dismissSocialReport
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Marks the open report and every other open report on the same target `dismissed`, without touching the target. `id` is a report id from the target detail; an unknown or no longer open report is 404 `REPORT_NOT_FOUND`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`REPORT_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/media/{media_id}/content:
+    get:
+      summary: Stream a photo for a moderator
+      operationId: getSocialModerationMediaContent
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Streams the photo bytes (active or quarantined) so moderators can review content that has no public URL. `variant` is `large` (default, 1080 px) or `thumb` (320 px); another value is 422 `MODERATION_INVALID`.
+        Unknown media, a purged object, or an object missing from storage is 404 `MEDIA_NOT_FOUND`. The response is sent with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: media_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: variant
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [large, thumb]
+            default: large
+      responses:
+        "200":
+          description: Image bytes; `Content-Type` is the stored type (`application/octet-stream` when unknown)
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: "`MEDIA_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/storage:
+    get:
+      summary: Social media storage usage
+      operationId: getSocialModerationStorage
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Usage of the social media bucket against `SOCIAL_MEDIA_TOTAL_CAP_BYTES`. `percent` is `total_bytes / cap_bytes * 100` with one decimal and null when no cap is configured. Super admins are emailed at 80% and 90% (once per threshold per WIB day). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialStorageUsage"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/users/{id}/quota:
+    get:
+      summary: Get a user's media quota
+      operationId: getSocialUserQuota
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        `quota_bytes` is the override set by a super admin (null = the default `default_bytes`). `used_bytes` counts live media only; quarantined media is excluded. A malformed id is 404 `USER_NOT_FOUND`. Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialUserQuota"
+        "404":
+          description: "`USER_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Set or reset a user's media quota
+      operationId: setSocialUserQuota
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        `quota_bytes` between 0 and 1 TiB (1099511627776) sets the override; null or absent restores the default. Outside that range is 422 `QUOTA_INVALID`. `reason` is required (1 to 500 characters). Audited. Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialSetUserQuotaRequest"
+      responses:
+        "204":
+          description: Done
+        "404":
+          description: "`USER_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`QUOTA_INVALID` or `MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/quarantine:
+    get:
+      summary: List quarantined posts
+      operationId: listSocialQuarantine
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Posts whose media is in, or moving through, quarantine, newest deletion first (keyset cursor). Filters: `user_id` (author), `before` (RFC 3339, deletion time). `limit` defaults to 20 (max 100).
+        A malformed `user_id`, `before` or non-numeric `limit` is 422 `MODERATION_INVALID`; a malformed `cursor` is 422 `CURSOR_INVALID`. Nothing in quarantine is deleted automatically; see `DELETE /social/moderation/quarantine/posts/{post_id}`. Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: user_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialQuarantinePage"
+        "422":
+          description: "`MODERATION_INVALID` or `CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/quarantine/posts/{post_id}:
+    delete:
+      summary: Permanently delete a post's quarantined media
+      operationId: purgeSocialQuarantinedPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Queues permanent deletion of the post's quarantined files; the worker performs it, so the answer is 202. Only quarantined files are queued (`requested`); files of the same post that are not (yet) quarantined are counted in `skipped`.
+        When the post has no quarantined file at all the answer is 409 `QUARANTINE_NOT_READY`. `reason` is required (1 to 500 characters) and is sent as the JSON body of the DELETE. Audited (`social.media_purged`).
+        Requires the global permission `platform.social.purge` in addition to `platform.social.moderate`; only the super admin holds it. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: post_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "202":
+          description: Accepted; deletion runs in the worker
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialPurgeResult"
+        "404":
+          description: "`POST_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`QUARANTINE_NOT_READY`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` or `platform.social.purge` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/app/social/page/comments/{id}:
+    delete:
+      summary: Remove a comment on a post of the tenant page
+      operationId: removeSocialPageComment
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Tenant moderator action: removes (moderation state `removed`) a comment on a post published as the calling organization's page. Requires `social.moderate` (organization owner and admin; a global holder also passes). `reason` is required (1 to 500 characters) and is sent as the JSON body. Clients then see a placeholder with `removed_by_moderator: true`.
+        A comment on any other post, an unknown or malformed id, a deleted comment or an already removed comment is 404 `COMMENT_NOT_FOUND`. Requires a verified email. Audited (`social.comment_removed_by_tenant`). The organization comes from the tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialModerationReason"
+      responses:
+        "204":
+          description: Removed
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (tenant, `social.moderate`) or email not verified (`EMAIL_NOT_VERIFIED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`COMMENT_NOT_FOUND` or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`MODERATION_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   parameters:
     OrganizationID:
@@ -21065,6 +22200,10 @@ components:
           allOf:
             - $ref: "#/components/schemas/SocialPageBadge"
           description: Set when the post was published as a tenant page (the `author` is then the staff member); null for personal posts.
+        moderation_state:
+          type: string
+          enum: [visible, hidden_pending_review]
+          description: Present only for the author (omitted for other viewers). `hidden_pending_review` means automatic hiding by reports; the post is then visible only to its author until a moderator decides.
     SocialPostEnvelope:
       type: object
       required: [success, message, data]
@@ -21418,6 +22557,9 @@ components:
         deleted:
           type: boolean
           description: Tombstone of a deleted top-level comment that still has replies.
+        removed_by_moderator:
+          type: boolean
+          description: Omitted unless true. True on the placeholder left by a moderator or tenant removal (`body` is null).
     SocialCommentPage:
       type: object
       required: [items, next_cursor]
@@ -21451,6 +22593,337 @@ components:
           type: string
         data:
           $ref: "#/components/schemas/SocialCommentPage"
+    SocialCreateReportRequest:
+      type: object
+      required: [target_type, target_id, reason]
+      properties:
+        target_type:
+          type: string
+          enum: [post, comment, user]
+        target_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum: [spam, gambling, pornography, sara, violence, fraud, other]
+        note:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: Trimmed; required when `reason` is `other`.
+    SocialReport:
+      type: object
+      required: [id, target_type, target_id, reason, note, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        target_type:
+          type: string
+          enum: [post, comment, user]
+        target_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+        note:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    SocialModerationReason:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    SocialModerationSuspendRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        until:
+          type: string
+          format: date-time
+          nullable: true
+          description: Must be in the future; null or absent means no end date.
+    SocialSetUserQuotaRequest:
+      type: object
+      required: [reason]
+      properties:
+        quota_bytes:
+          type: integer
+          format: int64
+          nullable: true
+          minimum: 0
+          maximum: 1099511627776
+          description: Null or absent restores the default quota from the environment.
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    SocialModerationPerson:
+      type: object
+      required: [id, name, username]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        username:
+          type: string
+          nullable: true
+    SocialModerationQueueItem:
+      type: object
+      required: [target_type, target_id, target, report_count, reasons, latest_report_at]
+      properties:
+        target_type:
+          type: string
+          enum: [post, comment, user]
+        target_id:
+          type: string
+          format: uuid
+        target:
+          type: object
+          required: [excerpt, author, moderation_state, photo_count]
+          properties:
+            excerpt:
+              type: string
+            author:
+              type: object
+              nullable: true
+              allOf:
+                - $ref: "#/components/schemas/SocialModerationPerson"
+            moderation_state:
+              type: string
+              description: "`visible`, `hidden_pending_review` or `removed` for posts; `visible` or `removed` for comments."
+            photo_count:
+              type: integer
+        report_count:
+          type: integer
+        reasons:
+          type: object
+          description: Report count per reason.
+          additionalProperties:
+            type: integer
+        latest_report_at:
+          type: string
+          format: date-time
+    SocialModerationQueue:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SocialModerationQueueItem"
+        next_cursor:
+          type: string
+          nullable: true
+    SocialModerationSummary:
+      type: object
+      required: [open_reports, hidden_pending_review]
+      properties:
+        open_reports:
+          type: integer
+        hidden_pending_review:
+          type: integer
+    SocialModerationTarget:
+      type: object
+      required: [target_type, target_id, body, author, page, post_id, moderation_state, deleted_by_author, photos, reports, history]
+      properties:
+        target_type:
+          type: string
+          enum: [post, comment, user]
+        target_id:
+          type: string
+          format: uuid
+        body:
+          type: string
+        author:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/SocialModerationPerson"
+        page:
+          type: object
+          nullable: true
+          description: Set when the post was published as a tenant page.
+          required: [organization_id, name]
+          properties:
+            organization_id:
+              type: string
+              format: uuid
+            name:
+              type: string
+        post_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The post a comment belongs to; null for other targets.
+        moderation_state:
+          type: string
+        deleted_by_author:
+          type: boolean
+        photos:
+          type: array
+          items:
+            type: object
+            required: [id, width, height, quarantine_state]
+            properties:
+              id:
+                type: string
+                format: uuid
+                description: Use as `media_id` of the media content endpoint.
+              width:
+                type: integer
+              height:
+                type: integer
+              quarantine_state:
+                type: string
+                enum: [none, pending, quarantined, restore_pending, purge_pending, purged]
+        reports:
+          type: array
+          items:
+            type: object
+            required: [id, reporter_id, reporter_name, reason, note, status, created_at, resolved_at, resolution_note]
+            properties:
+              id:
+                type: string
+                format: uuid
+              reporter_id:
+                type: string
+                format: uuid
+              reporter_name:
+                type: string
+              reason:
+                type: string
+              note:
+                type: string
+                nullable: true
+              status:
+                type: string
+                enum: [open, resolved, dismissed]
+              created_at:
+                type: string
+                format: date-time
+              resolved_at:
+                type: string
+                format: date-time
+                nullable: true
+              resolution_note:
+                type: string
+                nullable: true
+        history:
+          type: array
+          description: Moderation events from `audit_logs`.
+          items:
+            type: object
+            required: [event, actor_user_id, actor_name, reason, created_at]
+            properties:
+              event:
+                type: string
+              actor_user_id:
+                type: string
+                format: uuid
+                nullable: true
+              actor_name:
+                type: string
+                nullable: true
+              reason:
+                type: string
+              created_at:
+                type: string
+                format: date-time
+    SocialStorageUsage:
+      type: object
+      required: [active_bytes, quarantine_bytes, total_bytes, cap_bytes, percent]
+      properties:
+        active_bytes:
+          type: integer
+          format: int64
+        quarantine_bytes:
+          type: integer
+          format: int64
+          description: Objects moving to, held in, or leaving quarantine.
+        total_bytes:
+          type: integer
+          format: int64
+        cap_bytes:
+          type: integer
+          format: int64
+          description: "`SOCIAL_MEDIA_TOTAL_CAP_BYTES`; 0 means no cap."
+        percent:
+          type: number
+          nullable: true
+          description: Null when no cap is configured.
+    SocialUserQuota:
+      type: object
+      required: [quota_bytes, default_bytes, used_bytes]
+      properties:
+        quota_bytes:
+          type: integer
+          format: int64
+          nullable: true
+          description: Super admin override; null means the default applies.
+        default_bytes:
+          type: integer
+          format: int64
+        used_bytes:
+          type: integer
+          format: int64
+          description: Live media of the user; quarantined media is excluded.
+    SocialQuarantineItem:
+      type: object
+      required: [post_id, author, deleted_by, deleted_at, file_count, total_bytes, state]
+      properties:
+        post_id:
+          type: string
+          format: uuid
+        author:
+          $ref: "#/components/schemas/SocialModerationPerson"
+        deleted_by:
+          type: string
+          enum: [author, moderator]
+        deleted_at:
+          type: string
+          format: date-time
+        file_count:
+          type: integer
+        total_bytes:
+          type: integer
+          format: int64
+        state:
+          type: string
+          description: A transitional state (`pending`, `restore_pending`, `purge_pending`) of any file of the post, otherwise `quarantined`.
+    SocialQuarantinePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SocialQuarantineItem"
+        next_cursor:
+          type: string
+          nullable: true
+    SocialPurgeResult:
+      type: object
+      required: [requested, skipped]
+      properties:
+        requested:
+          type: integer
+          description: Files queued for permanent deletion.
+        skipped:
+          type: integer
+          description: Files of the same post that are not (yet) quarantined.
     SocialEventBatch:
       type: object
       required: [events]
