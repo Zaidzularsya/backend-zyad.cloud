@@ -91,7 +91,12 @@ type writeLimiter struct {
 // rl:social:feed:<action>:{ip,user}:. Young accounts share the user bucket at
 // half the limit.
 func (l writeLimiter) limits(action string, userLimit int, window time.Duration) []gin.HandlerFunc {
-	prefix := "rl:social:feed:" + action + ":"
+	return l.limitsWithPrefix("rl:social:feed:"+action+":", userLimit, window)
+}
+
+// limitsWithPrefix is limits with a caller-chosen key prefix (ending in ":"),
+// for endpoints that own a bucket outside rl:social:feed:.
+func (l writeLimiter) limitsWithPrefix(prefix string, userLimit int, window time.Duration) []gin.HandlerFunc {
 	userKey := func(c *gin.Context) string {
 		if user, ok := middleware.AuthenticatedUserFromContext(c); ok && user.ID != "" {
 			return user.ID

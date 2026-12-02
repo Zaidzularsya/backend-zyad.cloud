@@ -55,6 +55,8 @@ var domainErrors = []struct {
 	{domain.ErrPageNotActive, "PAGE_NOT_ACTIVE", "Halaman sosial belum aktif.", http.StatusConflict},
 	{domain.ErrPageNotFound, "PAGE_NOT_FOUND", "Halaman tidak ditemukan.", http.StatusNotFound},
 	// Moderation (3c).
+	{domain.ErrReportInvalid, "REPORT_INVALID", "Alasan atau catatan laporan tidak valid.", http.StatusUnprocessableEntity},
+	{domain.ErrReportSelf, "REPORT_SELF", "Anda tidak dapat melaporkan diri sendiri atau konten Anda.", http.StatusUnprocessableEntity},
 	{domain.ErrSocialSuspended, "SOCIAL_SUSPENDED", "Akun Anda sedang dibatasi dari fitur sosial.", http.StatusForbidden},
 }
 

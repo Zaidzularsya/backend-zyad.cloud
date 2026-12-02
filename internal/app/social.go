@@ -52,6 +52,7 @@ type socialConfig struct {
 	Verifier     socialservice.EmailVerifier
 	Feed         config.SocialFeedConfig
 	Regions      socialservice.RegionNamer
+	FrontendURL  string
 }
 
 func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
@@ -103,6 +104,10 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 			Profile:     profileHandler,
 			Save:        saveHandler,
 			PagePublic:  buildSocialPagePublic(db, feedCore, cfg.Regions),
+			Report: buildSocialReport(db, feedCore, socialModerationNotifier{
+				db: db, publisher: cfg.Publisher, appName: cfg.AppName, frontendURL: cfg.FrontendURL,
+				locale: cfg.Locale, maxAttempts: cfg.MaxAttempts,
+			}),
 		},
 	}, nil
 }

@@ -30,6 +30,8 @@ type Handlers struct {
 	PagePublic *handler.PagePublicHandler
 	// Save (save/unsave, saved list) is nil together with Feed.
 	Save *handler.SaveHandler
+	// Report (POST /social/reports) is nil together with Feed.
+	Report *handler.ReportHandler
 }
 
 // RegisterRoutes mounts public routes on the plain api group and /social/me/* on
@@ -61,5 +63,8 @@ func RegisterRoutes(api, protected *gin.RouterGroup, h Handlers) {
 	}
 	if h.Save != nil {
 		h.Save.RegisterRoutes(protected)
+	}
+	if h.Report != nil {
+		h.Report.RegisterRoutes(protected)
 	}
 }

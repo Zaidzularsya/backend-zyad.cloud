@@ -273,3 +273,12 @@ func buildSocialPagePublic(db *database.Pool, core *socialFeedCore, regions soci
 	svc := socialservice.NewPagePublicService(socialrepo.NewPagePublicRepository(db), regions, core.svc, time.Now).WithSuspension(socialrepo.NewUserStateRepository(db))
 	return socialhandler.NewPagePublicHandler(svc, core.counter, core.ages)
 }
+
+// buildSocialReport returns nil when the feed is disabled (route absent, 404).
+func buildSocialReport(db *database.Pool, core *socialFeedCore, notifier socialservice.ModerationNotifier) *socialhandler.ReportHandler {
+	if core == nil {
+		return nil
+	}
+	svc := socialservice.NewReportService(socialrepo.NewReportRepository(db), notifier, time.Now).WithSuspension(socialrepo.NewUserStateRepository(db))
+	return socialhandler.NewReportHandler(svc, core.counter, core.ages)
+}

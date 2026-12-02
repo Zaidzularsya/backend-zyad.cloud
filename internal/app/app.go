@@ -166,6 +166,7 @@ func New(ctx context.Context) (*App, error) {
 		Verifier:     socialEmailVerifier{users: authRepo},
 		Feed:         cfg.Social.Feed,
 		Regions:      socialRegionNamer{svc: regionservice.NewRegionService(regionrepo.NewRegionRepository(db))},
+		FrontendURL:  cfg.App.FrontendURL,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build social module: %w", err)
