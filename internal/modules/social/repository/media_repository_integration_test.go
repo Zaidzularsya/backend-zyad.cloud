@@ -107,6 +107,13 @@ func TestMediaQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Quarantined media (purge_after NULL after the 000199 backfill) is excluded from the user
+	// quota but still counts toward total capacity.
+	quarantined := f.media(domain.MediaReady, 2*mib, "", 0)
+	if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET quarantine_state = 'pending' WHERE id = $1::uuid`, quarantined); err != nil {
+		t.Fatal(err)
+	}
+
 	got, err := f.repo.UserQuotaBytes(f.ctx, f.userID)
 	if err != nil || got != 6*mib {
 		t.Fatalf("UserQuotaBytes = %d, %v; want %d", got, err, 6*mib)
@@ -117,11 +124,11 @@ func TestMediaQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	var mine int64
-	if err := f.db.QueryRow(f.ctx, `SELECT SUM(size_bytes) FROM social_media_objects WHERE owner_user_id = $1::uuid AND status <> 'deleted'`, f.userID).Scan(&mine); err != nil || mine != 11*mib {
+	if err := f.db.QueryRow(f.ctx, `SELECT SUM(size_bytes) FROM social_media_objects WHERE owner_user_id = $1::uuid AND status <> 'deleted'`, f.userID).Scan(&mine); err != nil || mine != 13*mib {
 		t.Fatalf("fixture sum = %d, %v", mine, err)
 	}
-	if total < 11*mib {
-		t.Fatalf("TotalBytes = %d, want >= %d (must include retained object)", total, 11*mib)
+	if total < 13*mib {
+		t.Fatalf("TotalBytes = %d, want >= %d (must include retained and quarantined objects)", total, 13*mib)
 	}
 }
 

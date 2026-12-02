@@ -79,12 +79,14 @@ func (r *MediaRepository) CreateUpload(ctx context.Context, m domain.MediaObject
 }
 
 // UserQuotaBytes sums the user's live media; objects held only by retention
-// (purge_after set) no longer count (spec §6.14).
+// (purge_after set) or by quarantine (quarantine_state <> 'none') no longer
+// count (spec §6.14, §7). TotalBytes still counts them.
 func (r *MediaRepository) UserQuotaBytes(ctx context.Context, userID string) (int64, error) {
 	var total int64
 	if err := r.db.QueryRow(ctx, `
 		SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM social_media_objects
-		WHERE owner_user_id = $1::uuid AND status <> 'deleted' AND purge_after IS NULL`, userID).Scan(&total); err != nil {
+		WHERE owner_user_id = $1::uuid AND status <> 'deleted' AND purge_after IS NULL
+		  AND quarantine_state = 'none'`, userID).Scan(&total); err != nil {
 		return 0, fmt.Errorf("sum user media bytes: %w", err)
 	}
 	return total, nil

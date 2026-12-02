@@ -75,7 +75,7 @@ CREATE INDEX IF NOT EXISTS idx_social_media_objects_quarantine_claim
 -- Backfill: media of already-deleted posts waiting for the old janitor purge now go to quarantine.
 -- Media of failed posts keep their purge_after (the janitor still cleans those).
 UPDATE social_media_objects m
-SET quarantine_state = 'pending', purge_after = NULL
+SET quarantine_state = 'pending', purge_after = NULL, quarantine_next_at = now()
 FROM social_posts p
 WHERE m.post_id = p.id
 	AND p.deleted_at IS NOT NULL

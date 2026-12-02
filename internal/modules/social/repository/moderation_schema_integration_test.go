@@ -133,12 +133,12 @@ func TestModerationSchema(t *testing.T) {
 	if _, err := db.Exec(ctx, backfill); err != nil {
 		t.Fatalf("run backfill: %v", err)
 	}
-	var purgeAfterNull bool
-	if err := db.QueryRow(ctx, `SELECT quarantine_state, purge_after IS NULL FROM social_media_objects WHERE id = $1`, mediaID).Scan(&state, &purgeAfterNull); err != nil {
+	var purgeAfterNull, nextAtSet bool
+	if err := db.QueryRow(ctx, `SELECT quarantine_state, purge_after IS NULL, quarantine_next_at IS NOT NULL FROM social_media_objects WHERE id = $1`, mediaID).Scan(&state, &purgeAfterNull, &nextAtSet); err != nil {
 		t.Fatal(err)
 	}
-	if state != "pending" || !purgeAfterNull {
-		t.Fatalf("deleted-post media after backfill: state = %q, purge_after null = %v; want pending/true", state, purgeAfterNull)
+	if state != "pending" || !purgeAfterNull || !nextAtSet {
+		t.Fatalf("deleted-post media after backfill: state = %q, purge_after null = %v, quarantine_next_at set = %v; want pending/true/true", state, purgeAfterNull, nextAtSet)
 	}
 	if err := db.QueryRow(ctx, `SELECT quarantine_state, purge_after IS NULL FROM social_media_objects WHERE id = $1`, failedMediaID).Scan(&state, &purgeAfterNull); err != nil {
 		t.Fatal(err)
