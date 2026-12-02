@@ -174,6 +174,9 @@ type MediaObject struct {
 
 	QuarantineState    string
 	QuarantineAttempts int
+	// QuarantineToken is the generation of the row's quarantine job; only the
+	// claim holding the current token may mark progress or delete objects.
+	QuarantineToken int64
 }
 
 // ReadyMedia is the processed result of one photo, handed from the worker to

@@ -14,6 +14,19 @@ import (
 // quarantineLease is how long a claimed job stays invisible to other workers.
 const quarantineLease = 5 * time.Minute
 
+// Timeouts are well below the lease so a superseded worker has finished or
+// aborted before another claimer can start (S3Config has no timeout setting,
+// so these are constants): quarantineJobTimeout bounds the whole job and
+// quarantineCallTimeout each storage call.
+const (
+	quarantineJobTimeout  = 4 * time.Minute
+	quarantineCallTimeout = 60 * time.Second
+)
+
+// errQuarantineSuperseded: the row no longer holds this job's state/token, so
+// the worker stops without deleting anything or marking progress.
+var errQuarantineSuperseded = errors.New("quarantine job superseded")
+
 // QuarantineKey is where the object stored at key lives while quarantined. The
 // prefix is denied on the media host and never put in an API response.
 func QuarantineKey(key string) string { return "quarantine/" + key }
@@ -22,10 +35,12 @@ func QuarantineKey(key string) string { return "quarantine/" + key }
 // quarantine jobs (repository.MediaRepository).
 type MediaQuarantineQueue interface {
 	ClaimQuarantineJob(ctx context.Context, now time.Time, lease time.Duration) (domain.MediaObject, bool, error)
-	MarkQuarantined(ctx context.Context, id string, now time.Time) error
-	MarkRestored(ctx context.Context, id string) error
-	MarkPurgedQuarantine(ctx context.Context, id string, now time.Time) error
-	MarkQuarantineRetry(ctx context.Context, id string, attempt int, at time.Time) error
+	MarkQuarantined(ctx context.Context, id string, token int64, now time.Time) error
+	MarkRestored(ctx context.Context, id string, token int64) error
+	MarkPurgedQuarantine(ctx context.Context, id string, token int64, now time.Time) error
+	MarkQuarantineRetry(ctx context.Context, id string, token int64, at time.Time) error
+	// QuarantineHeld reports whether the row still has the claimed state and token.
+	QuarantineHeld(ctx context.Context, id, state string, token int64) (bool, error)
 }
 
 // MediaQuarantiner moves the objects of deleted posts' photos to the
@@ -54,7 +69,13 @@ func (q *MediaQuarantiner) RunOnce(ctx context.Context) (bool, error) {
 	if err != nil || !ok {
 		return false, err
 	}
-	stepErr := q.run(ctx, m)
+	jobCtx, cancel := context.WithTimeout(ctx, quarantineJobTimeout)
+	defer cancel()
+	stepErr := q.run(jobCtx, m)
+	if errors.Is(stepErr, errQuarantineSuperseded) {
+		q.log.Info("social media quarantine job superseded", "media_id", m.ID, "state", m.QuarantineState)
+		return true, nil
+	}
 	if stepErr != nil {
 		if ctx.Err() != nil {
 			return true, ctx.Err() // shutdown: the lease expiry reschedules it
@@ -62,7 +83,7 @@ func (q *MediaQuarantiner) RunOnce(ctx context.Context) (bool, error) {
 		delay := domain.QuarantineRetryDelay(m.QuarantineAttempts)
 		q.log.Error("social media quarantine job failed; will retry", "media_id", m.ID,
 			"state", m.QuarantineState, "attempt", m.QuarantineAttempts, "retry_in", delay.String(), "error", stepErr)
-		err := q.queue.MarkQuarantineRetry(ctx, m.ID, m.QuarantineAttempts, now.Add(delay))
+		err := q.queue.MarkQuarantineRetry(ctx, m.ID, m.QuarantineToken, now.Add(delay))
 		if errors.Is(err, domain.ErrMediaStateChanged) {
 			return true, nil
 		}
@@ -70,16 +91,15 @@ func (q *MediaQuarantiner) RunOnce(ctx context.Context) (bool, error) {
 	}
 	switch m.QuarantineState {
 	case domain.QuarantinePending:
-		err = q.queue.MarkQuarantined(ctx, m.ID, now)
+		err = q.queue.MarkQuarantined(ctx, m.ID, m.QuarantineToken, now)
 	case domain.QuarantineRestorePending:
-		err = q.queue.MarkRestored(ctx, m.ID)
+		err = q.queue.MarkRestored(ctx, m.ID, m.QuarantineToken)
 	case domain.QuarantinePurgePending:
-		err = q.queue.MarkPurgedQuarantine(ctx, m.ID, now)
+		err = q.queue.MarkPurgedQuarantine(ctx, m.ID, m.QuarantineToken, now)
 	default:
 		return true, fmt.Errorf("quarantine job %s in unexpected state %q", m.ID, m.QuarantineState)
 	}
 	if errors.Is(err, domain.ErrMediaStateChanged) {
-		// Changed under us (e.g. a late processing result added variants); it is due again.
 		q.log.Info("social media quarantine job superseded", "media_id", m.ID, "state", m.QuarantineState)
 		return true, nil
 	}
@@ -87,19 +107,18 @@ func (q *MediaQuarantiner) RunOnce(ctx context.Context) (bool, error) {
 }
 
 func (q *MediaQuarantiner) run(ctx context.Context, m domain.MediaObject) error {
-	keys := mediaObjectKeys(m)
-	for _, key := range keys {
+	for _, key := range mediaObjectKeys(m) {
 		var err error
 		switch m.QuarantineState {
 		case domain.QuarantinePending:
-			err = q.move(ctx, key, QuarantineKey(key))
+			err = q.move(ctx, m, key, QuarantineKey(key))
 		case domain.QuarantineRestorePending:
-			err = q.move(ctx, QuarantineKey(key), key)
+			err = q.move(ctx, m, QuarantineKey(key), key)
 		case domain.QuarantinePurgePending:
-			err = q.remove(ctx, QuarantineKey(key))
+			err = q.remove(ctx, m, QuarantineKey(key))
 			// A result a late processing worker wrote after the move.
 			if err == nil {
-				err = q.remove(ctx, key)
+				err = q.remove(ctx, m, key)
 			}
 		}
 		if err != nil {
@@ -109,20 +128,51 @@ func (q *MediaQuarantiner) run(ctx context.Context, m domain.MediaObject) error 
 	return nil
 }
 
-// move copies src to dst and deletes src. A missing source means the key was
-// already moved by an interrupted run or never existed; both are fine.
-func (q *MediaQuarantiner) move(ctx context.Context, src, dst string) error {
-	if err := q.objects.Copy(ctx, src, dst); err != nil {
-		if errors.Is(err, storage.ErrObjectNotFound) {
-			return nil
-		}
+// move copies src to dst and deletes src. If src is missing, an interrupted
+// run already moved it (dst present = success) or the key never existed (both
+// absent: logged, nothing to move).
+func (q *MediaQuarantiner) move(ctx context.Context, m domain.MediaObject, src, dst string) error {
+	cctx, cancel := context.WithTimeout(ctx, quarantineCallTimeout)
+	err := q.objects.Copy(cctx, src, dst)
+	cancel()
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		return q.checkDst(ctx, m, src, dst)
+	}
+	if err != nil {
 		return fmt.Errorf("copy %s: %w", src, err)
 	}
-	return q.remove(ctx, src)
+	return q.remove(ctx, m, src)
 }
 
-func (q *MediaQuarantiner) remove(ctx context.Context, key string) error {
-	if err := q.objects.Delete(ctx, key); err != nil && !errors.Is(err, storage.ErrObjectNotFound) {
+func (q *MediaQuarantiner) checkDst(ctx context.Context, m domain.MediaObject, src, dst string) error {
+	cctx, cancel := context.WithTimeout(ctx, quarantineCallTimeout)
+	defer cancel()
+	body, _, err := q.objects.Open(cctx, dst)
+	if err == nil {
+		_ = body.Close()
+		return nil
+	}
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		q.log.Debug("social media object absent at both locations; nothing to move", "media_id", m.ID, "src", src)
+		return nil
+	}
+	return fmt.Errorf("check %s: %w", dst, err)
+}
+
+// remove deletes key after re-checking that this job still owns the row, so a
+// worker superseded mid-move (restore requested, late result) never deletes
+// the copy the other direction relies on.
+func (q *MediaQuarantiner) remove(ctx context.Context, m domain.MediaObject, key string) error {
+	held, err := q.queue.QuarantineHeld(ctx, m.ID, m.QuarantineState, m.QuarantineToken)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return errQuarantineSuperseded
+	}
+	cctx, cancel := context.WithTimeout(ctx, quarantineCallTimeout)
+	defer cancel()
+	if err := q.objects.Delete(cctx, key); err != nil && !errors.Is(err, storage.ErrObjectNotFound) {
 		return fmt.Errorf("delete %s: %w", key, err)
 	}
 	return nil

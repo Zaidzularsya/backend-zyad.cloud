@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS social_storage_alerts;
 DROP INDEX IF EXISTS idx_social_media_objects_quarantine_claim;
 ALTER TABLE social_media_objects DROP CONSTRAINT IF EXISTS social_media_objects_quarantine_state_check;
 ALTER TABLE social_media_objects
+	DROP COLUMN IF EXISTS quarantine_token,
 	DROP COLUMN IF EXISTS quarantine_attempts,
 	DROP COLUMN IF EXISTS quarantine_next_at,
 	DROP COLUMN IF EXISTS quarantined_at,

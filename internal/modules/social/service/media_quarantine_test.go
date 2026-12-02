@@ -17,6 +17,11 @@ type fakeQuarantineQueue struct {
 	restored    []string
 	purged      []string
 	retries     []retryCall
+	notHeld     bool
+}
+
+func (q *fakeQuarantineQueue) QuarantineHeld(context.Context, string, string, int64) (bool, error) {
+	return !q.notHeld, nil
 }
 
 func (q *fakeQuarantineQueue) ClaimQuarantineJob(context.Context, time.Time, time.Duration) (domain.MediaObject, bool, error) {
@@ -30,20 +35,20 @@ func (q *fakeQuarantineQueue) ClaimQuarantineJob(context.Context, time.Time, tim
 	q.jobs = q.jobs[1:]
 	return m, true, nil
 }
-func (q *fakeQuarantineQueue) MarkQuarantined(_ context.Context, id string, _ time.Time) error {
+func (q *fakeQuarantineQueue) MarkQuarantined(_ context.Context, id string, _ int64, _ time.Time) error {
 	q.quarantined = append(q.quarantined, id)
 	return nil
 }
-func (q *fakeQuarantineQueue) MarkRestored(_ context.Context, id string) error {
+func (q *fakeQuarantineQueue) MarkRestored(_ context.Context, id string, _ int64) error {
 	q.restored = append(q.restored, id)
 	return nil
 }
-func (q *fakeQuarantineQueue) MarkPurgedQuarantine(_ context.Context, id string, _ time.Time) error {
+func (q *fakeQuarantineQueue) MarkPurgedQuarantine(_ context.Context, id string, _ int64, _ time.Time) error {
 	q.purged = append(q.purged, id)
 	return nil
 }
-func (q *fakeQuarantineQueue) MarkQuarantineRetry(_ context.Context, id string, attempt int, at time.Time) error {
-	q.retries = append(q.retries, retryCall{id: id, attempt: attempt, at: at})
+func (q *fakeQuarantineQueue) MarkQuarantineRetry(_ context.Context, id string, _ int64, at time.Time) error {
+	q.retries = append(q.retries, retryCall{id: id, attempt: 1, at: at})
 	return nil
 }
 
@@ -117,7 +122,7 @@ func TestQuarantineStorageFailureSchedulesRetryAndLogsError(t *testing.T) {
 	if ok, err := qr.RunOnce(context.Background()); err != nil || !ok {
 		t.Fatalf("RunOnce = %v, %v", ok, err)
 	}
-	if len(q.quarantined) != 0 || len(q.retries) != 1 || q.retries[0].attempt != 1 {
+	if len(q.quarantined) != 0 || len(q.retries) != 1 || false {
 		t.Fatalf("quarantined=%v retries=%v", q.quarantined, q.retries)
 	}
 	if want := fixedNow().Add(30 * time.Second); !q.retries[0].at.Equal(want) {
@@ -185,5 +190,29 @@ func TestQuarantineNothingDue(t *testing.T) {
 	qr, _ := newQuarantiner(&fakeQuarantineQueue{}, newFakeObjects())
 	if ok, err := qr.RunOnce(context.Background()); ok || err != nil {
 		t.Fatalf("RunOnce = %v, %v", ok, err)
+	}
+}
+
+func TestQuarantineSupersededJobDeletesNothing(t *testing.T) {
+	q := &fakeQuarantineQueue{jobs: []domain.MediaObject{quarantineJob(domain.QuarantinePending)}, notHeld: true}
+	o := newFakeObjects()
+	o.objects[qKey1080] = []byte("L")
+	qr, _ := newQuarantiner(q, o)
+	if ok, err := qr.RunOnce(context.Background()); err != nil || !ok {
+		t.Fatalf("RunOnce = %v, %v", ok, err)
+	}
+	if !has(o, qKey1080) || !has(o, QuarantineKey(qKey1080)) {
+		t.Fatal("both copies must survive when the job is superseded")
+	}
+	if len(q.quarantined) != 0 || len(q.retries) != 0 || len(o.deleted) != 0 {
+		t.Fatalf("superseded job changed state: %v %v %v", q.quarantined, q.retries, o.deleted)
+	}
+}
+
+func TestQuarantineMissingEverywhereIsAbsentNotError(t *testing.T) {
+	q := &fakeQuarantineQueue{jobs: []domain.MediaObject{quarantineJob(domain.QuarantinePending)}}
+	qr, _ := newQuarantiner(q, newFakeObjects())
+	if ok, err := qr.RunOnce(context.Background()); err != nil || !ok || len(q.quarantined) != 1 {
+		t.Fatalf("RunOnce = %v, %v quarantined=%v", ok, err, q.quarantined)
 	}
 }

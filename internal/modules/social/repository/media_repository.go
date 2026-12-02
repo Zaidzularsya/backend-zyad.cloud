@@ -23,7 +23,7 @@ const MediaFailureReason = "Foto tidak bisa diproses"
 const mediaColumns = `id::text, owner_user_id::text, kind, status, source_key, content_type, declared_bytes,
 	size_bytes, key_1080, key_320, width, height, post_id::text, position, attempts, lease_until,
 	next_attempt_at, error, created_at, processed_at, deleted_at, purge_after,
-	quarantine_state, quarantine_attempts`
+	quarantine_state, quarantine_attempts, quarantine_token`
 
 // MediaRepository reads/writes social_media_objects (global table, no RLS). It
 // is the source of per-user quota and the worker queue.
@@ -41,7 +41,7 @@ func scanMedia(row pgx.CollectableRow) (domain.MediaObject, error) {
 	err := row.Scan(&m.ID, &m.OwnerUserID, &m.Kind, &m.Status, &m.SourceKey, &m.ContentType, &m.DeclaredBytes,
 		&m.SizeBytes, &m.Key1080, &m.Key320, &m.Width, &m.Height, &m.PostID, &position, &attempts, &m.LeaseUntil,
 		&m.NextAttemptAt, &m.Error, &m.CreatedAt, &m.ProcessedAt, &m.DeletedAt, &m.PurgeAfter,
-		&m.QuarantineState, &m.QuarantineAttempts)
+		&m.QuarantineState, &m.QuarantineAttempts, &m.QuarantineToken)
 	if err != nil {
 		return m, err
 	}
@@ -167,11 +167,13 @@ func (r *MediaRepository) MarkReady(ctx context.Context, id string, attempt int,
 		SET status = 'ready', key_1080 = $2, key_320 = $3, width = $4, height = $5, size_bytes = $6,
 		    processed_at = now(), lease_until = NULL, next_attempt_at = NULL, error = NULL,
 		    -- Result of a photo whose post was deleted meanwhile: the variants were just
-		    -- written to their public keys, so the move to quarantine runs again. Zeroed
-		    -- attempts make the mover's in-flight MarkQuarantined stale.
+		    -- written to their public keys, so the move to quarantine runs again. The
+		    -- token bump invalidates any mover that claimed the row earlier; a live
+		    -- lease is never shortened.
 		    quarantine_state = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN 'pending' ELSE quarantine_state END,
-		    quarantine_next_at = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN now() ELSE quarantine_next_at END,
-		    quarantine_attempts = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN 0 ELSE quarantine_attempts END
+		    quarantine_next_at = CASE WHEN quarantine_state IN ('pending', 'quarantined')
+		        THEN GREATEST(now(), quarantine_next_at) ELSE quarantine_next_at END,
+		    quarantine_token = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN quarantine_token + 1 ELSE quarantine_token END
 		WHERE id = $1::uuid AND status = 'processing' AND attempts = $7`,
 		id, res.LargeKey, res.ThumbKey, res.Width, res.Height, res.SizeBytes, attempt)
 	if err != nil {

@@ -63,7 +63,9 @@ ALTER TABLE social_media_objects
 	ADD COLUMN IF NOT EXISTS quarantine_state text NOT NULL DEFAULT 'none',
 	ADD COLUMN IF NOT EXISTS quarantined_at timestamptz NULL,
 	ADD COLUMN IF NOT EXISTS quarantine_next_at timestamptz NULL,
-	ADD COLUMN IF NOT EXISTS quarantine_attempts integer NOT NULL DEFAULT 0;
+	ADD COLUMN IF NOT EXISTS quarantine_attempts integer NOT NULL DEFAULT 0,
+	-- Monotonic claim/generation token: bumped by every claim, request and late processing result, never reset.
+	ADD COLUMN IF NOT EXISTS quarantine_token bigint NOT NULL DEFAULT 0;
 ALTER TABLE social_media_objects
 	ADD CONSTRAINT social_media_objects_quarantine_state_check
 	CHECK (quarantine_state IN ('none', 'pending', 'quarantined', 'restore_pending', 'purge_pending', 'purged'));
@@ -80,6 +82,7 @@ FROM social_posts p
 WHERE m.post_id = p.id
 	AND p.deleted_at IS NOT NULL
 	AND m.purge_after IS NOT NULL
+	AND m.status <> 'deleted'
 	AND m.quarantine_state = 'none';
 
 -- Dedup for storage warning emails: one per threshold per day.

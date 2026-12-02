@@ -100,11 +100,12 @@ func TestModerationSchema(t *testing.T) {
 		t.Fatal("expected check violation for user state 'bogus'")
 	}
 
-	// Media: quarantine_state defaults to none; backfill moves purge_after media of deleted posts to pending.
+	// Media: quarantine_state defaults to none; backfill moves purge_after media of deleted posts to pending
+	// (rows the old janitor already purged, status 'deleted', are left alone).
 	var mediaID, failedMediaID string
 	if err := db.QueryRow(ctx, `
-		INSERT INTO social_media_objects (owner_user_id, kind, status, post_id, position, deleted_at, purge_after)
-		VALUES ($1, 'photo', 'deleted', $2, 0, now(), now() + interval '7 days') RETURNING id::text
+		INSERT INTO social_media_objects (owner_user_id, kind, status, post_id, position, purge_after)
+		VALUES ($1, 'photo', 'ready', $2, 0, now() + interval '7 days') RETURNING id::text
 	`, authorID, deletedPostID).Scan(&mediaID); err != nil {
 		t.Fatalf("insert media: %v", err)
 	}

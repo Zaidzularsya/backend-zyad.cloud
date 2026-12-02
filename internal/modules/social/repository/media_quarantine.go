@@ -23,7 +23,8 @@ type sqlExecer interface {
 func requestQuarantine(ctx context.Context, db sqlExecer, postID string, now time.Time) error {
 	if _, err := db.Exec(ctx, `
 		UPDATE social_media_objects
-		SET quarantine_state = 'pending', quarantine_next_at = $2, quarantine_attempts = 0, purge_after = NULL
+		SET quarantine_state = 'pending', quarantine_next_at = $2, quarantine_attempts = 0, purge_after = NULL,
+		    quarantine_token = quarantine_token + 1
 		WHERE post_id = $1::uuid AND quarantine_state = 'none' AND status <> 'deleted'`, postID, now); err != nil {
 		return fmt.Errorf("request media quarantine: %w", err)
 	}
@@ -40,7 +41,8 @@ func (r *MediaRepository) RequestQuarantine(ctx context.Context, postID string, 
 func (r *MediaRepository) RequestRestore(ctx context.Context, postID string, now time.Time) error {
 	return r.request(ctx, `
 		UPDATE social_media_objects
-		SET quarantine_state = 'restore_pending', quarantine_next_at = $2, quarantine_attempts = 0
+		SET quarantine_state = 'restore_pending', quarantine_next_at = GREATEST($2, quarantine_next_at), quarantine_attempts = 0,
+		    quarantine_token = quarantine_token + 1
 		WHERE post_id = $1::uuid AND quarantine_state IN ('quarantined', 'pending')`, postID, now)
 }
 
@@ -48,7 +50,8 @@ func (r *MediaRepository) RequestRestore(ctx context.Context, postID string, now
 func (r *MediaRepository) RequestPurge(ctx context.Context, postID string, now time.Time) error {
 	return r.request(ctx, `
 		UPDATE social_media_objects
-		SET quarantine_state = 'purge_pending', quarantine_next_at = $2, quarantine_attempts = 0
+		SET quarantine_state = 'purge_pending', quarantine_next_at = GREATEST($2, quarantine_next_at), quarantine_attempts = 0,
+		    quarantine_token = quarantine_token + 1
 		WHERE post_id = $1::uuid AND quarantine_state = 'quarantined'`, postID, now)
 }
 
@@ -71,7 +74,7 @@ func (r *MediaRepository) ClaimQuarantineJob(ctx context.Context, now time.Time,
 			FOR UPDATE SKIP LOCKED
 		)
 		UPDATE social_media_objects
-		SET quarantine_next_at = $2, quarantine_attempts = quarantine_attempts + 1
+		SET quarantine_next_at = $2, quarantine_attempts = quarantine_attempts + 1, quarantine_token = quarantine_token + 1
 		WHERE id = (SELECT id FROM next)
 		RETURNING `+mediaColumns, now, now.Add(lease))
 	if err != nil {
@@ -87,40 +90,52 @@ func (r *MediaRepository) ClaimQuarantineJob(ctx context.Context, now time.Time,
 	return m, true, nil
 }
 
-// MarkQuarantined completes a pending move. quarantine_attempts > 0 means the
-// row is still held by a claim; MarkReady zeroes it when new variants appeared
-// mid-move, which makes this call return ErrMediaStateChanged so the row is moved again.
-func (r *MediaRepository) MarkQuarantined(ctx context.Context, id string, now time.Time) error {
+// MarkQuarantined completes a pending move. All Mark* calls and QuarantineHeld
+// match the exact token returned by the claim, so a worker whose job was
+// superseded (restore requested, late processing result, re-claim) gets
+// ErrMediaStateChanged and changes nothing.
+func (r *MediaRepository) MarkQuarantined(ctx context.Context, id string, token int64, now time.Time) error {
 	return r.mark(ctx, `
 		UPDATE social_media_objects
-		SET quarantine_state = 'quarantined', quarantined_at = $2, quarantine_next_at = NULL, quarantine_attempts = 0
-		WHERE id = $1::uuid AND quarantine_state = 'pending' AND quarantine_attempts > 0`, id, now)
+		SET quarantine_state = 'quarantined', quarantined_at = $3, quarantine_next_at = NULL, quarantine_attempts = 0
+		WHERE id = $1::uuid AND quarantine_state = 'pending' AND quarantine_token = $2`, id, token, now)
 }
 
 // MarkRestored completes a restore: the media is public-eligible again.
-func (r *MediaRepository) MarkRestored(ctx context.Context, id string) error {
+func (r *MediaRepository) MarkRestored(ctx context.Context, id string, token int64) error {
 	return r.mark(ctx, `
 		UPDATE social_media_objects
 		SET quarantine_state = 'none', quarantined_at = NULL, quarantine_next_at = NULL, quarantine_attempts = 0
-		WHERE id = $1::uuid AND quarantine_state = 'restore_pending'`, id)
+		WHERE id = $1::uuid AND quarantine_state = 'restore_pending' AND quarantine_token = $2`, id, token)
 }
 
 // MarkPurgedQuarantine completes a purge; status becomes deleted so the bytes leave TotalBytes.
-func (r *MediaRepository) MarkPurgedQuarantine(ctx context.Context, id string, now time.Time) error {
+func (r *MediaRepository) MarkPurgedQuarantine(ctx context.Context, id string, token int64, now time.Time) error {
 	return r.mark(ctx, `
 		UPDATE social_media_objects
-		SET quarantine_state = 'purged', status = 'deleted', deleted_at = $2, quarantine_next_at = NULL, quarantine_attempts = 0
-		WHERE id = $1::uuid AND quarantine_state = 'purge_pending'`, id, now)
+		SET quarantine_state = 'purged', status = 'deleted', deleted_at = $3, quarantine_next_at = NULL, quarantine_attempts = 0
+		WHERE id = $1::uuid AND quarantine_state = 'purge_pending' AND quarantine_token = $2`, id, token, now)
 }
 
-// MarkQuarantineRetry reschedules a failed job at the given time; attempt is
-// the value ClaimQuarantineJob returned. The attempt counter is kept so the
-// backoff keeps growing.
-func (r *MediaRepository) MarkQuarantineRetry(ctx context.Context, id string, attempt int, at time.Time) error {
+// MarkQuarantineRetry reschedules a failed job at the given time. The attempt
+// counter is kept so the backoff keeps growing.
+func (r *MediaRepository) MarkQuarantineRetry(ctx context.Context, id string, token int64, at time.Time) error {
 	return r.mark(ctx, `
-		UPDATE social_media_objects SET quarantine_next_at = $2
+		UPDATE social_media_objects SET quarantine_next_at = $3
 		WHERE id = $1::uuid AND quarantine_state IN ('pending', 'restore_pending', 'purge_pending')
-		  AND quarantine_attempts = $3`, id, at, attempt)
+		  AND quarantine_token = $2`, id, token, at)
+}
+
+// QuarantineHeld reports whether the row still has the claimed state and
+// token. The worker calls it before every Delete of a move.
+func (r *MediaRepository) QuarantineHeld(ctx context.Context, id, state string, token int64) (bool, error) {
+	var held bool
+	if err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM social_media_objects
+		               WHERE id = $1::uuid AND quarantine_state = $2 AND quarantine_token = $3)`, id, state, token).Scan(&held); err != nil {
+		return false, fmt.Errorf("check quarantine claim: %w", err)
+	}
+	return held, nil
 }
 
 func (r *MediaRepository) mark(ctx context.Context, sql string, args ...any) error {

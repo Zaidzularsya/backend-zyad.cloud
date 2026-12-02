@@ -61,6 +61,7 @@ func TestQuarantineLifecycle(t *testing.T) {
 	}
 
 	m := f.claimMine(id, now)
+	tok := m.QuarantineToken
 	if m.QuarantineState != domain.QuarantinePending || m.QuarantineAttempts != 1 {
 		t.Fatalf("claimed %+v", m)
 	}
@@ -77,13 +78,13 @@ func TestQuarantineLifecycle(t *testing.T) {
 			t.Fatal("leased job claimed twice")
 		}
 	}
-	if err := f.repo.MarkQuarantineRetry(f.ctx, id, 1, now.Add(time.Hour)); err != nil {
+	if err := f.repo.MarkQuarantineRetry(f.ctx, id, tok, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if st, _, next, _, _ := f.qstate(id); st != domain.QuarantinePending || !next.After(now.Add(59*time.Minute)) {
 		t.Fatalf("after retry: %s next=%v", st, next)
 	}
-	if err := f.repo.MarkQuarantined(f.ctx, id, now); err != nil {
+	if err := f.repo.MarkQuarantined(f.ctx, id, tok, now); err != nil {
 		t.Fatal(err)
 	}
 	if st, att, next, _, _ := f.qstate(id); st != domain.QuarantineQuarantined || att != 0 || next != nil {
@@ -97,8 +98,8 @@ func TestQuarantineLifecycle(t *testing.T) {
 	if st, _, _, _, _ := f.qstate(id); st != domain.QuarantineRestorePending {
 		t.Fatalf("restore state %s", st)
 	}
-	f.claimMine(id, now)
-	if err := f.repo.MarkRestored(f.ctx, id); err != nil {
+	tok = f.claimMine(id, now).QuarantineToken
+	if err := f.repo.MarkRestored(f.ctx, id, tok); err != nil {
 		t.Fatal(err)
 	}
 	if st, _, _, status, _ := f.qstate(id); st != domain.QuarantineNone || status != domain.MediaReady {
@@ -113,19 +114,19 @@ func TestQuarantineLifecycle(t *testing.T) {
 		t.Fatalf("purge must not apply to live media, got %s", st)
 	}
 	_ = f.repo.RequestQuarantine(f.ctx, postID, now)
-	f.claimMine(id, now)
-	_ = f.repo.MarkQuarantined(f.ctx, id, now)
+	tok = f.claimMine(id, now).QuarantineToken
+	_ = f.repo.MarkQuarantined(f.ctx, id, tok, now)
 	if err := f.repo.RequestPurge(f.ctx, postID, now); err != nil {
 		t.Fatal(err)
 	}
-	f.claimMine(id, now)
-	if err := f.repo.MarkPurgedQuarantine(f.ctx, id, now); err != nil {
+	tok = f.claimMine(id, now).QuarantineToken
+	if err := f.repo.MarkPurgedQuarantine(f.ctx, id, tok, now); err != nil {
 		t.Fatal(err)
 	}
 	if st, _, next, status, _ := f.qstate(id); st != domain.QuarantinePurged || status != domain.MediaDeleted || next != nil {
 		t.Fatalf("after purge: %s %s next=%v", st, status, next)
 	}
-	if err := f.repo.MarkQuarantined(f.ctx, id, now); !errors.Is(err, domain.ErrMediaStateChanged) {
+	if err := f.repo.MarkQuarantined(f.ctx, id, tok, now); !errors.Is(err, domain.ErrMediaStateChanged) {
 		t.Fatalf("MarkQuarantined on purged = %v, want ErrMediaStateChanged", err)
 	}
 }
@@ -136,9 +137,9 @@ func TestQuarantineRetryDelayDoesNotRescheduleMovedRow(t *testing.T) {
 	postID := f.post(domain.PostPublished)
 	id := f.media(domain.MediaReady, mib, postID, 0)
 	_ = f.repo.RequestQuarantine(f.ctx, postID, now)
-	f.claimMine(id, now)
-	_ = f.repo.MarkQuarantined(f.ctx, id, now)
-	if err := f.repo.MarkQuarantineRetry(f.ctx, id, 1, now.Add(time.Hour)); !errors.Is(err, domain.ErrMediaStateChanged) {
+	tok := f.claimMine(id, now).QuarantineToken
+	_ = f.repo.MarkQuarantined(f.ctx, id, tok, now)
+	if err := f.repo.MarkQuarantineRetry(f.ctx, id, tok, now.Add(time.Hour)); !errors.Is(err, domain.ErrMediaStateChanged) {
 		t.Fatalf("retry on quarantined = %v, want ErrMediaStateChanged", err)
 	}
 }
@@ -195,21 +196,43 @@ func TestMarkReadyAfterQuarantineRequeuesMove(t *testing.T) {
 	if err := f.repo.RequestQuarantine(f.ctx, postID, now); err != nil {
 		t.Fatal(err)
 	}
-	// Mover claimed the row, then the processor commits its result.
-	f.claimMine(id, now)
+	// Mover A claimed the row, then the processor commits its result.
+	a := f.claimMine(id, now)
 	if _, err := f.repo.MarkReady(f.ctx, id, m1.Attempts, domain.ReadyMedia{LargeKey: "photo/x_1080.webp", ThumbKey: "photo/x_320.webp", Width: 1, Height: 1, SizeBytes: 1}); err != nil {
 		t.Fatal(err)
 	}
-	// The mover's MarkQuarantined is now stale and must not mark it done.
-	if err := f.repo.MarkQuarantined(f.ctx, id, now); !errors.Is(err, domain.ErrMediaStateChanged) {
+	// A live lease is not shortened by the reset, so B cannot claim yet...
+	for i := 0; i < 200; i++ {
+		got, ok, err := f.repo.ClaimQuarantineJob(f.ctx, now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		if got.ID == id {
+			t.Fatal("row claimed during A's lease")
+		}
+	}
+	// ...and once the lease passes B claims it with a new token (ABA: attempts alone would repeat).
+	b := f.claimMine(id, now.Add(2*time.Minute))
+	if b.QuarantineToken == a.QuarantineToken {
+		t.Fatalf("token reused: %d", b.QuarantineToken)
+	}
+	// Stale mover A must fail; B's token works.
+	if err := f.repo.MarkQuarantined(f.ctx, id, a.QuarantineToken, now); !errors.Is(err, domain.ErrMediaStateChanged) {
 		t.Fatalf("stale MarkQuarantined = %v, want ErrMediaStateChanged", err)
 	}
-	if st, _, _, status, _ := f.qstate(id); st != domain.QuarantinePending || status != domain.MediaReady {
-		t.Fatalf("state=%s status=%s; want pending/ready", st, status)
+	if err := f.repo.MarkQuarantineRetry(f.ctx, id, a.QuarantineToken, now); !errors.Is(err, domain.ErrMediaStateChanged) {
+		t.Fatalf("stale MarkQuarantineRetry = %v", err)
 	}
-	// And after the second move completes, a late MarkReady re-queues again.
-	f.claimMine(id, now.Add(2*time.Minute))
-	if err := f.repo.MarkQuarantined(f.ctx, id, now); err != nil {
+	if held, _ := f.repo.QuarantineHeld(f.ctx, id, domain.QuarantinePending, a.QuarantineToken); held {
+		t.Fatal("stale token reported as held")
+	}
+	if held, _ := f.repo.QuarantineHeld(f.ctx, id, domain.QuarantinePending, b.QuarantineToken); !held {
+		t.Fatal("current token not held")
+	}
+	if err := f.repo.MarkQuarantined(f.ctx, id, b.QuarantineToken, now); err != nil {
 		t.Fatal(err)
 	}
 }

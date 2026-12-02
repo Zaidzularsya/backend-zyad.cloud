@@ -92,8 +92,10 @@ type fakeObjects struct {
 	openErr   error
 	deleteErr error
 	copyErr   error
-	puts      []putCall
-	deleted   []string
+	// onCopy runs after a successful Copy (lock released) to interleave other actors.
+	onCopy  func(src, dst string)
+	puts    []putCall
+	deleted []string
 }
 
 func newFakeObjects() *fakeObjects { return &fakeObjects{objects: map[string][]byte{}} }
@@ -134,6 +136,11 @@ func (s *fakeObjects) Copy(_ context.Context, srcKey, dstKey string) error {
 		return storage.ErrObjectNotFound
 	}
 	s.objects[dstKey] = append([]byte(nil), b...)
+	if hook := s.onCopy; hook != nil {
+		s.mu.Unlock()
+		hook(srcKey, dstKey)
+		s.mu.Lock()
+	}
 	return nil
 }
 
