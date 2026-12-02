@@ -32,6 +32,8 @@ type socialFeedCore struct {
 	svc     *socialservice.FeedService
 	counter middleware.RateCounter
 	ages    socialhandler.AccountAges
+	// objects is the social bucket, used by the moderator media content endpoint.
+	objects socialservice.MediaObjectStorage
 }
 
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
@@ -67,7 +69,7 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
 	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
-	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages}, nil
+	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages, objects: provider}, nil
 }
 
 // SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).
@@ -284,4 +286,14 @@ func buildSocialReport(db *database.Pool, core *socialFeedCore, notifier socials
 	}
 	svc := socialservice.NewReportService(socialrepo.NewReportRepository(db), notifier, time.Now).WithSuspension(socialrepo.NewUserStateRepository(db))
 	return socialhandler.NewReportHandler(svc, core.counter, core.ages)
+}
+
+// buildSocialModeration returns the super admin moderation handler and the
+// tenant page-comment handler; both nil when the feed is disabled (routes absent, 404).
+func buildSocialModeration(db *database.Pool, core *socialFeedCore) (*socialhandler.ModerationHandler, *socialhandler.PageCommentHandler) {
+	if core == nil {
+		return nil, nil
+	}
+	svc := socialservice.NewModerationService(socialrepo.NewModerationRepository(db), core.objects, time.Now)
+	return socialhandler.NewModerationHandler(svc), socialhandler.NewPageCommentHandler(svc)
 }

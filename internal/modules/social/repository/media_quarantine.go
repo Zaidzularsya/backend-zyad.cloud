@@ -36,14 +36,22 @@ func (r *MediaRepository) RequestQuarantine(ctx context.Context, postID string, 
 	return requestQuarantine(ctx, r.db, postID, now)
 }
 
-// RequestRestore queues the move back to the public keys (quarantined or still
+// requestRestore queues the move back to the public keys (quarantined or still
 // pending -> restore_pending).
-func (r *MediaRepository) RequestRestore(ctx context.Context, postID string, now time.Time) error {
-	return r.request(ctx, `
+func requestRestore(ctx context.Context, db sqlExecer, postID string, now time.Time) error {
+	if _, err := db.Exec(ctx, `
 		UPDATE social_media_objects
 		SET quarantine_state = 'restore_pending', quarantine_next_at = GREATEST($2, quarantine_next_at), quarantine_attempts = 0,
 		    quarantine_token = quarantine_token + 1
-		WHERE post_id = $1::uuid AND quarantine_state IN ('quarantined', 'pending')`, postID, now)
+		WHERE post_id = $1::uuid AND quarantine_state IN ('quarantined', 'pending')`, postID, now); err != nil {
+		return fmt.Errorf("request media quarantine change: %w", err)
+	}
+	return nil
+}
+
+// RequestRestore queues the move back to the public keys for the media of postID.
+func (r *MediaRepository) RequestRestore(ctx context.Context, postID string, now time.Time) error {
+	return requestRestore(ctx, r.db, postID, now)
 }
 
 // RequestPurge queues permanent deletion of the quarantined objects (quarantined -> purge_pending).

@@ -32,6 +32,12 @@ type Handlers struct {
 	Save *handler.SaveHandler
 	// Report (POST /social/reports) is nil together with Feed.
 	Report *handler.ReportHandler
+	// Moderation (/social/moderation/*, super admin) is nil together with Feed. The
+	// router mounts it with the permission checker, so RegisterRoutes skips it.
+	Moderation *handler.ModerationHandler
+	// PageComment (DELETE /app/social/page/comments/:id) is nil together with Feed;
+	// the router mounts it on the tenant group.
+	PageComment *handler.PageCommentHandler
 }
 
 // RegisterRoutes mounts public routes on the plain api group and /social/me/* on

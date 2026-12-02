@@ -164,11 +164,11 @@ func (r *InteractionRepository) DeleteComment(ctx context.Context, commentID, ac
 	if err := tx.QueryRow(ctx, `SELECT author_user_id::text FROM social_posts WHERE id = $1::uuid FOR UPDATE`, postID).Scan(&postAuthor); err != nil {
 		return fmt.Errorf("lock post: %w", err)
 	}
-	var author string
+	var author, state string
 	var parent *string
 	err = tx.QueryRow(ctx, `
-		SELECT author_user_id::text, parent_comment_id::text FROM social_comments
-		WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`, commentID).Scan(&author, &parent)
+		SELECT author_user_id::text, parent_comment_id::text, moderation_state FROM social_comments
+		WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`, commentID).Scan(&author, &parent, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ErrCommentNotFound
 	}
@@ -180,6 +180,10 @@ func (r *InteractionRepository) DeleteComment(ctx context.Context, commentID, ac
 	}
 	if _, err := tx.Exec(ctx, `UPDATE social_comments SET deleted_at = $2, deleted_by = $3::uuid WHERE id = $1::uuid`, commentID, now, actorID); err != nil {
 		return fmt.Errorf("soft delete comment: %w", err)
+	}
+	if state != domain.ModerationVisible {
+		// A moderator already took this comment out of the counters.
+		return tx.Commit(ctx)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE social_posts SET comment_count = comment_count - 1 WHERE id = $1::uuid`, postID); err != nil {
 		return fmt.Errorf("update comment_count: %w", err)

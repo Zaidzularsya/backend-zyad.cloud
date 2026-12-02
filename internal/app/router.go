@@ -168,6 +168,10 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	// Social: public referral endpoints on the plain api group (no auth, no tenant host);
 	// /social/me/* on protected without tenant middleware (data is keyed by user).
 	social.RegisterRoutes(api, protected, deps.SocialHandlers)
+	// Moderation: super admin, no tenant context, global platform.social.moderate gate.
+	if deps.SocialHandlers.Moderation != nil {
+		deps.SocialHandlers.Moderation.RegisterRoutes(protected, deps.PermissionChecker)
+	}
 	// Regions: public reference data (browse/search/resolve) on the plain api group.
 	region.RegisterRoutes(api, deps.RegionHandlers)
 	if deps.NotificationTemplateHandler != nil {
@@ -382,6 +386,9 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		deps.SocialHandlers.Tenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
 		if deps.SocialHandlers.PageTenant != nil {
 			deps.SocialHandlers.PageTenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		}
+		if deps.SocialHandlers.PageComment != nil {
+			deps.SocialHandlers.PageComment.RegisterRoutes(socialGroup, deps.PermissionChecker)
 		}
 		if deps.SocialHandlers.PagePost != nil {
 			deps.SocialHandlers.PagePost.RegisterRoutes(socialGroup, deps.PermissionChecker)

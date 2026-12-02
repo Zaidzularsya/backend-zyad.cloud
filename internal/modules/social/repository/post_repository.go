@@ -251,6 +251,9 @@ func (r *PostRepository) SoftDelete(ctx context.Context, postID, actorID string,
 	if err := requestQuarantine(ctx, tx, postID, now); err != nil {
 		return err
 	}
+	if err := closeReports(ctx, tx, domain.ReportTargetPost, postID, domain.ReportStatusDismissed, "", domain.ReportDismissedByAuthorNote, now); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -274,6 +277,9 @@ func (r *PostRepository) SoftDeletePagePost(ctx context.Context, postID, orgID, 
 		return domain.ErrPostNotFound
 	}
 	if err := requestQuarantine(ctx, tx, postID, now); err != nil {
+		return err
+	}
+	if err := closeReports(ctx, tx, domain.ReportTargetPost, postID, domain.ReportStatusDismissed, "", domain.ReportDismissedByAuthorNote, now); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
