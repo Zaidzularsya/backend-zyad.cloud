@@ -12453,7 +12453,7 @@ paths:
       description: >
         Client analytics batch (not used for ranking). Up to 100 events per call; the whole batch is validated
         first and one invalid event rejects it (422 `EVENT_INVALID`). `type` is `impression` (no
-        `dwell_ms`) or `view` (`dwell_ms` optional, 0..3600000); `surface` is `global` or `profile`. Events for
+        `dwell_ms`) or `view` (`dwell_ms` optional, 0..3600000); `surface` is `global`, `following`, `region`, `saved`, `profile` or `page`. Events for
         unknown post ids are accepted and ignored. An empty `events` list is accepted. Authenticated users only; a verified email is NOT
         required. Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 30 calls per minute. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       requestBody:
@@ -21470,7 +21470,7 @@ components:
                 enum: [impression, view]
               surface:
                 type: string
-                enum: [global, profile]
+                enum: [global, following, region, saved, profile, page]
               dwell_ms:
                 type: integer
                 minimum: 0

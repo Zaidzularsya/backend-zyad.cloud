@@ -83,3 +83,16 @@ func TestEmitSwallowsStoreErrors(t *testing.T) {
 		t.Fatal("Emit must attempt the insert")
 	}
 }
+
+// Every feed surface the app renders (Global, Mengikuti, Wilayah, Tersimpan, profile, business page) may report events.
+func TestRecordAcceptsEveryFeedSurface(t *testing.T) {
+	for _, surface := range []string{"global", "following", "region", "saved", "profile", "page"} {
+		store := &fakeEventStore{}
+		err := NewEventService(store, fixedNow).Record(context.Background(), eUser, []EventInput{
+			{PostID: ePost, Type: "impression", Surface: surface},
+		})
+		if err != nil || len(store.inserted) != 1 {
+			t.Fatalf("surface %q: err=%v inserted=%v", surface, err, store.inserted)
+		}
+	}
+}
