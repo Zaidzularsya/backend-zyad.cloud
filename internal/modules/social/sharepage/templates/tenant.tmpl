@@ -1,0 +1,14 @@
+{{define "content"}}<section class="panel">
+<div class="hero">
+{{if .LogoURL}}<img class="avatar" src="{{.LogoURL}}" alt="" width="72" height="72">{{else}}<span class="avatar"></span>{{end}}
+<div><h1>{{.Name}}</h1><div class="sub"><span class="badge" style="margin-left:0">Halaman resmi</span></div></div>
+</div>
+{{if .Areas}}<div class="sub">Area layanan</div>
+<ul class="areas">{{range .Areas}}<li>{{.}}</li>{{end}}</ul>{{end}}
+<p class="counts">{{.FollowerCount}} pengikut</p>
+{{if .LandingURL}}<a class="btn" href="{{.LandingURL}}">Kunjungi situs</a>{{end}}
+</section>
+{{if .Posts}}<h2>Postingan terbaru</h2>
+<ul class="cards">
+{{template "cards" .Posts}}</ul>{{end}}
+{{template "cta" .CTA}}{{end}}

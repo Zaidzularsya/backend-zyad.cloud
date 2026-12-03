@@ -1,0 +1,14 @@
+{{define "content"}}<article class="panel">
+<div class="author">
+{{if .Post.AuthorAvatarURL}}<img class="avatar" src="{{.Post.AuthorAvatarURL}}" alt="" width="44" height="44">{{else}}<span class="avatar"></span>{{end}}
+<div>
+<div class="name">{{if .Post.AuthorURL}}<a href="{{.Post.AuthorURL}}">{{.Post.AuthorName}}</a>{{else}}{{.Post.AuthorName}}{{end}}{{if .Post.PageBadge}}<span class="badge">Halaman resmi</span>{{end}}</div>
+<div class="sub">{{if .Post.AuthorUsername}}@{{.Post.AuthorUsername}}{{end}}{{if and .Post.AuthorUsername .Post.PublishedAt}} · {{end}}{{.Post.PublishedAt}}</div>
+</div>
+</div>
+{{if .Post.Body}}<p class="body">{{.Post.Body}}</p>{{end}}
+{{if .Post.Photos}}<div class="photos">{{range .Post.Photos}}<img src="{{.URL}}" alt="Foto dalam postingan"{{if .Width}} width="{{.Width}}"{{end}}{{if .Height}} height="{{.Height}}"{{end}}>{{end}}</div>{{end}}
+<div class="counts">{{.Post.LikeCount}} suka · {{.Post.CommentCount}} komentar</div>
+</article>
+{{template "trending" .Trending}}
+{{template "cta" .CTA}}{{end}}
