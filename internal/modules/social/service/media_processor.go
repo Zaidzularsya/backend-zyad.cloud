@@ -41,6 +41,7 @@ type MediaQueue interface {
 type MediaObjectStorage interface {
 	Open(ctx context.Context, key string) (io.ReadCloser, string, error)
 	Put(ctx context.Context, key string, content io.Reader, contentType string, size int64) error
+	Copy(ctx context.Context, srcKey, dstKey string) error
 	Delete(ctx context.Context, key string) error
 }
 

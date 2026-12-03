@@ -54,6 +54,17 @@ var domainErrors = []struct {
 	{domain.ErrPageNotAllowed, "PAGE_NOT_ALLOWED", "Organisasi ini tidak dapat mengaktifkan halaman sosial.", http.StatusConflict},
 	{domain.ErrPageNotActive, "PAGE_NOT_ACTIVE", "Halaman sosial belum aktif.", http.StatusConflict},
 	{domain.ErrPageNotFound, "PAGE_NOT_FOUND", "Halaman tidak ditemukan.", http.StatusNotFound},
+	// Moderation (3c).
+	{domain.ErrReportInvalid, "REPORT_INVALID", "Alasan atau catatan laporan tidak valid.", http.StatusUnprocessableEntity},
+	{domain.ErrReportSelf, "REPORT_SELF", "Anda tidak dapat melaporkan diri sendiri atau konten Anda.", http.StatusUnprocessableEntity},
+	{domain.ErrModerationInvalid, "MODERATION_INVALID", "Alasan wajib diisi (1-500 karakter) dan parameter harus valid.", http.StatusUnprocessableEntity},
+	{domain.ErrModerationStateConflict, "MODERATION_STATE_CONFLICT", "Konten sudah berada pada status tersebut.", http.StatusConflict},
+	{domain.ErrPostDeletedByAuthor, "POST_DELETED_BY_AUTHOR", "Postingan sudah dihapus penulisnya.", http.StatusConflict},
+	{domain.ErrReportNotFound, "REPORT_NOT_FOUND", "Laporan tidak ditemukan.", http.StatusNotFound},
+	{domain.ErrMediaNotFound, "MEDIA_NOT_FOUND", "Media tidak ditemukan.", http.StatusNotFound},
+	{domain.ErrQuarantineNotReady, "QUARANTINE_NOT_READY", "Media postingan belum siap dihapus permanen (belum selesai dikarantina).", http.StatusConflict},
+	{domain.ErrQuotaInvalid, "QUOTA_INVALID", "Kuota harus kosong (default) atau antara 0 dan 1 TiB.", http.StatusUnprocessableEntity},
+	{domain.ErrSocialSuspended, "SOCIAL_SUSPENDED", "Akun Anda sedang dibatasi dari fitur sosial.", http.StatusForbidden},
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

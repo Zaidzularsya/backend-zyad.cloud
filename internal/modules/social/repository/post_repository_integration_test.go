@@ -324,9 +324,11 @@ func TestVisibilityRules(t *testing.T) {
 	if err := f.repo.SoftDelete(f.ctx, proc.ID, author, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// Deleted posts no longer get a purge date: the media is queued for quarantine instead.
 	var purge *time.Time
-	if err := f.db.QueryRow(f.ctx, `SELECT purge_after FROM social_media_objects WHERE id=$1::uuid`, m).Scan(&purge); err != nil || purge == nil || time.Until(*purge) < 29*24*time.Hour {
-		t.Fatalf("purge_after = %v, %v; want ~30d", purge, err)
+	var qstate string
+	if err := f.db.QueryRow(f.ctx, `SELECT purge_after, quarantine_state FROM social_media_objects WHERE id=$1::uuid`, m).Scan(&purge, &qstate); err != nil || purge != nil || qstate != domain.QuarantinePending {
+		t.Fatalf("purge_after = %v, state = %q, %v; want NULL/pending", purge, qstate, err)
 	}
 	if v, _ := f.repo.IsVisible(f.ctx, proc.ID); v {
 		t.Fatal("deleted post visible")

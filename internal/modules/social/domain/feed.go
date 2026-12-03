@@ -64,6 +64,9 @@ var (
 	ErrPageNotAllowed = errors.New("organization cannot activate a social page")
 	ErrPageNotActive  = errors.New("social page is not active")
 	ErrPageNotFound   = errors.New("social page not found")
+
+	// Moderation (3c): the acting user is suspended from social writes.
+	ErrSocialSuspended = errors.New("social user suspended")
 )
 
 // Page statuses (social_pages.status).
@@ -133,6 +136,8 @@ type Post struct {
 	DeletedBy     *string
 	// PageOrganizationID is set when the post was published as a tenant page.
 	PageOrganizationID *string
+	// ModerationState is visible | hidden_pending_review | removed.
+	ModerationState string
 }
 
 // PageBadge is the page a post was published as (the official badge in the feed).
@@ -166,6 +171,12 @@ type MediaObject struct {
 	ProcessedAt   *time.Time
 	DeletedAt     *time.Time
 	PurgeAfter    *time.Time
+
+	QuarantineState    string
+	QuarantineAttempts int
+	// QuarantineToken is the generation of the row's quarantine job; only the
+	// claim holding the current token may mark progress or delete objects.
+	QuarantineToken int64
 }
 
 // ReadyMedia is the processed result of one photo, handed from the worker to
@@ -187,6 +198,8 @@ type Comment struct {
 	CreatedAt       time.Time
 	DeletedAt       *time.Time
 	DeletedBy       *string
+	// ModerationState is visible | removed.
+	ModerationState string
 }
 
 type AuthorView struct {
@@ -223,6 +236,8 @@ type CommentView struct {
 	Replies []CommentView
 	IsMine  bool
 	Deleted bool
+	// RemovedByModerator marks a placeholder produced by moderation (Deleted is also true).
+	RemovedByModerator bool
 }
 
 // Event is one feed impression/interaction record.
@@ -328,6 +343,30 @@ func SniffImage(head []byte) (string, bool) {
 		return "image/webp", true
 	}
 	return "", false
+}
+
+// Quarantine states (social_media_objects.quarantine_state, spec §5.6).
+const (
+	QuarantineNone           = "none"
+	QuarantinePending        = "pending"
+	QuarantineQuarantined    = "quarantined"
+	QuarantineRestorePending = "restore_pending"
+	QuarantinePurgePending   = "purge_pending"
+	QuarantinePurged         = "purged"
+)
+
+// QuarantineRetryDelay is the wait after the attempt-th failed quarantine job
+// (1-based). It never gives up: past the third attempt it retries hourly.
+func QuarantineRetryDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 1:
+		return 30 * time.Second
+	case attempt == 2:
+		return 2 * time.Minute
+	case attempt == 3:
+		return 10 * time.Minute
+	}
+	return time.Hour
 }
 
 // RetryDelay is the wait after the attempt-th failed processing attempt

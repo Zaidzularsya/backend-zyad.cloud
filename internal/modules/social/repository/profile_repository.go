@@ -39,7 +39,7 @@ func (r *ProfileRepository) ResolveUsername(ctx context.Context, username string
 }
 
 // GetProfile returns the profile of targetID as seen by viewerID. A target that
-// is missing, inactive or blocked either way is ErrSocialUserNotFound.
+// is missing, inactive, suspended from social or blocked either way is ErrSocialUserNotFound.
 func (r *ProfileRepository) GetProfile(ctx context.Context, targetID, viewerID string) (domain.Profile, error) {
 	var p domain.Profile
 	err := r.db.QueryRow(ctx, `
@@ -47,14 +47,14 @@ func (r *ProfileRepository) GetProfile(ctx context.Context, targetID, viewerID s
 		  (SELECT count(*) FROM social_follows f JOIN users fu ON fu.id = f.follower_user_id AND fu.status = 'active'
 		    WHERE f.followee_user_id = u.id),
 		  (SELECT count(*) FROM social_follows f WHERE f.follower_user_id = u.id),
-		  (SELECT count(*) FROM social_posts p WHERE p.author_user_id = u.id AND p.status = 'published' AND p.deleted_at IS NULL AND `+pageActiveSQL+`),
+		  (SELECT count(*) FROM social_posts p WHERE p.author_user_id = u.id AND p.status = 'published' AND p.deleted_at IS NULL AND p.moderation_state = 'visible' AND `+pageActiveSQL+`),
 		  EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id = $2::uuid AND f.followee_user_id = u.id),
 		  EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id = u.id AND f.followee_user_id = $2::uuid),
 		  u.id = $2::uuid,
 		  EXISTS (SELECT 1 FROM social_mutes m WHERE m.muter_user_id = $2::uuid AND m.muted_user_id = u.id)
 		FROM users u
 		LEFT JOIN user_profiles up ON up.user_id = u.id
-		WHERE u.id = $1::uuid AND u.status = 'active' AND u.deleted_at IS NULL AND `+blockedPairSQL("$2::uuid", "u.id"),
+		WHERE u.id = $1::uuid AND u.status = 'active' AND u.deleted_at IS NULL AND NOT `+suspendedUserSQL("u.id")+` AND `+blockedPairSQL("$2::uuid", "u.id"),
 		targetID, viewerID).Scan(&p.ID, &p.Name, &p.Username, &p.AvatarURL, &p.Bio, &p.RegionCode,
 		&p.FollowerCount, &p.FollowingCount, &p.PostCount, &p.FollowedByMe, &p.FollowsMe, &p.IsMe, &p.MutedByMe)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -72,7 +72,7 @@ func (r *ProfileRepository) GetProfile(ctx context.Context, targetID, viewerID s
 func (r *ProfileRepository) ListUserPosts(ctx context.Context, targetID, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
 	var ok bool
 	if err := r.db.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $1::uuid AND u.status = 'active' AND u.deleted_at IS NULL AND `+
+		SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $1::uuid AND u.status = 'active' AND u.deleted_at IS NULL AND NOT `+suspendedUserSQL("u.id")+` AND `+
 		blockedPairSQL("$2::uuid", "u.id")+`)`, targetID, viewerID).Scan(&ok); err != nil {
 		return nil, fmt.Errorf("check profile target: %w", err)
 	}

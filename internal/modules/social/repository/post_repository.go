@@ -12,8 +12,22 @@ import (
 // visiblePostSQL is the viewer-independent visibility rule for posts.
 // Aliases: p = social_posts, u = users (the author). Every viewer-aware path
 // (feed, detail, like, comment) adds blockedPairSQL on top; IsVisible (events)
-// uses this rule alone. Suspend (3c) rules are added here only.
-const visiblePostSQL = "p.status = 'published' AND p.deleted_at IS NULL AND u.status = 'active' AND " + pageActiveSQL
+// uses this rule alone. Moderation and suspend rules are added here only.
+var visiblePostSQL = "p.status = 'published' AND p.deleted_at IS NULL AND u.status = 'active' AND " +
+	"p.moderation_state = 'visible' AND " + activeAuthorSQL + " AND " + pageActiveSQL
+
+// activeAuthorSQL hides personal posts of a currently suspended author. Page
+// posts stay: the page speaks for the organization, not for the staff member
+// (a suspended staff member still cannot post as the page, see the service guard).
+// Alias contract: p = social_posts; the subquery uses s (social_user_states).
+var activeAuthorSQL = "(p.page_organization_id IS NOT NULL OR NOT " + suspendedUserSQL("p.author_user_id") + ")"
+
+// commentCountSQL is the post's comment_count minus the visible comments of
+// currently suspended users, which no viewer sees. Removed comments are not
+// subtracted here: removal adjusts the stored counter itself.
+var commentCountSQL = `(p.comment_count - (SELECT count(*) FROM social_comments hc
+	WHERE hc.post_id = p.id AND hc.deleted_at IS NULL AND hc.moderation_state = 'visible'
+	AND ` + suspendedUserSQL("hc.author_user_id") + `))`
 
 // pageActiveSQL hides posts of a deactivated page (or of an inactive
 // organization); personal posts (page_organization_id IS NULL) are unaffected.
@@ -42,13 +56,13 @@ func mutedSQL(viewerParam, authorCol string) string {
 		viewerParam, authorCol)
 }
 
-const postViewSelect = `
-	SELECT p.id::text, p.author_user_id::text, p.body, p.status, p.failure_reason, p.like_count, p.comment_count,
+var postViewSelect = `
+	SELECT p.id::text, p.author_user_id::text, p.body, p.status, p.failure_reason, p.like_count, ` + commentCountSQL + `,
 	       p.created_at, p.published_at, p.deleted_at, p.deleted_by::text,
 	       u.name, u.username, up.avatar_url,
 	       EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id = p.id AND l.user_id = $1::uuid),
 	       EXISTS (SELECT 1 FROM social_saves s WHERE s.post_id = p.id AND s.user_id = $1::uuid) AS saved_by_me,
-	       p.page_organization_id::text, pg.display_name, pg.logo_url
+	       p.page_organization_id::text, pg.display_name, pg.logo_url, p.moderation_state
 	FROM social_posts p
 	JOIN users u ON u.id = p.author_user_id
 	LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -177,10 +191,11 @@ func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, scope do
 	return r.listViews(ctx, viewerID, q, args)
 }
 
-// ListByAuthor returns the author's own posts in every status except deleted.
+// ListByAuthor returns the author's own posts in every status except deleted
+// and moderator-removed (hidden_pending_review stays visible to the author).
 // The cursor's At is compared against created_at. Viewer = author, so no block rule.
 func (r *PostRepository) ListByAuthor(ctx context.Context, authorID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
-	q := postViewSelect + ` WHERE p.author_user_id = $1::uuid AND p.deleted_at IS NULL AND ` + pageActiveSQL
+	q := postViewSelect + ` WHERE p.author_user_id = $1::uuid AND p.deleted_at IS NULL AND p.moderation_state <> 'removed' AND ` + pageActiveSQL
 	args := []any{authorID}
 	if after != nil {
 		q += ` AND (p.created_at, p.id) < ($2, $3::uuid)`
@@ -191,11 +206,13 @@ func (r *PostRepository) ListByAuthor(ctx context.Context, authorID string, afte
 }
 
 // Get returns a post visible to the viewer (not blocked either way), or the
-// viewer's own processing/failed post.
+// viewer's own processing/failed/hidden_pending_review post.
 func (r *PostRepository) Get(ctx context.Context, postID, viewerID string) (domain.PostView, error) {
 	q := postViewSelect + ` WHERE p.id = $2::uuid AND p.deleted_at IS NULL
 		AND ((` + visiblePostSQL + ` AND ` + blockedPairSQL("$1::uuid", "p.author_user_id") + `)
-		     OR (p.author_user_id = $1::uuid AND p.status IN ('processing', 'failed') AND ` + pageActiveSQL + `))`
+		     OR (p.author_user_id = $1::uuid AND p.moderation_state <> 'removed' AND ` + pageActiveSQL + `
+		         AND (p.status IN ('processing', 'failed')
+		              OR (p.status = 'published' AND p.moderation_state = 'hidden_pending_review'))))`
 	views, err := r.listViews(ctx, viewerID, q, []any{viewerID, postID})
 	if err != nil {
 		return domain.PostView{}, err
@@ -215,7 +232,7 @@ func (r *PostRepository) IsVisible(ctx context.Context, postID string) (bool, er
 	return ok, err
 }
 
-// SoftDelete hides the post (author only) and schedules its media for purge.
+// SoftDelete hides the post (author only) and queues its media for quarantine.
 func (r *PostRepository) SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -231,10 +248,11 @@ func (r *PostRepository) SoftDelete(ctx context.Context, postID, actorID string,
 	if tag.RowsAffected() == 0 {
 		return domain.ErrPostNotFound
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE social_media_objects SET purge_after = $2 WHERE post_id = $1::uuid AND status <> 'deleted'`,
-		postID, now.Add(MediaPurgeRetention)); err != nil {
-		return fmt.Errorf("schedule media purge: %w", err)
+	if err := requestQuarantine(ctx, tx, postID, now); err != nil {
+		return err
+	}
+	if err := closeReports(ctx, tx, domain.ReportTargetPost, postID, domain.ReportStatusDismissed, "", domain.ReportDismissedByAuthorNote, now); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -258,10 +276,11 @@ func (r *PostRepository) SoftDeletePagePost(ctx context.Context, postID, orgID, 
 	if tag.RowsAffected() == 0 {
 		return domain.ErrPostNotFound
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE social_media_objects SET purge_after = $2 WHERE post_id = $1::uuid AND status <> 'deleted'`,
-		postID, now.Add(MediaPurgeRetention)); err != nil {
-		return fmt.Errorf("schedule media purge: %w", err)
+	if err := requestQuarantine(ctx, tx, postID, now); err != nil {
+		return err
+	}
+	if err := closeReports(ctx, tx, domain.ReportTargetPost, postID, domain.ReportStatusDismissed, "", domain.ReportDismissedByAuthorNote, now); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -280,7 +299,7 @@ func (r *PostRepository) listViews(ctx context.Context, viewerID, q string, args
 		if err := rows.Scan(&v.ID, &v.AuthorUserID, &v.Body, &v.Status, &v.FailureReason, &v.LikeCount, &v.CommentCount,
 			&v.CreatedAt, &v.PublishedAt, &v.DeletedAt, &v.DeletedBy,
 			&v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.LikedByMe, &v.SavedByMe,
-			&v.PageOrganizationID, &pageName, &pageLogo); err != nil {
+			&v.PageOrganizationID, &pageName, &pageLogo, &v.ModerationState); err != nil {
 			return nil, err
 		}
 		if v.PageOrganizationID != nil && pageName != nil {
@@ -315,7 +334,7 @@ func (r *PostRepository) photosFor(ctx context.Context, postIDs []string) (map[s
 	rows, err := r.db.Query(ctx, `
 		SELECT post_id::text, id::text, COALESCE(width, 0), COALESCE(height, 0), key_1080, key_320
 		FROM social_media_objects
-		WHERE post_id = ANY($1::uuid[]) AND status = 'ready' AND key_1080 IS NOT NULL AND key_320 IS NOT NULL
+		WHERE post_id = ANY($1::uuid[]) AND status = 'ready' AND quarantine_state = 'none' AND key_1080 IS NOT NULL AND key_320 IS NOT NULL
 		ORDER BY post_id, position`, postIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query photos: %w", err)

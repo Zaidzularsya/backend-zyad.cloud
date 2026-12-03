@@ -90,13 +90,13 @@ func TestProcessorSkipsDeletedPost(t *testing.T) {
 	var mediaStatus, postStatus string
 	var deleted, purge bool
 	if err := db.QueryRow(ctx, `
-		SELECT m.status, p.status, p.deleted_at IS NOT NULL, m.purge_after IS NOT NULL
+		SELECT m.status, p.status, p.deleted_at IS NOT NULL, m.quarantine_state = 'pending' AND m.purge_after IS NULL
 		FROM social_media_objects m JOIN social_posts p ON p.id = m.post_id WHERE m.id = $1::uuid`, mediaID).
 		Scan(&mediaStatus, &postStatus, &deleted, &purge); err != nil {
 		t.Fatal(err)
 	}
 	if mediaStatus != domain.MediaReady || postStatus != domain.PostProcessing || !deleted || !purge {
-		t.Fatalf("media=%s post=%s deleted=%v purge=%v; want ready/processing/deleted/purge scheduled",
+		t.Fatalf("media=%s post=%s deleted=%v purge=%v; want ready/processing/deleted/quarantine pending, no purge date",
 			mediaStatus, postStatus, deleted, purge)
 	}
 	feed, err := posts.ListFeed(ctx, userID, domain.ScopeGlobal, nil, 50)

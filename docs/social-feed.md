@@ -61,8 +61,9 @@ failed) hanya diterapkan bila `attempts` baris masih sama dengan percobaan yang 
 lease-nya sudah diambil alih proses lain menjatuhkan hasilnya (`ErrLeaseLost`), sehingga tidak ada dua
 worker yang saling menimpa. Row yang di-reclaim setelah lease habis berulang lebih dari 4 kali langsung gagal.
 
-Pembersihan (job per jam): media `uploading` > 24 jam tanpa postingan dihapus; media postingan terhapus/gagal
-yang `purge_after`-nya lewat (retensi 30 hari) dihapus dari bucket dan ditandai `deleted`.
+Pembersihan (job per jam): media `uploading` > 24 jam tanpa postingan dihapus; media postingan `failed`
+yang `purge_after`-nya lewat (retensi 30 hari) dihapus dari bucket dan ditandai `deleted`. Media postingan
+yang dihapus tidak lagi dibersihkan janitor; lihat "Moderasi dan karantina" di bawah.
 
 ## Konfigurasi
 
@@ -75,7 +76,7 @@ Tidak ada nilai rahasia di repo; lihat `.env.example`.
 | `SOCIAL_MEDIA_BASE_URL` | - | URL https absolut berpath, mis. `https://media.zyad.cloud/v/<env>` |
 | `SOCIAL_MEDIA_LINK_SECRET` | - | Secret penanda tangan URL `secure_link` (md5) |
 | `SOCIAL_MEDIA_USER_QUOTA_BYTES` | 1 GiB | Kuota per user (media tidak terhapus) |
-| `SOCIAL_MEDIA_TOTAL_CAP_BYTES` | 40 GiB | Batas total; penuh -> 503 `MEDIA_STORAGE_FULL`, 80% -> log warn |
+| `SOCIAL_MEDIA_TOTAL_CAP_BYTES` | 40 GiB | Batas total; penuh -> 503 `MEDIA_STORAGE_FULL`, 80% dan 90% -> email super admin (lihat Moderasi) |
 | `SOCIAL_VIPS_BIN` | `vipsthumbnail` | Path biner libvips |
 
 Env Tahap 1 (`SOCIAL_SHARE_URL_BASE`, `SOCIAL_CLAIM_URL_BASE`, `SOCIAL_IP_HASH_SECRET`) tidak berubah.
@@ -246,3 +247,76 @@ postingan halaman tenant lain dan postingan pribadi).
 ### Kode error baru
 
 `PAGE_NOT_ALLOWED` (409), `PAGE_NOT_ACTIVE` (409), `PAGE_NOT_FOUND` (404).
+
+## Moderasi dan karantina (Tahap 3c)
+
+Kontrak lengkap ada di `api/openapi.yaml` (tag `Social`). Semua route di belakang `SOCIAL_FEED_ENABLED`.
+
+### Izin
+
+| Izin | Pemegang | Dipakai untuk |
+|---|---|---|
+| `platform.social.moderate` | `super_admin` | seluruh `/social/moderation/*` (tanpa konteks tenant, dicek global) |
+| `platform.social.purge` | hanya `super_admin` | `DELETE /social/moderation/quarantine/posts/{post_id}` (tambahan di atas `moderate`) |
+| `social.moderate` | `organization_owner`, `admin` | `DELETE /app/social/page/comments/{id}` (komentar pada postingan halaman tenant sendiri) |
+
+Owner/admin tenant yang memanggil `/social/moderation/*` mendapat 403. Setiap aksi moderator wajib `reason`
+(1-500 karakter) dan menulis `audit_logs` (`module='social'`).
+
+### Laporan dan sembunyi otomatis
+
+`POST /social/reports` (target `post|comment|user`; alasan `spam|gambling|pornography|sara|violence|fraud|other`,
+`note` <= 500 karakter dan wajib untuk `other`). 20 laporan / jam per user. 201 untuk laporan baru, 200 bila user
+sudah punya laporan `open` pada target yang sama, 422 `REPORT_SELF` untuk diri sendiri/konten sendiri.
+
+Postingan `visible` berubah ke `hidden_pending_review` saat ada **3 pelapor berbeda** berstatus `open` dengan
+akun berumur **>= 24 jam**. Laporan dari akun lebih muda tetap tersimpan tetapi tidak dihitung. Transisi ini
+mengirim satu email ke super admin (sekali per transisi). Postingan tersembunyi hanya terlihat oleh penulisnya
+(field `moderation_state` pada responsnya; tidak ada untuk viewer lain). Moderator memutuskan lewat
+restore/remove, yang menutup laporan terbuka; `dismiss` menolak semua laporan terbuka pada target tanpa mengubah
+target. Komentar yang dihapus moderator tampil sebagai placeholder (`removed_by_moderator: true`).
+
+### Suspend
+
+`POST /social/moderation/users/{id}/suspend` (`until` opsional, harus di masa depan; kosong = tanpa batas).
+User suspended menerima 403 `SOCIAL_SUSPENDED` untuk posting, komentar, suka, ikuti, lapor, dan posting halaman;
+kontennya hilang dari feed dan profilnya 404 `USER_NOT_FOUND`. **Postingan halaman tenant yang ia tulis tetap
+tampil.** Setelah `until` lewat, akun otomatis aktif lagi.
+
+### Karantina
+
+- Tidak ada penghapusan permanen otomatis. Postingan yang dihapus (penulis, halaman, atau moderator) memindahkan
+  semua varian fotonya ke prefix `quarantine/<key>`; key lama tidak lagi ada di storage dan API tidak menerbitkan
+  URL. Host media wajib menolak (deny) prefix `quarantine/`. Moderator melihat foto lewat endpoint stream
+  `GET /social/moderation/media/{media_id}/content` (`Cache-Control: private, no-store`).
+- Hanya super admin yang menghapus permanen, lewat `DELETE .../quarantine/posts/{post_id}` dengan `reason`:
+  202 `{requested, skipped}` (worker yang mengeksekusi), 409 `QUARANTINE_NOT_READY` bila belum ada file yang
+  berstatus `quarantined`.
+- Worker karantina memindahkan satu file per job. Status `quarantine_state`: `none`, `pending` (menuju karantina),
+  `quarantined`, `restore_pending` (restore moderator), `purge_pending`, `purged`. Tiap langkah idempoten (copy lalu
+  delete), sehingga run yang mati di tengah cukup diulang; kegagalan storage dijadwalkan ulang dengan backoff dan
+  tidak pernah ditinggalkan. Klaim memakai lease 5 menit plus `quarantine_token`: hasil hanya diterapkan bila
+  state dan token baris masih sama, sehingga worker yang kalah klaim tidak menimpa progres.
+- Janitor tidak lagi menghapus media postingan terhapus.
+
+### Kuota per user dan peringatan storage
+
+- Kuota per user (default `SOCIAL_MEDIA_USER_QUOTA_BYTES`) dapat diubah super admin lewat
+  `PUT /social/moderation/users/{id}/quota` (0 sampai 1 TiB; `null` = default). Media karantina **tidak** dihitung
+  ke kuota user, tetapi dihitung ke cap total bucket.
+- `GET /social/moderation/storage` menampilkan pemakaian aktif/karantina terhadap `SOCIAL_MEDIA_TOTAL_CAP_BYTES`.
+  Email super admin dikirim saat pemakaian melewati **80%** dan **90%**, sekali per ambang per hari
+  (Asia/Jakarta). Pada 100% unggah tetap 503 `MEDIA_STORAGE_FULL`.
+
+### Perubahan perilaku dari 3b-1
+
+Janitor tidak lagi menghapus media postingan terhapus setelah 30 hari. Media itu masuk karantina dan tinggal
+sampai super admin menghapusnya. Hanya postingan `failed` yang tetap dibersihkan setelah 30 hari, plus upload
+`uploading` > 24 jam tanpa postingan.
+
+### Kode error baru
+
+`SOCIAL_SUSPENDED` (403), `REPORT_SELF` (422), `REPORT_INVALID` (422), `MODERATION_INVALID` (422),
+`QUOTA_INVALID` (422), `POST_DELETED_BY_AUTHOR` (409), `MODERATION_STATE_CONFLICT` (409),
+`QUARANTINE_NOT_READY` (409), `REPORT_NOT_FOUND` (404), `MEDIA_NOT_FOUND` (404); `CANNOT_TARGET_SELF` (422) juga
+dipakai saat moderator men-suspend dirinya sendiri.
