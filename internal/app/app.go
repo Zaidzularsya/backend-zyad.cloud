@@ -82,6 +82,9 @@ func New(ctx context.Context) (*App, error) {
 	if err := cfg.Social.Feed.Validate(); err != nil {
 		return nil, fmt.Errorf("social feed config: %w", err)
 	}
+	if err := cfg.Social.Validate(); err != nil {
+		return nil, fmt.Errorf("social config: %w", err)
+	}
 
 	log := logger.New(cfg.App.Env)
 	corevalidation.RegisterGinValidators()
@@ -167,6 +170,9 @@ func New(ctx context.Context) (*App, error) {
 		Feed:         cfg.Social.Feed,
 		Regions:      socialRegionNamer{svc: regionservice.NewRegionService(regionrepo.NewRegionRepository(db))},
 		FrontendURL:  cfg.App.FrontendURL,
+
+		AppAndroidURL: cfg.Social.AppAndroidURL,
+		AppIOSURL:     cfg.Social.AppIOSURL,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build social module: %w", err)

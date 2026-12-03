@@ -111,10 +111,12 @@ const defaultSelfServeGraceDays = 7
 // frontend URL; SOCIAL_IP_HASH_SECRET defaults to the JWT signing secret.
 func LoadSocial(frontendURL, jwtSecret string) SocialConfig {
 	return SocialConfig{
-		ShareURLBase: getEnv("SOCIAL_SHARE_URL_BASE", frontendURL),
-		ClaimURLBase: getEnv("SOCIAL_CLAIM_URL_BASE", frontendURL),
-		IPHashSecret: getEnv("SOCIAL_IP_HASH_SECRET", jwtSecret),
-		Feed:         LoadSocialFeed(),
+		ShareURLBase:  getEnv("SOCIAL_SHARE_URL_BASE", frontendURL),
+		ClaimURLBase:  getEnv("SOCIAL_CLAIM_URL_BASE", frontendURL),
+		IPHashSecret:  getEnv("SOCIAL_IP_HASH_SECRET", jwtSecret),
+		AppAndroidURL: strings.TrimSpace(getEnv("SOCIAL_APP_ANDROID_URL", "")),
+		AppIOSURL:     strings.TrimSpace(getEnv("SOCIAL_APP_IOS_URL", "")),
+		Feed:          LoadSocialFeed(),
 	}
 }
 

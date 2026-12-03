@@ -7,7 +7,7 @@
 </div>
 </div>
 {{if .Post.Body}}<p class="body">{{.Post.Body}}</p>{{end}}
-{{if .Post.Photos}}<div class="photos">{{range .Post.Photos}}<img src="{{.URL}}" alt="Foto dalam postingan"{{if .Width}} width="{{.Width}}"{{end}}{{if .Height}} height="{{.Height}}"{{end}}>{{end}}</div>{{end}}
+{{if .Post.Photos}}<div class="photos">{{range $i, $ph := .Post.Photos}}<img src="{{$ph.URL}}" alt="Foto dalam postingan"{{if $i}} loading="lazy"{{end}}{{if $ph.Width}} width="{{$ph.Width}}"{{end}}{{if $ph.Height}} height="{{$ph.Height}}"{{end}}>{{end}}</div>{{end}}
 <div class="counts">{{.Post.LikeCount}} suka · {{.Post.CommentCount}} komentar</div>
 </article>
 {{template "trending" .Trending}}

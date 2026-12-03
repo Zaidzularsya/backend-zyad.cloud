@@ -25,17 +25,27 @@ type PublicAttribution interface {
 // PublicHandler serves referral endpoints that need no account. It never
 // returns who owns a code or any customer relation.
 type PublicHandler struct {
-	svc     PublicAttribution
-	counter middleware.RateCounter
+	svc        PublicAttribution
+	counter    middleware.RateCounter
+	androidURL string
+	iosURL     string
 }
 
 func NewPublicHandler(svc PublicAttribution, counter middleware.RateCounter) *PublicHandler {
 	return &PublicHandler{svc: svc, counter: counter}
 }
 
+// WithAppLinks sets the store links served by GET /public/social/app-links.
+// Empty values are reported as null.
+func (h *PublicHandler) WithAppLinks(androidURL, iosURL string) *PublicHandler {
+	h.androidURL, h.iosURL = androidURL, iosURL
+	return h
+}
+
 // RegisterRoutes mounts on the plain api group (no auth, no tenant host).
 func (h *PublicHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/public/referrals/:code", h.ValidateCode)
+	api.GET("/public/social/app-links", h.AppLinks)
 	api.POST("/public/attribution/visits",
 		middleware.RateLimit(h.counter, "rl:attr:visit:ip:", visitIPLimitPerMinute, time.Minute, func(c *gin.Context) string { return c.ClientIP() }),
 		h.RecordVisit,
@@ -79,4 +89,21 @@ func (h *PublicHandler) RecordVisit(c *gin.Context) {
 		return
 	}
 	corehttp.NoContent(c)
+}
+
+type appLinksResponse struct {
+	AndroidURL *string `json:"android_url"`
+	IOSURL     *string `json:"ios_url"`
+}
+
+// AppLinks returns the configured store links; unset ones are null.
+func (h *PublicHandler) AppLinks(c *gin.Context) {
+	out := appLinksResponse{}
+	if h.androidURL != "" {
+		out.AndroidURL = &h.androidURL
+	}
+	if h.iosURL != "" {
+		out.IOSURL = &h.iosURL
+	}
+	corehttp.OK(c, "success", out)
 }

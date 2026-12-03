@@ -53,6 +53,9 @@ type socialConfig struct {
 	Feed         config.SocialFeedConfig
 	Regions      socialservice.RegionNamer
 	FrontendURL  string
+	// AppAndroidURL / AppIOSURL: store links for the share pages and app-links endpoint ("" = none).
+	AppAndroidURL string
+	AppIOSURL     string
 }
 
 func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
@@ -86,6 +89,10 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 	)
 	staffLinks := socialservice.NewStaffLinkService(contacts, links, socialUserDirectory{db: db}, claims)
 	moderation, pageComments := buildSocialModeration(db, feedCore)
+	sharePage, err := buildSocialSharePages(db, feedCore, cfg.Regions, attribution, cfg)
+	if err != nil {
+		return socialModule{}, err
+	}
 	return socialModule{
 		Attribution: attribution,
 		Relations:   relations,
@@ -95,7 +102,8 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 		Settings:    settings,
 		FeedCore:    feedCore,
 		Handlers: social.Handlers{
-			Public:      socialhandler.NewPublicHandler(attribution, redisClient),
+			Public:      socialhandler.NewPublicHandler(attribution, redisClient).WithAppLinks(cfg.AppAndroidURL, cfg.AppIOSURL),
+			SharePage:   sharePage,
 			Me:          socialhandler.NewMeHandler(attribution, relations, claims, invites, redisClient),
 			Tenant:      socialhandler.NewTenantHandler(settings, invites, staffLinks, redisClient),
 			Feed:        feed,

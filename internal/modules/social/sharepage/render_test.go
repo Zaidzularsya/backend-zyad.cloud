@@ -135,3 +135,34 @@ func TestDefaultOGImage(t *testing.T) {
 		t.Fatalf("size %d", len(DefaultOGImage))
 	}
 }
+
+func TestRenderOnlyFirstPhotoIsEager(t *testing.T) {
+	p := basePost()
+	p.Post.Photos = []Photo{
+		{URL: "https://cdn.example.test/a.jpg", Width: 1080, Height: 720},
+		{URL: "https://cdn.example.test/b.jpg", Width: 1080, Height: 720},
+		{URL: "https://cdn.example.test/c.jpg", Width: 1080, Height: 720},
+	}
+	out := mustRender(t, p)
+	first := strings.Index(out, "https://cdn.example.test/a.jpg")
+	second := strings.Index(out, "https://cdn.example.test/b.jpg")
+	if first < 0 || second < 0 {
+		t.Fatal("photos missing")
+	}
+	firstTag := out[first:second]
+	if strings.Contains(firstTag[:strings.Index(firstTag, ">")], "loading=") {
+		t.Errorf("first photo must be eager: %s", firstTag)
+	}
+	if got := strings.Count(out[second:], `loading="lazy"`); got != 2 {
+		t.Errorf("lazy photos after the first = %d, want 2", got)
+	}
+}
+
+func TestRenderLogoLinksToHome(t *testing.T) {
+	p := basePost()
+	p.CTA.HomeURL = "https://example.test"
+	out := mustRender(t, p)
+	if !strings.Contains(out, `<a class="logo" href="https://example.test"`) {
+		t.Errorf("logo must link to HomeURL")
+	}
+}

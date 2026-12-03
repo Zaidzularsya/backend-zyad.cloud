@@ -9937,6 +9937,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/public/social/app-links:
+    get:
+      summary: Get the app store links
+      operationId: getPublicSocialAppLinks
+      tags:
+        - Social
+      description: >
+        Public endpoint (no bearer token, no tenant host). Returns the download
+        links configured through `SOCIAL_APP_ANDROID_URL` and
+        `SOCIAL_APP_IOS_URL`; a link that is not configured is `null`.
+      responses:
+        "200":
+          description: Store links
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialAppLinksEnvelope"
   /api/v1/public/attribution/visits:
     post:
       summary: Record a visit through a referral link
@@ -20358,6 +20375,27 @@ components:
           properties:
             valid:
               type: boolean
+    SocialAppLinksEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [android_url, ios_url]
+          properties:
+            android_url:
+              type: string
+              format: uri
+              nullable: true
+            ios_url:
+              type: string
+              format: uri
+              nullable: true
     RegionItem:
       type: object
       required: [code, parent_code, level, name, regency_kind, regency_name, province_name]

@@ -6,8 +6,9 @@ type Meta struct {
 	NoIndex                                            bool
 }
 
-// CTA holds the absolute action URLs. AndroidURL/IOSURL may be empty.
-type CTA struct{ RegisterURL, LoginURL, AndroidURL, IOSURL string }
+// CTA holds the absolute action URLs. HomeURL is the logo link (canonical
+// origin). AndroidURL/IOSURL may be empty.
+type CTA struct{ HomeURL, RegisterURL, LoginURL, AndroidURL, IOSURL string }
 
 // Card is one "Lagi ramai" or recent-post card.
 type Card struct{ URL, ThumbURL, AuthorName, Excerpt string }

@@ -38,6 +38,10 @@ type Handlers struct {
 	// PageComment (DELETE /app/social/page/comments/:id) is nil together with Feed;
 	// the router mounts it on the tenant group.
 	PageComment *handler.PageCommentHandler
+	// SharePage (/p /u /t /r, server-rendered public pages) is nil together with
+	// Feed. It lives on the engine root, outside /api/v1, so the router mounts it
+	// (RegisterRoutes here does not).
+	SharePage *handler.SharePageHandler
 }
 
 // RegisterRoutes mounts public routes on the plain api group and /social/me/* on
