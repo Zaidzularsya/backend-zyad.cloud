@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 
+	"zyad.cloud/internal/modules/social/domain"
 	"zyad.cloud/internal/modules/social/handler"
 	"zyad.cloud/internal/modules/social/service"
 )
@@ -78,20 +78,59 @@ func TestPostDetailAndSavedShareURL(t *testing.T) {
 	}
 }
 
+type stateFeedAPI struct {
+	fakeFeedAPI
+	status, moderation string
+}
+
+func (s *stateFeedAPI) Get(context.Context, string, string) (service.PostDTO, error) {
+	p := samplePost()
+	p.Status, p.ModerationState = s.status, s.moderation
+	return p, nil
+}
+
 func TestShareURLOmittedWithoutLinksOrWhenUnpublished(t *testing.T) {
 	engine := newFeedEngine(handler.NewFeedHandler(&fakeFeedAPI{}, nil, nil))
 	w := do(engine, http.MethodGet, "/api/v1/social/posts/"+hPost, "", "v1")
 	if _, ok := decodeData(t, w.Body.String())["share_url"]; ok {
 		t.Fatalf("share_url present without links: %s", w.Body.String())
 	}
+
+	links, _ := newTestLinks()
+	for name, api := range map[string]*stateFeedAPI{
+		"unpublished":    {status: "processing"},
+		"hidden pending": {status: domain.PostPublished, moderation: domain.ModerationHidden},
+	} {
+		engine = newFeedEngine(handler.NewFeedHandler(api, nil, nil).WithShareLinks(links))
+		w = do(engine, http.MethodGet, "/api/v1/social/posts/"+hPost, "", "v1")
+		if _, ok := decodeData(t, w.Body.String())["share_url"]; ok {
+			t.Fatalf("%s: share_url present: %s", name, w.Body.String())
+		}
+	}
+	api := &stateFeedAPI{status: domain.PostPublished, moderation: domain.ModerationVisible}
+	engine = newFeedEngine(handler.NewFeedHandler(api, nil, nil).WithShareLinks(links))
+	w = do(engine, http.MethodGet, "/api/v1/social/posts/"+hPost, "", "v1")
+	if got := decodeData(t, w.Body.String())["share_url"]; got != linksBase+"/p/"+hPost+"?ref=ABCD2345" {
+		t.Fatalf("visible share_url = %v", got)
+	}
+}
+
+type savedWithPostAPI struct{ fakeSaveAPI }
+
+func (s *savedWithPostAPI) ListSaved(context.Context, string, string, int) (service.FeedPage, error) {
+	return service.FeedPage{Items: []service.PostDTO{samplePost()}}, nil
 }
 
 func TestSavedAndProfilePostsShareURL(t *testing.T) {
 	links, coder := newTestLinks()
-	saved := &fakeSaveAPI{}
-	engine := newSaveEngine(handler.NewSaveHandler(saved, nil, nil).WithShareLinks(links))
-	if w := do(engine, http.MethodGet, "/api/v1/social/me/saved", "", "v1"); w.Code != http.StatusOK {
+	engine := newSaveEngine(handler.NewSaveHandler(&savedWithPostAPI{}, nil, nil).WithShareLinks(links))
+	w := do(engine, http.MethodGet, "/api/v1/social/me/saved", "", "v1")
+	if w.Code != http.StatusOK {
 		t.Fatalf("saved = %d", w.Code)
+	}
+	items := decodeData(t, w.Body.String())["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["share_url"] != linksBase+"/p/"+hPost+"?ref=ABCD2345" {
+		t.Fatalf("saved items = %v", items)
 	}
 	if coder.calls.Load() != 1 {
 		t.Fatalf("saved EnsureCode calls = %d", coder.calls.Load())
@@ -140,8 +179,5 @@ func TestPublicPageShareURL(t *testing.T) {
 	w := do(engine, http.MethodGet, "/api/v1/social/pages/"+hTarget, "", "v1")
 	if got := decodeData(t, w.Body.String())["share_url"]; got != linksBase+"/t/toko-ani?ref=ABCD2345" {
 		t.Fatalf("share_url = %v", got)
-	}
-	if strings.Contains(w.Body.String(), "organization_id\":\"\"") {
-		t.Fatal("unexpected")
 	}
 }

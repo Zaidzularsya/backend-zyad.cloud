@@ -64,8 +64,8 @@ type postResponse struct {
 	Page          *pageBadge      `json:"page"`
 	// ModerationState is present only for the author (visible | hidden_pending_review).
 	ModerationState string `json:"moderation_state,omitempty"`
-	// ShareURL is the canonical link to the public share page of a published post;
-	// omitted when share links are not wired or the post is not published.
+	// ShareURL is the canonical link to the public share page of a published, publicly visible
+	// post; omitted when share links are not wired, or the post is unpublished or hidden pending review.
 	ShareURL string `json:"share_url,omitempty"`
 }
 
@@ -113,7 +113,9 @@ func toPostResponse(p service.PostDTO, sc shareCtx) postResponse {
 		badge = &pageBadge{OrganizationID: p.Page.OrganizationID, Name: p.Page.Name, LogoURL: p.Page.LogoURL, Official: true}
 	}
 	shareURL := ""
-	if sc.links != nil && p.Status == domain.PostPublished {
+	// ModerationState is only filled for the author; empty means visible.
+	publiclyVisible := p.ModerationState == "" || p.ModerationState == domain.ModerationVisible
+	if sc.links != nil && p.Status == domain.PostPublished && publiclyVisible {
 		shareURL = sc.links.PostURL(p.ID, sc.ref)
 	}
 	return postResponse{

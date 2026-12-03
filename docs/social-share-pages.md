@@ -2,7 +2,8 @@
 
 Halaman publik hasil render server (HTML tanpa JavaScript) untuk tautan yang dibagikan dari app:
 postingan, profil, halaman tenant, dan ajakan referral. Aktif hanya bila `SOCIAL_FEED_ENABLED=true`;
-bila mati semua rute di bawah tidak terpasang (404).
+bila mati semua rute halaman di bawah (`/p`, `/u`, `/t`, `/r`) tidak terpasang (404). Pengecualian:
+`GET /api/v1/public/social/app-links` selalu terpasang dan mengembalikan `null` untuk URL yang belum diisi.
 
 ## Rute
 
@@ -42,7 +43,10 @@ data pelanggan/tagihan.
   UA kosong juga dianggap crawler). Kegagalan hanya dicatat di log.
 - Cookie `zy_ref` di-set bila ada `ref` valid dan belum ada cookie yang bisa di-decode (crawler juga
   mendapat cookie): nilai base64url tanpa padding dari JSON `{code, channel, post_id, first_seen_at}`,
-  `Path=/`, `Max-Age=2592000`, `SameSite=Lax`, `Secure`, tanpa `HttpOnly`, tanpa `Domain`.
+  `Path=/`, `Max-Age=2592000`, `SameSite=None`, `Secure`, tanpa `HttpOnly`, tanpa `Domain`. `SameSite=None` disengaja: mode redirect
+  Google Identity Services mengirim POST lintas-situs (top-level) dari accounts.google.com ke
+  `/api/v1/auth/google/callback`, dan cookie `Lax` tidak ikut terkirim pada request itu sehingga atribusi
+  selalu hilang. Isi cookie tidak sensitif dan divalidasi ulang di server.
   Cookie ini dibaca SPA/backend saat pendaftaran Google.
 - Tombol Daftar: `<base>/auth/register?intent=social&redirect=%2Fselamat-datang`; tombol Masuk:
   `<base>/auth/login`.
@@ -51,7 +55,7 @@ data pelanggan/tagihan.
 
 | Env | Fungsi |
 |---|---|
-| `SOCIAL_FEED_ENABLED` | Memasang atau mematikan seluruh rute di atas |
+| `SOCIAL_FEED_ENABLED` | Memasang atau mematikan rute halaman di atas (kecuali `app-links`, selalu terpasang) |
 | `SOCIAL_SHARE_URL_BASE` | Origin kanonik (`og:url`, canonical, link internal); bukan header `Host` |
 | `SOCIAL_APP_ANDROID_URL` | Tautan unduh Android; kosong atau `https://`, selain itu app gagal start |
 | `SOCIAL_APP_IOS_URL` | Tautan unduh iOS; aturan sama |

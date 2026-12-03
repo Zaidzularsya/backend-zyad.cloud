@@ -22254,7 +22254,7 @@ components:
           description: Present only for the author (omitted for other viewers). `hidden_pending_review` means automatic hiding by reports; the post is then visible only to its author until a moderator decides.
         share_url:
           type: string
-          description: Canonical link to the public share page of a published post (`<SOCIAL_SHARE_URL_BASE>/p/<id>`), with `?ref=<requester referral code>` when available. Omitted when the post is not published or the social feed is disabled. Clients append `utm_source`.
+          description: Canonical link to the public share page of a published post (`<SOCIAL_SHARE_URL_BASE>/p/<id>`), with `?ref=<requester referral code>` when available. Omitted when the post is not published, is hidden pending review (author view), or the social feed is disabled. Clients append `utm_source`.
     SocialPostEnvelope:
       type: object
       required: [success, message, data]

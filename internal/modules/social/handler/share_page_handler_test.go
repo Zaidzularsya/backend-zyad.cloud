@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -211,7 +212,7 @@ func TestShareRefRecordsVisitAndSetsCookie(t *testing.T) {
 		t.Fatalf("visit = %+v", v)
 	}
 	sc := w.Header().Get("Set-Cookie")
-	for _, want := range []string{"zy_ref=", "Max-Age=2592000", "Path=/", "Secure", "SameSite=Lax"} {
+	for _, want := range []string{"zy_ref=", "Max-Age=2592000", "Path=/", "Secure", "SameSite=None"} {
 		if !strings.Contains(sc, want) {
 			t.Errorf("Set-Cookie %q missing %q", sc, want)
 		}
@@ -228,6 +229,46 @@ func TestShareRefRecordsVisitAndSetsCookie(t *testing.T) {
 		t.Errorf("Cache-Control = %q", cc)
 	}
 	mustContain(t, w.Body.String(), `href="`+shareBase+`/p/`+shareCard+`?ref=ABCD2345&amp;utm_source=wa"`)
+}
+
+func TestShareUnknownPostRecordsVisitWithoutPostID(t *testing.T) {
+	f := newShareFixture(t, handler.SharePageConfig{})
+	f.svc.postErr = domain.ErrPostNotFound
+	w := shareGet(f.engine, "/p/"+sharePost+"?ref=ABCD2345", chromeUA)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if len(f.visits.calls) != 1 || f.visits.calls[0].PostID != "" {
+		t.Fatalf("visits = %+v", f.visits.calls)
+	}
+	sc := w.Header().Get("Set-Cookie")
+	val := strings.TrimPrefix(strings.SplitN(sc, ";", 2)[0], "zy_ref=")
+	got, ok := firsttouch.Decode(val)
+	if !ok || got.Code != "ABCD2345" || got.PostID != "" {
+		t.Fatalf("cookie = %+v ok=%v", got, ok)
+	}
+}
+
+func TestShareVisitErrorStillServesPage(t *testing.T) {
+	f := newShareFixture(t, handler.SharePageConfig{})
+	f.visits.err = errors.New("db down")
+	w := shareGet(f.engine, "/p/"+sharePost+"?ref=ABCD2345", chromeUA)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if len(f.visits.calls) != 1 || !strings.Contains(w.Header().Get("Set-Cookie"), "zy_ref=") {
+		t.Fatalf("visits=%d cookie=%q", len(f.visits.calls), w.Header().Get("Set-Cookie"))
+	}
+}
+
+func TestShareOGImageMatchesOGImageEndpoint(t *testing.T) {
+	f := newShareFixture(t, handler.SharePageConfig{})
+	f.svc.post.Photos = []service.PhotoDTO{{ID: "p1", URL: "http://insecure.example.test/a.jpg"}}
+	w := shareGet(f.engine, "/p/"+sharePost, chromeUA)
+	mustContain(t, w.Body.String(), `og:image" content="`+shareBase+`/r/_assets/og-default.png"`)
+	if w := shareGet(f.engine, "/p/"+sharePost+"/og-image", chromeUA); w.Code != http.StatusNotFound {
+		t.Fatalf("og-image status = %d", w.Code)
+	}
 }
 
 func TestShareCrawlerNoVisitButCookie(t *testing.T) {
@@ -275,6 +316,15 @@ func TestShareOddRefAndChannel(t *testing.T) {
 	}
 	if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
 		t.Errorf("Cache-Control = %q", cc)
+	}
+	if len(f.visits.calls) != 1 {
+		t.Errorf("visits = %d, want only the first request's", len(f.visits.calls))
+	}
+	if sc := w.Header().Get("Set-Cookie"); sc != "" {
+		t.Errorf("Set-Cookie = %q, want none", sc)
+	}
+	if strings.Contains(w.Body.String(), "?ref=") || strings.Contains(w.Body.String(), "&amp;ref=") {
+		t.Error("card links carry ref= for an over-long ref")
 	}
 }
 

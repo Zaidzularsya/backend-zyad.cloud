@@ -175,7 +175,11 @@ func (h *SharePageHandler) setCookie(c *gin.Context, q shareQuery, postID string
 		Name:  firsttouch.CookieName,
 		Value: firsttouch.Encode(firsttouch.Value{Code: q.ref, Channel: q.channel, PostID: postID, FirstSeenAt: time.Now()}),
 		Path:  "/", MaxAge: int(firsttouch.MaxAge / time.Second),
-		Secure: true, HttpOnly: false, SameSite: http.SameSiteLaxMode,
+		// SameSite=None, not Lax: Google's redirect-mode sign-in submits a cross-site
+		// top-level POST to /auth/google/callback, and a Lax cookie is not sent on
+		// that request, so the attribution would always be lost. The value is
+		// non-sensitive and re-validated server-side.
+		Secure: true, HttpOnly: false, SameSite: http.SameSiteNoneMode,
 	})
 }
 
@@ -230,21 +234,24 @@ func (h *SharePageHandler) Post(c *gin.Context) {
 	setShareHeaders(c)
 	id := c.Param("id")
 	q := h.query(c, "")
-	h.attribute(c, q, id)
 
 	post, err := h.svc.Post(c.Request.Context(), id)
 	if err != nil {
 		if isNotFound(err) {
+			// Do not tie the visit to a post that does not exist.
+			h.attribute(c, q, "")
 			h.notFound(c, q)
 			return
 		}
+		h.attribute(c, q, id)
 		h.cfg.Log.Error("share page: load post failed", "error", err)
 		h.fail(c)
 		return
 	}
+	h.attribute(c, q, id)
 	canonical := h.cfg.BaseURL + "/p/" + post.ID
 	image := h.cfg.BaseURL + defaultOGPath
-	if len(post.Photos) > 0 {
+	if hasOGPhoto(post) {
 		image = canonical + "/og-image"
 	}
 	block := h.postBlock(post, q)
@@ -287,6 +294,12 @@ func (h *SharePageHandler) postBlock(p service.PostDTO, q shareQuery) sharepage.
 	return b
 }
 
+// hasOGPhoto reports whether the post has a first photo usable as og:image; the
+// post page and PostOGImage must agree on it.
+func hasOGPhoto(p service.PostDTO) bool {
+	return len(p.Photos) > 0 && httpsOnly(p.Photos[0].URL) != ""
+}
+
 // PostOGImage redirects to a freshly signed URL of the first photo.
 func (h *SharePageHandler) PostOGImage(c *gin.Context) {
 	setShareHeaders(c)
@@ -296,7 +309,7 @@ func (h *SharePageHandler) PostOGImage(c *gin.Context) {
 		h.fail(c)
 		return
 	}
-	if err != nil || len(post.Photos) == 0 || httpsOnly(post.Photos[0].URL) == "" {
+	if err != nil || !hasOGPhoto(post) {
 		c.Header("Cache-Control", shareCacheShared)
 		c.Status(http.StatusNotFound)
 		return
