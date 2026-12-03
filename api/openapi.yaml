@@ -17223,7 +17223,7 @@ paths:
       security:
         - BearerAuth: []
       description: >
-        Marks the open report and every other open report on the same target `dismissed`, without touching the target. `id` is a report id from the target detail; an unknown or no longer open report is 404 `REPORT_NOT_FOUND`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+        Marks the open report and every other open report on the same target `dismissed`, without touching the target. A post in `hidden_pending_review` cannot be dismissed: 409 `MODERATION_STATE_CONFLICT`, use restore or remove. `id` is a report id from the target detail; an unknown or no longer open report is 404 `REPORT_NOT_FOUND`. Every moderator action requires `reason` (1 to 500 characters after trimming), otherwise 422 `MODERATION_INVALID`, and writes an `audit_logs` row (`module='social'`). Requires the global permission `platform.social.moderate` (super admin); a tenant owner or admin gets 403. No tenant context. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       parameters:
         - name: id
           in: path
@@ -17240,6 +17240,12 @@ paths:
       responses:
         "204":
           description: Done
+        "409":
+          description: "`MODERATION_STATE_CONFLICT` (the post is `hidden_pending_review`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: "`REPORT_NOT_FOUND` or the social feed is disabled"
           content:

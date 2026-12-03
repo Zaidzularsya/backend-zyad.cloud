@@ -75,7 +75,7 @@ func (s *ReportService) Report(ctx context.Context, reporterID string, in domain
 		return ReportDTO{}, false, err
 	}
 	if autoHidden && s.notifier != nil {
-		if err := s.notifier.PostAutoHidden(ctx, r.TargetID, excerpt(r.TargetExcerpt), r.EligibleCount); err != nil {
+		if err := s.notifier.PostAutoHidden(context.WithoutCancel(ctx), r.TargetID, excerpt(r.TargetExcerpt), r.EligibleCount); err != nil {
 			slog.WarnContext(ctx, "social auto-hide notification failed", "post_id", r.TargetID, "error", err)
 		}
 	}

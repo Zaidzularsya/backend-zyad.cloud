@@ -462,3 +462,23 @@ func TestAuthorDeleteDuringPendingRestoreRequarantines(t *testing.T) {
 		t.Fatalf("media after author delete = %s; want pending", got)
 	}
 }
+
+func TestModerationDismissRejectsHiddenPendingReviewPost(t *testing.T) {
+	m := newModFixture(t)
+	reports := NewReportRepository(m.db)
+	post := m.seed(m.matureUser(), time.Now().UTC())
+	var first string
+	for i := 0; i < 3; i++ {
+		rep, _, _ := reportPost(reports, m.postFixture, m.matureUser(), post)
+		first = rep.ID
+	}
+	if m.moderationState(post) != "hidden_pending_review" {
+		t.Fatal("post not auto-hidden")
+	}
+	if err := m.mod.DismissReport(m.ctx, first, m.admin, "alasan uji", time.Now().UTC()); !errors.Is(err, domain.ErrModerationStateConflict) {
+		t.Fatalf("dismiss on hidden post = %v, want ErrModerationStateConflict", err)
+	}
+	if m.openReports("post", post) != 3 || m.moderationState(post) != "hidden_pending_review" {
+		t.Fatalf("hidden post left the queue: open=%d state=%s", m.openReports("post", post), m.moderationState(post))
+	}
+}

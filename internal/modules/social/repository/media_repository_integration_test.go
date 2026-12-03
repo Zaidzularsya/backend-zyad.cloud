@@ -438,3 +438,48 @@ func TestMediaLeaseFencing(t *testing.T) {
 		t.Fatalf("final status = %s, want ready", s)
 	}
 }
+
+// Media of a deleted or removed post must never be janitor-purged, even when an
+// old binary left a stale purge_after on it.
+func TestMediaPurgeSkipsDeletedAndRemovedPosts(t *testing.T) {
+	f := newMediaFixture(t)
+	now := time.Now().UTC()
+	live := f.post(domain.PostPublished)
+	deleted := f.post(domain.PostPublished)
+	removed := f.post(domain.PostPublished)
+	if _, err := f.db.Exec(f.ctx, `UPDATE social_posts SET deleted_at = now() WHERE id = $1::uuid`, deleted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(f.ctx, `UPDATE social_posts SET moderation_state = 'removed' WHERE id = $1::uuid`, removed); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{
+		"live":    f.media(domain.MediaReady, mib, live, 0),
+		"deleted": f.media(domain.MediaReady, mib, deleted, 0),
+		"removed": f.media(domain.MediaReady, mib, removed, 0),
+	}
+	for _, id := range ids {
+		if _, err := f.db.Exec(f.ctx, `UPDATE social_media_objects SET purge_after = $2 WHERE id = $1::uuid`, id, now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := f.repo.ListPurgeable(f.ctx, now, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, m := range list {
+		seen[m.ID] = true
+	}
+	if !seen[ids["live"]] || seen[ids["deleted"]] || seen[ids["removed"]] {
+		t.Fatalf("listed live=%v deleted=%v removed=%v", seen[ids["live"]], seen[ids["deleted"]], seen[ids["removed"]])
+	}
+	for _, k := range []string{"deleted", "removed"} {
+		if err := f.repo.MarkPurged(f.ctx, ids[k], now); !errors.Is(err, domain.ErrMediaStateChanged) {
+			t.Fatalf("MarkPurged(%s) = %v, want ErrMediaStateChanged", k, err)
+		}
+		if s, _ := f.get(ids[k]); s == domain.MediaDeleted {
+			t.Fatalf("%s media wrongly deleted", k)
+		}
+	}
+}

@@ -259,6 +259,16 @@ func (r *ModerationRepository) DismissReport(ctx context.Context, reportID, acto
 		if err != nil {
 			return fmt.Errorf("lock report: %w", err)
 		}
+		if targetType == domain.ReportTargetPost {
+			// An auto-hidden post needs an explicit restore or remove; dismissing would leave it
+			// hidden with no open report and out of the queue.
+			var state string
+			if err := tx.QueryRow(ctx, `SELECT moderation_state FROM social_posts WHERE id = $1::uuid FOR UPDATE`, targetID).Scan(&state); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("lock post: %w", err)
+			} else if err == nil && state == domain.ModerationHidden {
+				return domain.ErrModerationStateConflict
+			}
+		}
 		if err := closeReports(ctx, tx, targetType, targetID, domain.ReportStatusDismissed, actorID, reason, now); err != nil {
 			return err
 		}

@@ -282,12 +282,17 @@ func (r *MediaRepository) ListStaleUploads(ctx context.Context, olderThan time.T
 }
 
 // ListPurgeable returns objects whose retention window has passed. Only media
-// of failed posts carries purge_after now; quarantined media is never listed.
+// of failed posts carries purge_after now; quarantined media and media of a
+// deleted or removed post are never listed, whatever purge_after says (an old
+// binary may have set it).
 func (r *MediaRepository) ListPurgeable(ctx context.Context, now time.Time, limit int) ([]domain.MediaObject, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT `+mediaColumns+` FROM social_media_objects
 		WHERE purge_after IS NOT NULL AND purge_after <= $1 AND status <> 'deleted'
 		  AND quarantine_state = 'none'
+		  AND (post_id IS NULL OR EXISTS (
+		        SELECT 1 FROM social_posts p WHERE p.id = social_media_objects.post_id
+		          AND p.deleted_at IS NULL AND p.moderation_state <> 'removed'))
 		ORDER BY purge_after, id LIMIT $2`, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list purgeable media: %w", err)
@@ -311,7 +316,10 @@ func (r *MediaRepository) MarkPurged(ctx context.Context, id string, now time.Ti
 	return r.markDeleted(ctx, `
 		UPDATE social_media_objects SET status = 'deleted', deleted_at = now()
 		WHERE id = $1::uuid AND status <> 'deleted' AND purge_after IS NOT NULL AND purge_after <= $2
-		  AND quarantine_state = 'none'`, id, now)
+		  AND quarantine_state = 'none'
+		  AND (post_id IS NULL OR EXISTS (
+		        SELECT 1 FROM social_posts p WHERE p.id = social_media_objects.post_id
+		          AND p.deleted_at IS NULL AND p.moderation_state <> 'removed'))`, id, now)
 }
 
 func (r *MediaRepository) markDeleted(ctx context.Context, sql string, args ...any) error {

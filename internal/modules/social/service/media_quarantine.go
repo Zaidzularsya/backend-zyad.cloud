@@ -153,7 +153,7 @@ func (q *MediaQuarantiner) checkDst(ctx context.Context, m domain.MediaObject, s
 		return nil
 	}
 	if errors.Is(err, storage.ErrObjectNotFound) {
-		q.log.Debug("social media object absent at both locations; nothing to move", "media_id", m.ID, "src", src)
+		q.log.Warn("social media object absent at both locations; nothing to move", "media_id", m.ID, "src", src)
 		return nil
 	}
 	return fmt.Errorf("check %s: %w", dst, err)
