@@ -23,6 +23,7 @@ import (
 	socialhandler "zyad.cloud/internal/modules/social/handler"
 	socialrepo "zyad.cloud/internal/modules/social/repository"
 	socialservice "zyad.cloud/internal/modules/social/service"
+	"zyad.cloud/internal/modules/social/sharepage"
 	"zyad.cloud/internal/platform/database"
 	"zyad.cloud/internal/platform/redis"
 	"zyad.cloud/internal/platform/storage"
@@ -300,6 +301,24 @@ func buildSocialPagePublic(db *database.Pool, core *socialFeedCore, regions soci
 	}
 	svc := socialservice.NewPagePublicService(socialrepo.NewPagePublicRepository(db), regions, core.svc, time.Now).WithSuspension(socialrepo.NewUserStateRepository(db))
 	return socialhandler.NewPagePublicHandler(svc, core.counter, core.ages)
+}
+
+// buildSocialSharePages returns nil when the feed is disabled (routes absent, 404).
+// The share pages read as an anonymous viewer through their own service instances.
+func buildSocialSharePages(db *database.Pool, core *socialFeedCore, regions socialservice.RegionNamer, visits socialhandler.VisitRecorder, cfg socialConfig) (*socialhandler.SharePageHandler, error) {
+	if core == nil {
+		return nil, nil
+	}
+	renderer, err := sharepage.New()
+	if err != nil {
+		return nil, fmt.Errorf("share pages: %w", err)
+	}
+	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, core.svc)
+	pages := socialservice.NewPagePublicService(socialrepo.NewPagePublicRepository(db), regions, core.svc, time.Now)
+	svc := socialservice.NewShareService(socialrepo.NewShareRepository(db), core.svc, profiles, pages, time.Now)
+	return socialhandler.NewSharePageHandler(svc, visits, renderer, core.counter, socialhandler.SharePageConfig{
+		BaseURL: cfg.ShareURLBase, AndroidURL: cfg.AppAndroidURL, IOSURL: cfg.AppIOSURL,
+	}), nil
 }
 
 // buildSocialReport returns nil when the feed is disabled (route absent, 404).

@@ -7,9 +7,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"zyad.cloud/internal/modules/user/dto"
 	"zyad.cloud/internal/modules/user/service"
+	"zyad.cloud/internal/platform/firsttouch"
 
 	"github.com/gin-gonic/gin"
 )
@@ -88,5 +90,57 @@ func TestGoogleAuthRejectsUnknownIntent(t *testing.T) {
 	}
 	if fake.calls != 0 {
 		t.Fatal("service must not be called")
+	}
+}
+
+func callGoogleCallback(t *testing.T, fake *fakeGoogleAuthenticator, refCookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	router := newIntentRouter(fake)
+	form := url.Values{"credential": {"tok"}, "g_csrf_token": {"c"}}
+	req := httptest.NewRequest(http.MethodPost, "/auth/google/callback?intent=social", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "g_csrf_token", Value: "c"})
+	if refCookie != nil {
+		req.AddCookie(refCookie)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestGoogleCallbackCarriesFirstTouchCookie(t *testing.T) {
+	seen := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	val := firsttouch.Encode(firsttouch.Value{Code: "ABCD2345", Channel: "wa", PostID: "p1", FirstSeenAt: seen})
+	fake := &fakeGoogleAuthenticator{err: context.Canceled}
+	callGoogleCallback(t, fake, &http.Cookie{Name: firsttouch.CookieName, Value: val})
+
+	if fake.req.Intent != dto.IntentSocial {
+		t.Fatalf("intent=%q", fake.req.Intent)
+	}
+	got := fake.req.Attribution
+	if got == nil || got.Code != "ABCD2345" || got.Channel != "wa" || got.PostID != "p1" || !got.FirstSeenAt.Equal(seen) {
+		t.Fatalf("attribution=%+v", got)
+	}
+}
+
+func TestGoogleCallbackBrokenFirstTouchCookieIsIgnored(t *testing.T) {
+	// The service stub fails so the Redis hand-off is not reached; what matters
+	// is that the broken cookie neither blocks the call nor produces Attribution.
+	fake := &fakeGoogleAuthenticator{err: context.Canceled}
+	rec := callGoogleCallback(t, fake, &http.Cookie{Name: firsttouch.CookieName, Value: "%%not-base64"})
+
+	if fake.calls != 1 || fake.req.Attribution != nil {
+		t.Fatalf("calls=%d attribution=%+v", fake.calls, fake.req.Attribution)
+	}
+	if strings.Contains(rec.Header().Get("Location"), "google_error=csrf") {
+		t.Fatalf("unexpected csrf redirect %q", rec.Header().Get("Location"))
+	}
+}
+
+func TestGoogleCallbackWithoutFirstTouchCookie(t *testing.T) {
+	fake := &fakeGoogleAuthenticator{err: context.Canceled}
+	callGoogleCallback(t, fake, nil)
+	if fake.calls != 1 || fake.req.Attribution != nil {
+		t.Fatalf("calls=%d attribution=%+v", fake.calls, fake.req.Attribution)
 	}
 }

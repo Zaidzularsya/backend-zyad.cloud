@@ -1,0 +1,10 @@
+{{define "cards"}}{{range .}}<li><a class="card" href="{{.URL}}">{{if .ThumbURL}}<img src="{{.ThumbURL}}" alt="" width="96" height="96" loading="lazy">{{end}}<span class="txt"><span class="name">{{.AuthorName}}</span><p class="ex">{{.Excerpt}}</p></span></a></li>
+{{end}}{{end}}
+{{define "trending"}}{{if .}}<h2>Lagi ramai</h2>
+<ul class="cards">
+{{template "cards" .}}</ul>{{end}}{{end}}
+{{define "cta"}}<section class="cta">
+<h2>Lihat lebih banyak di Zyad</h2>
+<a class="btn primary" href="{{.RegisterURL}}">Daftar gratis</a>
+{{if or .AndroidURL .IOSURL}}<p class="dl">{{if .AndroidURL}}<a href="{{.AndroidURL}}">Unduh untuk Android</a>{{end}}{{if .IOSURL}}<a href="{{.IOSURL}}">Unduh untuk iPhone</a>{{end}}</p>{{end}}
+</section>{{end}}

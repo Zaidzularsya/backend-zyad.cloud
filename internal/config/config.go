@@ -135,6 +135,10 @@ type SocialConfig struct {
 	ClaimURLBase string
 	// IPHashSecret keys the HMAC-SHA256 of visitor IPs in attribution events.
 	IPHashSecret string
+	// AppAndroidURL / AppIOSURL: tautan unduh app (kosong atau https://). Dipakai
+	// halaman ringan dan GET /public/social/app-links.
+	AppAndroidURL string
+	AppIOSURL     string
 	// Feed: feed sosial (postingan + foto), di belakang flag SOCIAL_FEED_ENABLED.
 	Feed SocialFeedConfig
 }

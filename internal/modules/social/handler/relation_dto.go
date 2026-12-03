@@ -1,6 +1,10 @@
 package handler
 
-import "zyad.cloud/internal/modules/social/service"
+import (
+	"encoding/json"
+
+	"zyad.cloud/internal/modules/social/service"
+)
 
 type followResponse struct {
 	Following     bool `json:"following"`
@@ -54,9 +58,12 @@ type profileResponse struct {
 	FollowsMe      bool                `json:"follows_me"`
 	IsMe           bool                `json:"is_me"`
 	MutedByMe      bool                `json:"muted_by_me"`
+	// ShareURL is explicit null when the user has no username; omitted when share links are not wired.
+	// json.RawMessage lets "unset" (omitted) differ from an explicit null.
+	ShareURL json.RawMessage `json:"share_url,omitempty"`
 }
 
-func toProfileResponse(p service.ProfileDTO) profileResponse {
+func toProfileResponse(p service.ProfileDTO, sc shareCtx) profileResponse {
 	out := profileResponse{
 		ID: p.ID, Name: p.Name, Username: p.Username, AvatarURL: p.AvatarURL, Bio: p.Bio,
 		FollowerCount: p.FollowerCount, FollowingCount: p.FollowingCount, PostCount: p.PostCount,
@@ -64,6 +71,14 @@ func toProfileResponse(p service.ProfileDTO) profileResponse {
 	}
 	if p.Region != nil {
 		out.Region = &regionNameResponse{Code: p.Region.Code, DistrictName: p.Region.DistrictName, RegencyName: p.Region.RegencyName}
+	}
+	if sc.links != nil {
+		out.ShareURL = json.RawMessage("null")
+		if u := sc.links.ProfileURL(deref(p.Username), sc.ref); u != "" {
+			if b, err := json.Marshal(u); err == nil {
+				out.ShareURL = b
+			}
+		}
 	}
 	return out
 }
@@ -78,14 +93,21 @@ type publicPageResponse struct {
 	PostCount      int                  `json:"post_count"`
 	FollowedByMe   bool                 `json:"followed_by_me"`
 	LandingURL     *string              `json:"landing_url"`
+	// ShareURL is omitted when share links are not wired or the page has no slug.
+	ShareURL string `json:"share_url,omitempty"`
 }
 
-func toPublicPageResponse(p service.PublicPageDTO) publicPageResponse {
+func toPublicPageResponse(p service.PublicPageDTO, sc shareCtx) publicPageResponse {
 	areas := make([]regionNameResponse, 0, len(p.ServiceAreas))
 	for _, a := range p.ServiceAreas {
 		areas = append(areas, regionNameResponse{Code: a.Code, DistrictName: a.DistrictName, RegencyName: a.RegencyName})
 	}
+	shareURL := ""
+	if sc.links != nil {
+		shareURL = sc.links.PageURL(p.Slug, sc.ref)
+	}
 	return publicPageResponse{
+		ShareURL:       shareURL,
 		OrganizationID: p.OrganizationID, Name: p.Name, LogoURL: p.LogoURL, ServiceAreas: areas,
 		FollowerCount: p.FollowerCount, PostCount: p.PostCount, FollowedByMe: p.FollowedByMe, LandingURL: p.LandingURL,
 	}

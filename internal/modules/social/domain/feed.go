@@ -403,10 +403,16 @@ type Profile struct {
 	MutedByMe      bool
 }
 
+// AnonymousViewerID is the viewer id for reads on behalf of logged-out
+// visitors. It matches no user, so block/like/save lookups never hit.
+const AnonymousViewerID = "00000000-0000-0000-0000-000000000000"
+
 // PublicPage is the viewer-facing business page: snapshot display data plus
 // counters. It deliberately carries no contact, member or billing data.
 type PublicPage struct {
-	OrganizationID   string
+	OrganizationID string
+	// Slug is organizations.slug, the stable public handle of the page.
+	Slug             string
 	Name             string
 	LogoURL          *string
 	ServiceAreaCodes []string

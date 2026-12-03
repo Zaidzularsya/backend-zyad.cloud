@@ -1,0 +1,12 @@
+{{define "content"}}<section class="panel">
+<div class="hero">
+{{if .AvatarURL}}<img class="avatar" src="{{.AvatarURL}}" alt="" width="72" height="72">{{else}}<span class="avatar"></span>{{end}}
+<div><h1>{{.Name}}</h1><div class="sub">@{{.Username}}{{if .Region}} · {{.Region}}{{end}}</div></div>
+</div>
+{{if .Bio}}<p class="body">{{.Bio}}</p>{{end}}
+<div class="counts">{{.FollowerCount}} pengikut · {{.PostCount}} postingan</div>
+</section>
+{{if .Posts}}<h2>Postingan terbaru</h2>
+<ul class="cards">
+{{template "cards" .Posts}}</ul>{{end}}
+{{template "cta" .CTA}}{{end}}

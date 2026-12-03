@@ -225,3 +225,20 @@ func (c SocialFeedConfig) Validate() error {
 	}
 	return nil
 }
+
+// Validate: tautan unduh app boleh kosong, selain itu harus URL https:// absolut.
+func (c SocialConfig) Validate() error {
+	for _, l := range []struct{ env, value string }{
+		{"SOCIAL_APP_ANDROID_URL", c.AppAndroidURL},
+		{"SOCIAL_APP_IOS_URL", c.AppIOSURL},
+	} {
+		if l.value == "" {
+			continue
+		}
+		u, err := url.Parse(l.value)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("%s must be empty or an absolute https URL", l.env)
+		}
+	}
+	return nil
+}

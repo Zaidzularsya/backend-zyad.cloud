@@ -9937,6 +9937,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/public/social/app-links:
+    get:
+      summary: Get the app store links
+      operationId: getPublicSocialAppLinks
+      tags:
+        - Social
+      description: >
+        Public endpoint (no bearer token, no tenant host). Returns the download
+        links configured through `SOCIAL_APP_ANDROID_URL` and
+        `SOCIAL_APP_IOS_URL`; a link that is not configured is `null`.
+      responses:
+        "200":
+          description: Store links
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialAppLinksEnvelope"
   /api/v1/public/attribution/visits:
     post:
       summary: Record a visit through a referral link
@@ -20358,6 +20375,27 @@ components:
           properties:
             valid:
               type: boolean
+    SocialAppLinksEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [android_url, ios_url]
+          properties:
+            android_url:
+              type: string
+              format: uri
+              nullable: true
+            ios_url:
+              type: string
+              format: uri
+              nullable: true
     RegionItem:
       type: object
       required: [code, parent_code, level, name, regency_kind, regency_name, province_name]
@@ -22214,6 +22252,9 @@ components:
           type: string
           enum: [visible, hidden_pending_review]
           description: Present only for the author (omitted for other viewers). `hidden_pending_review` means automatic hiding by reports; the post is then visible only to its author until a moderator decides.
+        share_url:
+          type: string
+          description: Canonical link to the public share page of a published post (`<SOCIAL_SHARE_URL_BASE>/p/<id>`), with `?ref=<requester referral code>` when available. Omitted when the post is not published, is hidden pending review (author view), or the social feed is disabled. Clients append `utm_source`.
     SocialPostEnvelope:
       type: object
       required: [success, message, data]
@@ -22409,6 +22450,9 @@ components:
         landing_url:
           type: string
           nullable: true
+        share_url:
+          type: string
+          description: Canonical link to the public page (`<SOCIAL_SHARE_URL_BASE>/t/<slug>`), with `?ref=<requester referral code>` when available. Omitted when the page has no slug or the social feed is disabled.
     SocialPublicPageEnvelope:
       type: object
       required: [success, message, data]
@@ -22472,6 +22516,10 @@ components:
           type: boolean
         muted_by_me:
           type: boolean
+        share_url:
+          type: string
+          nullable: true
+          description: Canonical link to the public profile (`<SOCIAL_SHARE_URL_BASE>/u/<username>`), with `?ref=<requester referral code>` when available. Null when the user has no username.
     SocialProfileEnvelope:
       type: object
       required: [success, message, data]

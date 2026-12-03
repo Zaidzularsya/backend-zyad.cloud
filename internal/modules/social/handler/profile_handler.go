@@ -23,7 +23,16 @@ var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
 // ProfileHandler serves public profiles; mounted only when SOCIAL_FEED_ENABLED is true.
 type ProfileHandler struct {
-	svc ProfileAPI
+	svc   ProfileAPI
+	share *service.ShareLinks
+}
+
+// WithShareLinks enables share_url on profiles and their posts (nil-safe, see FeedHandler).
+func (h *ProfileHandler) WithShareLinks(l *service.ShareLinks) *ProfileHandler {
+	if h != nil {
+		h.share = l
+	}
+	return h
 }
 
 func NewProfileHandler(svc ProfileAPI) *ProfileHandler { return &ProfileHandler{svc: svc} }
@@ -45,7 +54,7 @@ func (h *ProfileHandler) Get(c *gin.Context) {
 		failSocial(c, "get social profile", err)
 		return
 	}
-	corehttp.OK(c, "success", toProfileResponse(p))
+	corehttp.OK(c, "success", toProfileResponse(p, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *ProfileHandler) GetByUsername(c *gin.Context) {
@@ -63,7 +72,7 @@ func (h *ProfileHandler) GetByUsername(c *gin.Context) {
 		failSocial(c, "get social profile by username", err)
 		return
 	}
-	corehttp.OK(c, "success", toProfileResponse(p))
+	corehttp.OK(c, "success", toProfileResponse(p, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *ProfileHandler) ListPosts(c *gin.Context) {
@@ -76,5 +85,5 @@ func (h *ProfileHandler) ListPosts(c *gin.Context) {
 		failSocial(c, "list social user posts", err)
 		return
 	}
-	corehttp.OK(c, "success", toFeedPageResponse(page))
+	corehttp.OK(c, "success", toFeedPageResponse(page, newShareCtx(c, h.share, user.ID)))
 }

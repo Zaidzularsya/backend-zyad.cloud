@@ -168,6 +168,11 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	// Social: public referral endpoints on the plain api group (no auth, no tenant host);
 	// /social/me/* on protected without tenant middleware (data is keyed by user).
 	social.RegisterRoutes(api, protected, deps.SocialHandlers)
+	// Share pages: server-rendered /p /u /t /r on the engine root (path exactly as
+	// in the browser), no auth, no tenant host. Nil when SOCIAL_FEED_ENABLED=false.
+	if h := deps.SocialHandlers.SharePage; h != nil {
+		h.RegisterRoutes(router)
+	}
 	// Moderation: super admin, no tenant context, global platform.social.moderate gate.
 	if deps.SocialHandlers.Moderation != nil {
 		deps.SocialHandlers.Moderation.RegisterRoutes(protected, deps.PermissionChecker)

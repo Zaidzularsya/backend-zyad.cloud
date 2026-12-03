@@ -30,6 +30,15 @@ type PagePostHandler struct {
 	counter middleware.RateCounter
 	ages    AccountAges
 	now     func() time.Time
+	share   *service.ShareLinks
+}
+
+// WithShareLinks enables share_url on created posts (nil-safe, see FeedHandler).
+func (h *PagePostHandler) WithShareLinks(l *service.ShareLinks) *PagePostHandler {
+	if h != nil {
+		h.share = l
+	}
+	return h
 }
 
 func NewPagePostHandler(svc PagePostAPI, counter middleware.RateCounter, ages AccountAges) *PagePostHandler {
@@ -71,10 +80,10 @@ func (h *PagePostHandler) Create(c *gin.Context) {
 		return
 	}
 	if created {
-		corehttp.Created(c, "success", toPostResponse(post))
+		corehttp.Created(c, "success", toPostResponse(post, newShareCtx(c, h.share, user.ID)))
 		return
 	}
-	corehttp.OK(c, "success", toPostResponse(post))
+	corehttp.OK(c, "success", toPostResponse(post, newShareCtx(c, h.share, user.ID)))
 }
 
 // deleteHandler computes canManage with the same checker the middleware uses:
