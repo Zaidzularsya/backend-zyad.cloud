@@ -15,6 +15,7 @@ import (
 	"zyad.cloud/internal/core/middleware"
 	"zyad.cloud/internal/modules/user/dto"
 	"zyad.cloud/internal/modules/user/service"
+	"zyad.cloud/internal/platform/firsttouch"
 	redisplatform "zyad.cloud/internal/platform/redis"
 
 	"github.com/gin-gonic/gin"
@@ -182,6 +183,19 @@ func (h *AuthHandler) GoogleAuthCallback(c *gin.Context) {
 		RememberMe: true,
 		DeviceName: "Web Browser",
 		Intent:     intent,
+	}
+	// First-touch cookie set by the share pages. A missing or broken cookie
+	// just means no attribution; the service still validates the code and only
+	// applies it to brand-new users. The cookie is left in place.
+	if raw, cerr := c.Cookie(firsttouch.CookieName); cerr == nil {
+		if v, ok := firsttouch.Decode(raw); ok {
+			req.Attribution = &dto.AttributionInput{
+				Code:        v.Code,
+				Channel:     v.Channel,
+				PostID:      v.PostID,
+				FirstSeenAt: v.FirstSeenAt,
+			}
+		}
 	}
 
 	result, err := h.googleAuth.GoogleAuth(c.Request.Context(), req, service.LoginHistoryRecord{

@@ -63,3 +63,15 @@ Tombol "Unduh untuk Android/iPhone" hanya tampil bila env-nya terisi; mengisi en
 - Pratinjau tautan tidak menampilkan gambar: periksa `og:image`; postingan tanpa foto siap memakai
   `/r/_assets/og-default.png`, dan foto yang masih diproses atau dikarantina tidak pernah dipakai.
 - Link internal menuju origin yang salah: periksa `SOCIAL_SHARE_URL_BASE`.
+
+## Pendaftaran
+
+Halaman berbagi men-set cookie `zy_ref` (first-touch) saat pengunjung datang lewat link `?ref=`. Saat
+pengunjung masuk dengan Google, `POST /auth/google/callback` membaca cookie itu (via
+`firsttouch.Decode`) dan meneruskannya sebagai `Attribution` pada `GoogleAuthRequest`
+(`code`, `channel`, `post_id`, `first_seen_at`). Cookie tidak dihapus oleh callback.
+
+- Validasi tetap di server: kode referral diperiksa oleh service atribusi (kode tak dikenal, kedaluwarsa,
+  atau milik sendiri diabaikan). Isi cookie tidak pernah dipercaya begitu saja.
+- Atribusi hanya diterapkan untuk pengguna baru; login pengguna lama tidak berubah.
+- Cookie rusak atau tanpa `code` dianggap tidak ada: login tetap berhasil tanpa atribusi (bukan `google_error`).
