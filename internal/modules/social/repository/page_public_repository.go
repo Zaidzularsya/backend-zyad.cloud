@@ -115,7 +115,7 @@ func (r *PagePublicRepository) GetPublicPage(ctx context.Context, orgID, viewerI
 	var p domain.PublicPage
 	var host *string
 	err := r.db.QueryRow(ctx, `
-		SELECT sp.organization_id::text, sp.display_name, sp.logo_url, sp.service_area_codes,
+		SELECT sp.organization_id::text, o.slug, sp.display_name, sp.logo_url, sp.service_area_codes,
 		  (SELECT count(*) FROM social_page_follows f JOIN users fu ON fu.id = f.user_id AND fu.status = 'active'
 		    WHERE f.organization_id = sp.organization_id),
 		  (SELECT count(*) FROM social_posts p JOIN users u ON u.id = p.author_user_id
@@ -128,7 +128,7 @@ func (r *PagePublicRepository) GetPublicPage(ctx context.Context, orgID, viewerI
 		    ORDER BY (d.type = 'custom') DESC, d.is_primary DESC, d.created_at, d.id LIMIT 1)
 		FROM social_pages sp JOIN organizations o ON o.id = sp.organization_id
 		WHERE sp.organization_id = $1::uuid AND `+pageVisibleSQL,
-		orgID, viewerID).Scan(&p.OrganizationID, &p.Name, &p.LogoURL, &p.ServiceAreaCodes, &p.FollowerCount, &p.PostCount, &p.FollowedByMe, &host)
+		orgID, viewerID).Scan(&p.OrganizationID, &p.Slug, &p.Name, &p.LogoURL, &p.ServiceAreaCodes, &p.FollowerCount, &p.PostCount, &p.FollowedByMe, &host)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.PublicPage{}, domain.ErrPageNotFound
 	}
