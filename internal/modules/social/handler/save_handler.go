@@ -33,6 +33,15 @@ type saveResponse struct {
 type SaveHandler struct {
 	svc     SaveAPI
 	limiter writeLimiter
+	share   *service.ShareLinks
+}
+
+// WithShareLinks enables share_url on saved posts (nil-safe, see FeedHandler).
+func (h *SaveHandler) WithShareLinks(l *service.ShareLinks) *SaveHandler {
+	if h != nil {
+		h.share = l
+	}
+	return h
 }
 
 func NewSaveHandler(svc SaveAPI, counter middleware.RateCounter, ages AccountAges) *SaveHandler {
@@ -82,5 +91,5 @@ func (h *SaveHandler) List(c *gin.Context) {
 		failSocial(c, "list saved social posts", err)
 		return
 	}
-	corehttp.OK(c, "success", toFeedPageResponse(page))
+	corehttp.OK(c, "success", toFeedPageResponse(page, newShareCtx(c, h.share, user.ID)))
 }

@@ -298,7 +298,7 @@ func New(ctx context.Context) (*App, error) {
 		db: db, branding: landingBrandingRepo, areas: regionMod.Areas, frontendURL: cfg.App.FrontendURL,
 	}
 	socialMod.Handlers.PageTenant = buildSocialPageTenant(db, cfg.Social.Feed.Enabled, socialPages)
-	socialMod.Handlers.PagePost = buildSocialPagePost(db, socialMod.FeedCore, socialPages)
+	socialMod.Handlers.PagePost = buildSocialPagePost(db, socialMod.FeedCore, socialPages).WithShareLinks(socialMod.ShareLinks)
 	landingDocumentRepo := landingrepo.NewDocumentRepository(db)
 	landingPageTemplateRepo := landingrepo.NewPageTemplateRepository(db)
 	landingPlatformRepo := landingrepo.NewPlatformPageRepository(db)

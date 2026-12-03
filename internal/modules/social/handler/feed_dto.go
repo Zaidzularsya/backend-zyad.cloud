@@ -3,6 +3,9 @@ package handler
 import (
 	"time"
 
+	"github.com/gin-gonic/gin"
+
+	"zyad.cloud/internal/modules/social/domain"
 	"zyad.cloud/internal/modules/social/service"
 )
 
@@ -61,6 +64,25 @@ type postResponse struct {
 	Page          *pageBadge      `json:"page"`
 	// ModerationState is present only for the author (visible | hidden_pending_review).
 	ModerationState string `json:"moderation_state,omitempty"`
+	// ShareURL is the canonical link to the public share page of a published post;
+	// omitted when share links are not wired or the post is not published.
+	ShareURL string `json:"share_url,omitempty"`
+}
+
+// shareCtx carries the share-link builder and the requester's referral code,
+// resolved once per request (never per item). The zero value disables share_url.
+type shareCtx struct {
+	links *service.ShareLinks
+	ref   string
+}
+
+// newShareCtx resolves the requester's referral code once; a nil links yields
+// the zero value without touching the code store.
+func newShareCtx(c *gin.Context, links *service.ShareLinks, userID string) shareCtx {
+	if links == nil {
+		return shareCtx{}
+	}
+	return shareCtx{links: links, ref: links.Ref(c.Request.Context(), userID)}
 }
 
 // pageBadge marks a post published as a tenant page; null for personal posts.
@@ -76,7 +98,7 @@ type feedPageResponse struct {
 	NextCursor *string        `json:"next_cursor"`
 }
 
-func toPostResponse(p service.PostDTO) postResponse {
+func toPostResponse(p service.PostDTO, sc shareCtx) postResponse {
 	photos := make([]photoResponse, 0, len(p.Photos))
 	for _, ph := range p.Photos {
 		photos = append(photos, photoResponse{ID: ph.ID, Width: ph.Width, Height: ph.Height, URL: ph.URL, ThumbURL: ph.ThumbURL})
@@ -90,9 +112,14 @@ func toPostResponse(p service.PostDTO) postResponse {
 	if p.Page != nil {
 		badge = &pageBadge{OrganizationID: p.Page.OrganizationID, Name: p.Page.Name, LogoURL: p.Page.LogoURL, Official: true}
 	}
+	shareURL := ""
+	if sc.links != nil && p.Status == domain.PostPublished {
+		shareURL = sc.links.PostURL(p.ID, sc.ref)
+	}
 	return postResponse{
-		Page: badge,
-		ID:   p.ID, Status: p.Status, FailureReason: p.FailureReason, Body: p.Body,
+		ShareURL: shareURL,
+		Page:     badge,
+		ID:       p.ID, Status: p.Status, FailureReason: p.FailureReason, Body: p.Body,
 		CreatedAt: p.CreatedAt.UTC(), PublishedAt: published,
 		Author:          authorResponse{ID: p.Author.ID, Name: p.Author.Name, Username: p.Author.Username, AvatarURL: p.Author.AvatarURL},
 		ModerationState: p.ModerationState,
@@ -100,10 +127,10 @@ func toPostResponse(p service.PostDTO) postResponse {
 	}
 }
 
-func toFeedPageResponse(page service.FeedPage) feedPageResponse {
+func toFeedPageResponse(page service.FeedPage, sc shareCtx) feedPageResponse {
 	items := make([]postResponse, 0, len(page.Items))
 	for _, p := range page.Items {
-		items = append(items, toPostResponse(p))
+		items = append(items, toPostResponse(p, sc))
 	}
 	out := feedPageResponse{Items: items}
 	if page.NextCursor != "" {

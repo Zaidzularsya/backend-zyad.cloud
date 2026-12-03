@@ -22252,6 +22252,9 @@ components:
           type: string
           enum: [visible, hidden_pending_review]
           description: Present only for the author (omitted for other viewers). `hidden_pending_review` means automatic hiding by reports; the post is then visible only to its author until a moderator decides.
+        share_url:
+          type: string
+          description: Canonical link to the public share page of a published post (`<SOCIAL_SHARE_URL_BASE>/p/<id>`), with `?ref=<requester referral code>` when available. Omitted when the post is not published or the social feed is disabled. Clients append `utm_source`.
     SocialPostEnvelope:
       type: object
       required: [success, message, data]
@@ -22447,6 +22450,9 @@ components:
         landing_url:
           type: string
           nullable: true
+        share_url:
+          type: string
+          description: Canonical link to the public page (`<SOCIAL_SHARE_URL_BASE>/t/<slug>`), with `?ref=<requester referral code>` when available. Omitted when the page has no slug or the social feed is disabled.
     SocialPublicPageEnvelope:
       type: object
       required: [success, message, data]
@@ -22510,6 +22516,10 @@ components:
           type: boolean
         muted_by_me:
           type: boolean
+        share_url:
+          type: string
+          nullable: true
+          description: Canonical link to the public profile (`<SOCIAL_SHARE_URL_BASE>/u/<username>`), with `?ref=<requester referral code>` when available. Null when the user has no username.
     SocialProfileEnvelope:
       type: object
       required: [success, message, data]

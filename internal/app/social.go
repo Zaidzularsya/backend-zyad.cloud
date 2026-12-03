@@ -38,6 +38,8 @@ type socialModule struct {
 	Handlers    social.Handlers
 	// FeedCore is nil when SOCIAL_FEED_ENABLED=false.
 	FeedCore *socialFeedCore
+	// ShareLinks builds share_url values; nil when SOCIAL_FEED_ENABLED=false.
+	ShareLinks *socialservice.ShareLinks
 }
 
 // socialConfig carries what the social module needs from config and other modules.
@@ -65,6 +67,14 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 	}
 	shareURLBase := cfg.ShareURLBase
 	attribution := socialservice.NewAttributionService(socialrepo.NewAttributionRepository(db), shareURLBase, cfg.IPHashSecret)
+	// share_url is computed only when the feed is enabled (feedCore != nil); otherwise left nil.
+	var shareLinks *socialservice.ShareLinks
+	if feedCore != nil {
+		shareLinks = socialservice.NewShareLinks(shareURLBase, attribution, slog.Default())
+		feed.WithShareLinks(shareLinks)
+		profileHandler.WithShareLinks(shareLinks)
+		saveHandler.WithShareLinks(shareLinks)
+	}
 	tenants := socialTenantScope{
 		orgs: organizationrepo.NewOrganizationRepository(db),
 		tx:   database.NewSharedTenantTransactor(db),
@@ -101,6 +111,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 		StaffLinks:  staffLinks,
 		Settings:    settings,
 		FeedCore:    feedCore,
+		ShareLinks:  shareLinks,
 		Handlers: social.Handlers{
 			Public:      socialhandler.NewPublicHandler(attribution, redisClient).WithAppLinks(cfg.AppAndroidURL, cfg.AppIOSURL),
 			SharePage:   sharePage,
@@ -112,7 +123,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 			Relation:    relationsHandler,
 			Profile:     profileHandler,
 			Save:        saveHandler,
-			PagePublic:  buildSocialPagePublic(db, feedCore, cfg.Regions),
+			PagePublic:  buildSocialPagePublic(db, feedCore, cfg.Regions).WithShareLinks(shareLinks),
 			Moderation:  moderation,
 			PageComment: pageComments,
 			Report: buildSocialReport(db, feedCore, socialModerationNotifier{

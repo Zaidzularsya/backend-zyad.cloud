@@ -25,6 +25,15 @@ type PagePublicAPI interface {
 type PagePublicHandler struct {
 	svc     PagePublicAPI
 	limiter writeLimiter
+	share   *service.ShareLinks
+}
+
+// WithShareLinks enables share_url on pages and their posts (nil-safe, see FeedHandler).
+func (h *PagePublicHandler) WithShareLinks(l *service.ShareLinks) *PagePublicHandler {
+	if h != nil {
+		h.share = l
+	}
+	return h
 }
 
 func NewPagePublicHandler(svc PagePublicAPI, counter middleware.RateCounter, ages AccountAges) *PagePublicHandler {
@@ -64,7 +73,7 @@ func (h *PagePublicHandler) Get(c *gin.Context) {
 		failSocial(c, "get social page", err)
 		return
 	}
-	corehttp.OK(c, "success", toPublicPageResponse(p))
+	corehttp.OK(c, "success", toPublicPageResponse(p, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *PagePublicHandler) ListPosts(c *gin.Context) {
@@ -77,7 +86,7 @@ func (h *PagePublicHandler) ListPosts(c *gin.Context) {
 		failSocial(c, "list social page posts", err)
 		return
 	}
-	corehttp.OK(c, "success", toFeedPageResponse(page))
+	corehttp.OK(c, "success", toFeedPageResponse(page, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *PagePublicHandler) Follow(c *gin.Context) {

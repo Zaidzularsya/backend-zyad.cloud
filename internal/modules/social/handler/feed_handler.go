@@ -49,6 +49,16 @@ type FeedHandler struct {
 	counter middleware.RateCounter
 	ages    AccountAges
 	now     func() time.Time
+	share   *service.ShareLinks
+}
+
+// WithShareLinks enables share_url on post responses. Safe on a nil handler
+// (feed disabled); a nil links keeps the field omitted.
+func (h *FeedHandler) WithShareLinks(l *service.ShareLinks) *FeedHandler {
+	if h != nil {
+		h.share = l
+	}
+	return h
 }
 
 func NewFeedHandler(svc FeedAPI, counter middleware.RateCounter, ages AccountAges) *FeedHandler {
@@ -170,10 +180,10 @@ func (h *FeedHandler) CreatePost(c *gin.Context) {
 		return
 	}
 	if created {
-		corehttp.Created(c, "success", toPostResponse(post))
+		corehttp.Created(c, "success", toPostResponse(post, newShareCtx(c, h.share, user.ID)))
 		return
 	}
-	corehttp.OK(c, "success", toPostResponse(post))
+	corehttp.OK(c, "success", toPostResponse(post, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *FeedHandler) Feed(c *gin.Context) {
@@ -186,7 +196,7 @@ func (h *FeedHandler) Feed(c *gin.Context) {
 		failSocial(c, "social feed", err)
 		return
 	}
-	corehttp.OK(c, "success", toFeedPageResponse(page))
+	corehttp.OK(c, "success", toFeedPageResponse(page, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *FeedHandler) Get(c *gin.Context) {
@@ -204,7 +214,7 @@ func (h *FeedHandler) Get(c *gin.Context) {
 		failSocial(c, "get social post", err)
 		return
 	}
-	corehttp.OK(c, "success", toPostResponse(post))
+	corehttp.OK(c, "success", toPostResponse(post, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *FeedHandler) Mine(c *gin.Context) {
@@ -217,7 +227,7 @@ func (h *FeedHandler) Mine(c *gin.Context) {
 		failSocial(c, "my social posts", err)
 		return
 	}
-	corehttp.OK(c, "success", toFeedPageResponse(page))
+	corehttp.OK(c, "success", toFeedPageResponse(page, newShareCtx(c, h.share, user.ID)))
 }
 
 func (h *FeedHandler) Delete(c *gin.Context) {
