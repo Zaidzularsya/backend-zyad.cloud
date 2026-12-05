@@ -131,7 +131,10 @@ type ModerationEvent struct {
 // TargetPhoto is a photo of a post target. Moderators fetch the bytes through
 // the media content endpoint; storage keys never leave the server.
 type TargetPhoto struct {
-	ID              string `json:"id"`
+	ID string `json:"id"`
+	// Kind is photo or video; for a video the large variant is the MP4 and
+	// thumb the poster.
+	Kind            string `json:"kind"`
 	Width           int    `json:"width"`
 	Height          int    `json:"height"`
 	QuarantineState string `json:"quarantine_state"`

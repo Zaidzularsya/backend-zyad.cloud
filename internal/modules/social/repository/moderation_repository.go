@@ -463,7 +463,7 @@ func notFoundAs(err, notFound error) error {
 
 func (r *ModerationRepository) targetPhotos(ctx context.Context, postID string) ([]domain.TargetPhoto, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT id::text, COALESCE(width, 0), COALESCE(height, 0), quarantine_state
+		SELECT id::text, kind, COALESCE(width, 0), COALESCE(height, 0), quarantine_state
 		FROM social_media_objects
 		WHERE post_id = $1::uuid AND status = 'ready' AND quarantine_state <> 'purged' AND key_1080 IS NOT NULL AND key_320 IS NOT NULL
 		ORDER BY position`, postID)
@@ -474,7 +474,7 @@ func (r *ModerationRepository) targetPhotos(ctx context.Context, postID string) 
 	out := []domain.TargetPhoto{}
 	for rows.Next() {
 		var p domain.TargetPhoto
-		if err := rows.Scan(&p.ID, &p.Width, &p.Height, &p.QuarantineState); err != nil {
+		if err := rows.Scan(&p.ID, &p.Kind, &p.Width, &p.Height, &p.QuarantineState); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

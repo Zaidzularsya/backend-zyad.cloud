@@ -23206,12 +23206,16 @@ components:
           type: array
           items:
             type: object
-            required: [id, width, height, quarantine_state]
+            required: [id, kind, width, height, quarantine_state]
             properties:
               id:
                 type: string
                 format: uuid
                 description: Use as `media_id` of the media content endpoint.
+              kind:
+                type: string
+                enum: [photo, video]
+                description: For a video the `large` variant is the MP4 and `thumb` the JPEG poster.
               width:
                 type: integer
               height:
