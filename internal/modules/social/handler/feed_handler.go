@@ -26,6 +26,7 @@ type FeedAPI interface {
 	Mine(ctx context.Context, userID, cursor string, limit int) (service.FeedPage, error)
 	Delete(ctx context.Context, userID, postID string) error
 	Edit(ctx context.Context, userID, postID, body string, mediaIDs []string) (service.PostDTO, error)
+	Reels(ctx context.Context, viewerID, cursor string, limit int) (service.FeedPage, error)
 }
 
 // AccountAges reads users.created_at (the auth context does not carry it).
@@ -73,6 +74,7 @@ func (h *FeedHandler) RegisterRoutes(protected *gin.RouterGroup) {
 	protected.POST("/social/media/uploads", h.chain(verified, h.writeLimits("upload", uploadUserLimit), h.CreateUpload)...)
 	protected.POST("/social/posts", h.chain(verified, h.writeLimits("post", postUserLimit), h.CreatePost)...)
 	protected.GET("/social/feed", h.Feed)
+	protected.GET("/social/reels", h.Reels)
 	protected.GET("/social/posts/:id", h.Get)
 	protected.GET("/social/me/posts", h.Mine)
 	protected.DELETE("/social/posts/:id", verified, h.Delete)
@@ -197,6 +199,20 @@ func (h *FeedHandler) Feed(c *gin.Context) {
 	page, err := h.svc.Feed(c.Request.Context(), user.ID, c.Query("scope"), c.Query("cursor"), queryLimit(c))
 	if err != nil {
 		failSocial(c, "social feed", err)
+		return
+	}
+	corehttp.OK(c, "success", toFeedPageResponse(page, newShareCtx(c, h.share, user.ID)))
+}
+
+// Reels lists posts with a vertical video of at most 3 minutes, newest first.
+func (h *FeedHandler) Reels(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	page, err := h.svc.Reels(c.Request.Context(), user.ID, c.Query("cursor"), queryLimit(c))
+	if err != nil {
+		failSocial(c, "social reels", err)
 		return
 	}
 	corehttp.OK(c, "success", toFeedPageResponse(page, newShareCtx(c, h.share, user.ID)))

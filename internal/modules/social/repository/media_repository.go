@@ -20,6 +20,9 @@ const MediaPurgeRetention = 30 * 24 * time.Hour
 // MediaFailureReason is the user-facing post failure text (spec §6.3).
 const MediaFailureReason = "Foto tidak bisa diproses"
 
+// VideoFailureReason is the post failure text when its video cannot be processed.
+const VideoFailureReason = "Video tidak bisa diproses. Pakai MP4/MOV berdurasi 1 detik sampai 5 menit."
+
 const mediaColumns = `id::text, owner_user_id::text, kind, status, source_key, content_type, declared_bytes,
 	size_bytes, key_1080, key_320, width, height, post_id::text, position, attempts, lease_until,
 	next_attempt_at, error, created_at, processed_at, deleted_at, purge_after,
@@ -119,16 +122,23 @@ func (r *MediaRepository) TotalBytes(ctx context.Context) (int64, error) {
 	return total, nil
 }
 
-// ClaimNext leases one processable object: queued, or processing with an
-// expired lease; due; and attached to a post that is not deleted. Concurrent
-// workers skip rows locked by each other.
+// ClaimNext leases the next processable photo (see ClaimNextKind).
 func (r *MediaRepository) ClaimNext(ctx context.Context, now time.Time, lease time.Duration) (domain.MediaObject, bool, error) {
+	return r.ClaimNextKind(ctx, domain.MediaKindPhoto, now, lease)
+}
+
+// ClaimNextKind leases one processable object of the given kind: queued, or
+// processing with an expired lease; due; and attached to a post that is not
+// deleted. Concurrent workers skip rows locked by each other. Photos and videos
+// are claimed by separate workers so a long transcode never delays photos.
+func (r *MediaRepository) ClaimNextKind(ctx context.Context, kind string, now time.Time, lease time.Duration) (domain.MediaObject, bool, error) {
 	rows, err := r.db.Query(ctx, `
 		WITH next AS (
 			SELECT m.id
 			FROM social_media_objects m
 			JOIN social_posts p ON p.id = m.post_id
-			WHERE (m.status = 'queued' OR (m.status = 'processing' AND m.lease_until < $1))
+			WHERE m.kind = $3
+			  AND (m.status = 'queued' OR (m.status = 'processing' AND m.lease_until < $1))
 			  AND (m.next_attempt_at IS NULL OR m.next_attempt_at <= $1)
 			  AND p.deleted_at IS NULL
 			ORDER BY m.created_at, m.id
@@ -138,7 +148,7 @@ func (r *MediaRepository) ClaimNext(ctx context.Context, now time.Time, lease ti
 		UPDATE social_media_objects
 		SET status = 'processing', lease_until = $2, attempts = attempts + 1
 		WHERE id = (SELECT id FROM next)
-		RETURNING `+mediaColumns, now, now.Add(lease))
+		RETURNING `+mediaColumns, now, now.Add(lease), kind)
 	if err != nil {
 		return domain.MediaObject{}, false, fmt.Errorf("claim media: %w", err)
 	}
@@ -179,7 +189,7 @@ func (r *MediaRepository) MarkReady(ctx context.Context, id string, attempt int,
 	tag, err := tx.Exec(ctx, `
 		UPDATE social_media_objects
 		SET status = 'ready', key_1080 = $2, key_320 = $3, width = $4, height = $5, size_bytes = $6,
-		    processed_at = now(), lease_until = NULL, next_attempt_at = NULL, error = NULL,
+		    duration_ms = $8, processed_at = now(), lease_until = NULL, next_attempt_at = NULL, error = NULL,
 		    -- Result of a photo whose post was deleted meanwhile: the variants were just
 		    -- written to their public keys, so the move to quarantine runs again. The
 		    -- token bump invalidates any mover that claimed the row earlier; a live
@@ -189,7 +199,7 @@ func (r *MediaRepository) MarkReady(ctx context.Context, id string, attempt int,
 		        THEN GREATEST(now(), quarantine_next_at) ELSE quarantine_next_at END,
 		    quarantine_token = CASE WHEN quarantine_state IN ('pending', 'quarantined') THEN quarantine_token + 1 ELSE quarantine_token END
 		WHERE id = $1::uuid AND status = 'processing' AND attempts = $7`,
-		id, res.LargeKey, res.ThumbKey, res.Width, res.Height, res.SizeBytes, attempt)
+		id, res.LargeKey, res.ThumbKey, res.Width, res.Height, res.SizeBytes, attempt, res.DurationMS)
 	if err != nil {
 		return false, fmt.Errorf("mark media ready: %w", err)
 	}
@@ -240,20 +250,25 @@ func (r *MediaRepository) MarkFailed(ctx context.Context, id string, attempt int
 	defer tx.Rollback(context.Background())
 
 	var postID *string
+	var kind string
 	if err := tx.QueryRow(ctx, `
 		UPDATE social_media_objects
 		SET status = 'failed', error = $2, lease_until = NULL, next_attempt_at = NULL, processed_at = $3, purge_after = $3
 		WHERE id = $1::uuid AND status = 'processing' AND attempts = $4
-		RETURNING post_id::text`, id, errMsg, now, attempt).Scan(&postID); err != nil {
+		RETURNING post_id::text, kind`, id, errMsg, now, attempt).Scan(&postID, &kind); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrLeaseLost
 		}
 		return fmt.Errorf("mark media failed: %w", err)
 	}
 	if postID != nil {
+		reason := MediaFailureReason
+		if kind == domain.MediaKindVideo {
+			reason = VideoFailureReason
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE social_posts SET status = 'failed', failure_reason = $2
-			WHERE id = $1::uuid AND status = 'processing'`, *postID, MediaFailureReason)
+			WHERE id = $1::uuid AND status = 'processing'`, *postID, reason)
 		if err != nil {
 			return fmt.Errorf("mark post failed: %w", err)
 		}

@@ -78,6 +78,9 @@ Tidak ada nilai rahasia di repo; lihat `.env.example`.
 | `SOCIAL_MEDIA_USER_QUOTA_BYTES` | 1 GiB | Kuota per user (media tidak terhapus) |
 | `SOCIAL_MEDIA_TOTAL_CAP_BYTES` | 40 GiB | Batas total; penuh -> 503 `MEDIA_STORAGE_FULL`, 80% dan 90% -> email super admin (lihat Moderasi) |
 | `SOCIAL_VIPS_BIN` | `vipsthumbnail` | Path biner libvips |
+| `SOCIAL_VIDEO_ENABLED` | `false` | Terima upload video (MP4/MOV, maks 300 MB, 1 dtk-5 mnt) |
+| `SOCIAL_FFMPEG_BIN` | `ffmpeg` | Path biner ffmpeg (transcode video) |
+| `SOCIAL_FFPROBE_BIN` | `ffprobe` | Path biner ffprobe |
 
 Env Tahap 1 (`SOCIAL_SHARE_URL_BASE`, `SOCIAL_CLAIM_URL_BASE`, `SOCIAL_IP_HASH_SECRET`) tidak berubah.
 
@@ -85,6 +88,11 @@ Env Tahap 1 (`SOCIAL_SHARE_URL_BASE`, `SOCIAL_CLAIM_URL_BASE`, `SOCIAL_IP_HASH_S
 
 Paket `libvips-tools` (menyediakan `vipsthumbnail`) wajib terpasang di host worker, mis.
 `sudo apt install libvips-tools`. Tanpa itu job gagal per percobaan (bukan crash) dan log error muncul.
+Bila `SOCIAL_VIDEO_ENABLED=true`, paket `ffmpeg` (berisi `ffprobe`) juga wajib terpasang. Video diproses
+goroutine worker terpisah (lease 15 menit): H.264 High + AAC, sisi terpanjang 1280, ~2,5 Mbps, maks 30 fps,
+`+faststart`, metadata dibuang, poster JPEG di detik 0,5. Object `video/hls/YYYY/MM/<id>.mp4` dan
+`poster/YYYY/MM/<id>.jpg` (hanya prefix ini yang dibaca anonim oleh host media; prefix lain 403). Satu postingan berisi 1-4 foto **atau** 1 video. Video vertikal maks 3 menit
+juga muncul di `GET /social/reels`. Reverse proxy media harus menerima body upload hingga 300 MB.
 Worker juga perlu akses S3 bertanda tangan ke bucket sosial (GET/HEAD/DELETE `upload/`, PUT/DELETE `photo/`).
 
 ## Aturan object key

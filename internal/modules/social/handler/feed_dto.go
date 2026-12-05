@@ -52,6 +52,16 @@ type photoResponse struct {
 	ThumbURL string `json:"thumb_url"`
 }
 
+// videoResponse is the single video of a post (null for a photo or text post).
+type videoResponse struct {
+	ID         string `json:"id"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	DurationMS int    `json:"duration_ms"`
+	URL        string `json:"url"`
+	PosterURL  string `json:"poster_url"`
+}
+
 // postResponse is the mobile contract of spec §6.5.
 type postResponse struct {
 	ID            string          `json:"id"`
@@ -62,6 +72,7 @@ type postResponse struct {
 	PublishedAt   *time.Time      `json:"published_at"`
 	Author        authorResponse  `json:"author"`
 	Photos        []photoResponse `json:"photos"`
+	Video         *videoResponse  `json:"video"`
 	LikeCount     int             `json:"like_count"`
 	CommentCount  int             `json:"comment_count"`
 	LikedByMe     bool            `json:"liked_by_me"`
@@ -111,6 +122,10 @@ func toPostResponse(p service.PostDTO, sc shareCtx) postResponse {
 	for _, ph := range p.Photos {
 		photos = append(photos, photoResponse{ID: ph.ID, Width: ph.Width, Height: ph.Height, URL: ph.URL, ThumbURL: ph.ThumbURL})
 	}
+	var video *videoResponse
+	if v := p.Video; v != nil {
+		video = &videoResponse{ID: v.ID, Width: v.Width, Height: v.Height, DurationMS: v.DurationMS, URL: v.URL, PosterURL: v.PosterURL}
+	}
 	var published *time.Time
 	if p.PublishedAt != nil {
 		t := p.PublishedAt.UTC()
@@ -134,7 +149,8 @@ func toPostResponse(p service.PostDTO, sc shareCtx) postResponse {
 		Author:          authorResponse{ID: p.Author.ID, Name: p.Author.Name, Username: p.Author.Username, AvatarURL: p.Author.AvatarURL},
 		ModerationState: p.ModerationState,
 		EditedAt:        utcPtr(p.EditedAt),
-		Photos:         photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
+		Video:           video,
+		Photos:          photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
 	}
 }
 

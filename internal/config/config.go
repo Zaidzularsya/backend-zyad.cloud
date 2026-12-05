@@ -154,6 +154,10 @@ type SocialFeedConfig struct {
 	UserQuotaBytes int64
 	TotalCapBytes  int64
 	VipsBin        string
+	// VideoEnabled: terima upload video MP4/MOV (worker butuh ffmpeg + ffprobe).
+	VideoEnabled bool
+	FfmpegBin    string
+	FfprobeBin   string
 }
 
 // SelfServeConfig: aktor otomatis checkout self-serve (modul CRM).

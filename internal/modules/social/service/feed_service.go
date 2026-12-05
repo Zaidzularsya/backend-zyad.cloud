@@ -39,6 +39,7 @@ type PostStore interface {
 	SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error
 	SoftDeletePagePost(ctx context.Context, postID, orgID, actorID string, canManage bool, now time.Time) error
 	Edit(ctx context.Context, in repository.EditPostInput) (domain.Post, error)
+	ListReels(ctx context.Context, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error)
 }
 
 // PageSnapshotStore refreshes a page's snapshot before each page post
@@ -68,6 +69,8 @@ type IdempotencyStore interface {
 type FeedLimits struct {
 	UserQuotaBytes int64
 	TotalCapBytes  int64
+	// VideoEnabled accepts MP4/MOV uploads (SOCIAL_VIDEO_ENABLED; the worker needs ffmpeg).
+	VideoEnabled bool
 }
 
 // UploadTicket tells the app where to PUT the photo.
@@ -86,6 +89,15 @@ type PhotoDTO struct {
 	ThumbURL      string
 }
 
+// VideoDTO is the single video of a post: the transcoded MP4 and its poster.
+type VideoDTO struct {
+	ID            string
+	Width, Height int
+	DurationMS    int
+	URL           string
+	PosterURL     string
+}
+
 // PostDTO is a post with signed photo URLs, ready for the delivery layer.
 type PostDTO struct {
 	ID            string
@@ -96,11 +108,13 @@ type PostDTO struct {
 	PublishedAt   *time.Time
 	Author        domain.AuthorView
 	Photos        []PhotoDTO
-	LikeCount     int
-	CommentCount  int
-	LikedByMe     bool
-	SavedByMe     bool
-	IsMine        bool
+	// Video is set instead of Photos for a video post.
+	Video        *VideoDTO
+	LikeCount    int
+	CommentCount int
+	LikedByMe    bool
+	SavedByMe    bool
+	IsMine       bool
 	// Page is nil for personal posts.
 	Page *domain.PageBadge
 	// ModerationState is set only when the viewer is the author (visible |
@@ -159,9 +173,9 @@ func (s *FeedService) WithSuspension(g SuspensionChecker) *FeedService {
 	return s
 }
 
-// CreateUpload reserves quota for one photo and presigns its PUT.
+// CreateUpload reserves quota for one photo or video and presigns its PUT.
 func (s *FeedService) CreateUpload(ctx context.Context, userID, contentType string, size int64) (UploadTicket, error) {
-	ext, err := domain.PhotoExtension(contentType, size)
+	kind, ext, err := domain.UploadSpec(contentType, size, s.limits.VideoEnabled)
 	if err != nil {
 		return UploadTicket{}, err
 	}
@@ -204,7 +218,7 @@ func (s *FeedService) CreateUpload(ctx context.Context, userID, contentType stri
 	}
 	declared := size
 	if err := s.media.CreateUpload(ctx, domain.MediaObject{
-		ID: id, OwnerUserID: userID, Status: domain.MediaUploading,
+		ID: id, OwnerUserID: userID, Kind: kind, Status: domain.MediaUploading,
 		SourceKey: &source, ContentType: &contentType, DeclaredBytes: &declared,
 	}); err != nil {
 		return UploadTicket{}, err
@@ -356,6 +370,21 @@ func (s *FeedService) Feed(ctx context.Context, viewerID, scope, cursor string, 
 	return s.PublishedPage(views, limit), nil
 }
 
+// Reels returns visible posts with a vertical video of at most 3 minutes,
+// newest first.
+func (s *FeedService) Reels(ctx context.Context, viewerID, cursor string, limit int) (FeedPage, error) {
+	after, err := parseCursor(cursor)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	limit = clampFeedLimit(limit)
+	views, err := s.posts.ListReels(ctx, viewerID, after, limit+1)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	return s.PublishedPage(views, limit), nil
+}
+
 // Mine returns the caller's own posts in every status except deleted.
 func (s *FeedService) Mine(ctx context.Context, userID, cursor string, limit int) (FeedPage, error) {
 	after, err := parseCursor(cursor)
@@ -422,9 +451,14 @@ func (s *FeedService) page(views []domain.PostView, limit int, at func(domain.Po
 // toDTO signs photo URLs; a photo whose keys cannot be signed is left out.
 func (s *FeedService) toDTO(v domain.PostView, now time.Time) PostDTO {
 	photos := make([]PhotoDTO, 0, len(v.Photos))
+	var video *VideoDTO
 	for _, ph := range v.Photos {
 		large, thumb := s.signer.SignURL(ph.LargeKey, now), s.signer.SignURL(ph.ThumbKey, now)
 		if large == "" || thumb == "" {
+			continue
+		}
+		if ph.Kind == domain.MediaKindVideo {
+			video = &VideoDTO{ID: ph.ID, Width: ph.Width, Height: ph.Height, DurationMS: ph.DurationMS, URL: large, PosterURL: thumb}
 			continue
 		}
 		photos = append(photos, PhotoDTO{ID: ph.ID, Width: ph.Width, Height: ph.Height, URL: large, ThumbURL: thumb})
@@ -436,7 +470,7 @@ func (s *FeedService) toDTO(v domain.PostView, now time.Time) PostDTO {
 	return PostDTO{
 		ModerationState: state,
 		ID:              v.ID, Status: v.Status, FailureReason: v.FailureReason, Body: v.Body,
-		CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt, Author: v.Author, Photos: photos,
+		CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt, Author: v.Author, Photos: photos, Video: video,
 		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, SavedByMe: v.SavedByMe, IsMine: v.IsMine, Page: v.Page,
 		EditedAt: v.EditedAt,
 	}

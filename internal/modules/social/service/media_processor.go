@@ -18,6 +18,8 @@ import (
 
 const (
 	mediaLease = 5 * time.Minute
+	// videoLease covers one transcode (ffmpegTimeout) plus staging and upload.
+	videoLease = 15 * time.Minute
 	// maxMediaAttempts: 1 initial + 3 retries (spec §6.3). A claimed row above
 	// it was reclaimed after expired leases (crash loop) and is failed outright.
 	maxMediaAttempts     = 4
@@ -31,7 +33,7 @@ const (
 
 // MediaQueue is the worker side of the media repository (repository.MediaRepository).
 type MediaQueue interface {
-	ClaimNext(ctx context.Context, now time.Time, lease time.Duration) (domain.MediaObject, bool, error)
+	ClaimNextKind(ctx context.Context, kind string, now time.Time, lease time.Duration) (domain.MediaObject, bool, error)
 	MarkReady(ctx context.Context, id string, attempt int, res domain.ReadyMedia) (bool, error)
 	MarkRetry(ctx context.Context, id string, attempt int, errMsg string, at time.Time) error
 	MarkFailed(ctx context.Context, id string, attempt int, errMsg string, now time.Time) error
@@ -62,8 +64,12 @@ type MediaProcessor struct {
 	queue     MediaQueue
 	objects   MediaObjectStorage
 	converter ImageConverter
-	clock     func() time.Time
-	log       *slog.Logger
+	// kind is the media kind this processor claims; videos use transcoder.
+	kind       string
+	lease      time.Duration
+	transcoder VideoTranscoder
+	clock      func() time.Time
+	log        *slog.Logger
 
 	mu               sync.Mutex
 	lastConverterLog time.Time
@@ -73,14 +79,26 @@ func NewMediaProcessor(queue MediaQueue, objects MediaObjectStorage, converter I
 	if log == nil {
 		log = slog.Default()
 	}
-	return &MediaProcessor{queue: queue, objects: objects, converter: converter, clock: clock, log: log}
+	return &MediaProcessor{queue: queue, objects: objects, converter: converter, clock: clock, log: log,
+		kind: domain.MediaKindPhoto, lease: mediaLease}
+}
+
+// NewVideoProcessor converts one queued video per RunOnce. It runs apart from
+// the photo processor (own goroutine, longer lease) so a transcode of several
+// minutes never holds photos back.
+func NewVideoProcessor(queue MediaQueue, objects MediaObjectStorage, transcoder VideoTranscoder, clock func() time.Time, log *slog.Logger) *MediaProcessor {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &MediaProcessor{queue: queue, objects: objects, transcoder: transcoder, clock: clock, log: log,
+		kind: domain.MediaKindVideo, lease: videoLease}
 }
 
 // RunOnce claims and handles one object. processed=false means the queue had
 // nothing due. err is reserved for database failures; a photo that fails to
 // process is recorded on its row (retry or failed) and is not an error here.
 func (p *MediaProcessor) RunOnce(ctx context.Context) (bool, error) {
-	m, ok, err := p.queue.ClaimNext(ctx, p.clock().UTC(), mediaLease)
+	m, ok, err := p.queue.ClaimNextKind(ctx, p.kind, p.clock().UTC(), p.lease)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -131,6 +149,9 @@ func (p *MediaProcessor) process(ctx context.Context, m domain.MediaObject) (dom
 	if err := os.Mkdir(out, 0o700); err != nil {
 		return domain.ReadyMedia{}, fmt.Errorf("create output dir: %w", err)
 	}
+	if p.kind == domain.MediaKindVideo {
+		return p.processVideo(ctx, srcPath, out, largeKey, thumbKey)
+	}
 	img, err := p.converter.Convert(ctx, srcPath, out)
 	if err != nil {
 		if errors.Is(err, ErrImageRejected) {
@@ -138,11 +159,11 @@ func (p *MediaProcessor) process(ctx context.Context, m domain.MediaObject) (dom
 		}
 		return domain.ReadyMedia{}, err
 	}
-	largeSize, err := p.upload(ctx, largeKey, img.LargePath)
+	largeSize, err := p.upload(ctx, largeKey, img.LargePath, "image/webp")
 	if err != nil {
 		return domain.ReadyMedia{}, err
 	}
-	thumbSize, err := p.upload(ctx, thumbKey, img.ThumbPath)
+	thumbSize, err := p.upload(ctx, thumbKey, img.ThumbPath, "image/webp")
 	if err != nil {
 		return domain.ReadyMedia{}, err
 	}
@@ -150,10 +171,37 @@ func (p *MediaProcessor) process(ctx context.Context, m domain.MediaObject) (dom
 		SizeBytes: largeSize + thumbSize}, nil
 }
 
+// processVideo transcodes a staged video and stores the MP4 under videoKey and
+// the JPEG poster under posterKey.
+func (p *MediaProcessor) processVideo(ctx context.Context, srcPath, out, videoKey, posterKey string) (domain.ReadyMedia, error) {
+	v, err := p.transcoder.Transcode(ctx, srcPath, out)
+	if err != nil {
+		if errors.Is(err, ErrVideoRejected) {
+			return domain.ReadyMedia{}, &processingError{msg: err.Error(), permanent: true, cause: err}
+		}
+		return domain.ReadyMedia{}, err
+	}
+	videoSize, err := p.upload(ctx, videoKey, v.VideoPath, "video/mp4")
+	if err != nil {
+		return domain.ReadyMedia{}, err
+	}
+	posterSize, err := p.upload(ctx, posterKey, v.PosterPath, "image/jpeg")
+	if err != nil {
+		return domain.ReadyMedia{}, err
+	}
+	duration := v.DurationMS
+	return domain.ReadyMedia{LargeKey: videoKey, ThumbKey: posterKey, Width: v.Width, Height: v.Height,
+		SizeBytes: videoSize + posterSize, DurationMS: &duration}, nil
+}
+
 // stageSource copies the source object to a temp file, reading at most one
-// byte past the limit so the real size is checked, not the declared one, and
-// checks the content signature.
+// byte past the kind's limit so the real size is checked, not the declared
+// one, and checks the content signature.
 func (p *MediaProcessor) stageSource(ctx context.Context, key, path string) error {
+	limit, limitText := int64(domain.MaxPhotoBytes), "10 MiB"
+	if p.kind == domain.MediaKindVideo {
+		limit, limitText = domain.MaxVideoBytes, "300 MiB"
+	}
 	body, _, err := p.objects.Open(ctx, key)
 	if errors.Is(err, storage.ErrObjectNotFound) {
 		// The client may still be uploading on the first attempt; retry.
@@ -168,7 +216,7 @@ func (p *MediaProcessor) stageSource(ctx context.Context, key, path string) erro
 	if err != nil {
 		return fmt.Errorf("create staging file: %w", err)
 	}
-	n, err := io.Copy(f, io.LimitReader(body, domain.MaxPhotoBytes+1))
+	n, err := io.Copy(f, io.LimitReader(body, limit+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -178,12 +226,18 @@ func (p *MediaProcessor) stageSource(ctx context.Context, key, path string) erro
 	if n == 0 {
 		return permanentErr("source object empty")
 	}
-	if n > domain.MaxPhotoBytes {
-		return permanentErr("source object larger than 10 MiB")
+	if n > limit {
+		return permanentErr("source object larger than " + limitText)
 	}
 	head, err := readHead(path, 16)
 	if err != nil {
 		return err
+	}
+	if p.kind == domain.MediaKindVideo {
+		if !domain.SniffVideo(head) {
+			return permanentErr("source is not an MP4 or MOV video")
+		}
+		return nil
 	}
 	if _, ok := domain.SniffImage(head); !ok {
 		return permanentErr("source is not a JPEG, PNG or WebP image")
@@ -205,7 +259,7 @@ func readHead(path string, n int) ([]byte, error) {
 	return head[:read], nil
 }
 
-func (p *MediaProcessor) upload(ctx context.Context, key, path string) (int64, error) {
+func (p *MediaProcessor) upload(ctx context.Context, key, path, contentType string) (int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Errorf("open converted file: %w", err)
@@ -215,7 +269,7 @@ func (p *MediaProcessor) upload(ctx context.Context, key, path string) (int64, e
 	if err != nil {
 		return 0, fmt.Errorf("stat converted file: %w", err)
 	}
-	if err := p.objects.Put(ctx, key, f, "image/webp", st.Size()); err != nil {
+	if err := p.objects.Put(ctx, key, f, contentType, st.Size()); err != nil {
 		return 0, fmt.Errorf("upload %s: %w", filepath.Base(key), err)
 	}
 	return st.Size(), nil
@@ -281,7 +335,7 @@ func (p *MediaProcessor) logConverterUnavailable(err error) {
 	}
 	p.mu.Unlock()
 	if due {
-		p.log.Error("social media converter unavailable; photos stay queued", "error", err)
+		p.log.Error("social media converter unavailable; media stays queued", "error", err)
 	}
 }
 
@@ -302,8 +356,9 @@ func deref(s *string) string {
 
 var sourceKeyMonth = regexp.MustCompile(`^upload/(\d{4})/(\d{2})/`)
 
-// derivativeKeys derives the photo keys from the source key's year/month so a
-// source and its derivatives always share a prefix; falls back to created_at.
+// derivativeKeys derives the output keys (photo: 1080/320 WebP; video: MP4 and
+// poster) from the source key's year/month so a source and its derivatives
+// always share a prefix; falls back to created_at.
 func derivativeKeys(m domain.MediaObject) (large, thumb string) {
 	at := m.CreatedAt
 	if m.SourceKey != nil {
@@ -312,6 +367,9 @@ func derivativeKeys(m domain.MediaObject) (large, thumb string) {
 				at = t
 			}
 		}
+	}
+	if m.Kind == domain.MediaKindVideo {
+		return domain.VideoKeys(m.ID, at)
 	}
 	_, large, thumb = domain.MediaKeys(m.ID, at, "")
 	return large, thumb

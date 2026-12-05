@@ -286,7 +286,7 @@ func (h *SharePageHandler) postBlock(p service.PostDTO, q shareQuery) sharepage.
 		when = *p.PublishedAt
 	}
 	b.PublishedAt = formatWIB(when)
-	for _, ph := range p.Photos {
+	for _, ph := range sharePhotos(p) {
 		if u := httpsOnly(ph.URL); u != "" {
 			b.Photos = append(b.Photos, sharepage.Photo{URL: u, Width: ph.Width, Height: ph.Height})
 		}
@@ -294,10 +294,20 @@ func (h *SharePageHandler) postBlock(p service.PostDTO, q shareQuery) sharepage.
 	return b
 }
 
+// sharePhotos is what the share page shows as images: the photos, or for a
+// video post its poster (the page has no player; the app plays the video).
+func sharePhotos(p service.PostDTO) []service.PhotoDTO {
+	if v := p.Video; v != nil {
+		return []service.PhotoDTO{{ID: v.ID, Width: v.Width, Height: v.Height, URL: v.PosterURL, ThumbURL: v.PosterURL}}
+	}
+	return p.Photos
+}
+
 // hasOGPhoto reports whether the post has a first photo usable as og:image; the
 // post page and PostOGImage must agree on it.
 func hasOGPhoto(p service.PostDTO) bool {
-	return len(p.Photos) > 0 && httpsOnly(p.Photos[0].URL) != ""
+	photos := sharePhotos(p)
+	return len(photos) > 0 && httpsOnly(photos[0].URL) != ""
 }
 
 // PostOGImage redirects to a freshly signed URL of the first photo.
@@ -315,7 +325,7 @@ func (h *SharePageHandler) PostOGImage(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", shareCacheOGImage)
-	c.Redirect(http.StatusFound, post.Photos[0].URL)
+	c.Redirect(http.StatusFound, sharePhotos(post)[0].URL)
 }
 
 func (h *SharePageHandler) Profile(c *gin.Context) {
@@ -434,8 +444,8 @@ func (h *SharePageHandler) cards(posts []service.PostDTO, q shareQuery) []sharep
 		card := sharepage.Card{
 			URL: h.link("/p/"+p.ID, q), AuthorName: name, Excerpt: excerpt(p.Body, shareCardExcerptRunes),
 		}
-		if len(p.Photos) > 0 {
-			card.ThumbURL = httpsOnly(p.Photos[0].ThumbURL)
+		if photos := sharePhotos(p); len(photos) > 0 {
+			card.ThumbURL = httpsOnly(photos[0].ThumbURL)
 		}
 		out = append(out, card)
 	}
