@@ -34,6 +34,9 @@ type fakePostStore struct {
 	pageDeletes      [][3]string
 	pageDeleteManage bool
 	edits            []repository.EditPostInput
+	reels            []domain.PostView
+	reelLimit        int
+	reelAfter        *domain.Cursor
 }
 
 func (f *fakePostStore) Create(_ context.Context, in repository.CreatePostInput) (domain.Post, error) {

@@ -119,6 +119,9 @@ func (r *PostRepository) Edit(ctx context.Context, in EditPostInput) (domain.Pos
 			return domain.Post{}, domain.ErrMediaInvalid
 		}
 	}
+	if err := checkPostMediaMix(ctx, tx, p.ID); err != nil {
+		return domain.Post{}, err
+	}
 
 	err = tx.QueryRow(ctx, `
 		UPDATE social_posts SET body = $2, edited_at = $3, edit_count = edit_count + 1
@@ -135,6 +138,23 @@ func (r *PostRepository) Edit(ctx context.Context, in EditPostInput) (domain.Pos
 		return domain.Post{}, err
 	}
 	return p, nil
+}
+
+// checkPostMediaMix enforces "1-4 photos or exactly 1 video" on the media
+// attached to the post (position set) inside the attaching transaction.
+func checkPostMediaMix(ctx context.Context, tx pgx.Tx, postID string) error {
+	rows, err := tx.Query(ctx, `
+		SELECT kind FROM social_media_objects
+		WHERE post_id = $1::uuid AND position IS NOT NULL
+		ORDER BY position`, postID)
+	if err != nil {
+		return fmt.Errorf("load post media kinds: %w", err)
+	}
+	kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("load post media kinds: %w", err)
+	}
+	return domain.CheckMediaMix(kinds)
 }
 
 type attachedMediaRow struct{ id, status string }
@@ -173,7 +193,6 @@ func quarantineDropped(ctx context.Context, tx pgx.Tx, ids []string, now time.Ti
 	}
 	return nil
 }
-
 
 // ListRevisions returns the post's revisions, oldest first (moderators only).
 func (r *PostRepository) ListRevisions(ctx context.Context, postID string) ([]domain.PostRevision, error) {

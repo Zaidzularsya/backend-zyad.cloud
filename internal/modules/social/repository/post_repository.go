@@ -126,6 +126,11 @@ func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain
 			return domain.Post{}, domain.ErrMediaInvalid
 		}
 	}
+	if len(in.MediaIDs) > 1 {
+		if err := checkPostMediaMix(ctx, tx, p.ID); err != nil {
+			return domain.Post{}, err
+		}
+	}
 	p.PageOrganizationID = in.PageOrganizationID
 	if in.PageOrganizationID != nil {
 		// Empty RegionCodes inserts nothing: the post reaches Global/Following only.
@@ -182,6 +187,28 @@ func (r *PostRepository) ListFeed(ctx context.Context, viewerID string, scope do
 	default:
 		return nil, domain.ErrFeedScopeUnsupported
 	}
+	args := []any{viewerID}
+	if after != nil {
+		q += ` AND (p.published_at, p.id) < ($2, $3::uuid)`
+		args = append(args, after.At, after.ID)
+	}
+	q += fmt.Sprintf(` ORDER BY p.published_at DESC, p.id DESC LIMIT %d`, limit)
+	return r.listViews(ctx, viewerID, q, args)
+}
+
+// reelSQL: the post carries a ready, vertical video of at most 3 minutes
+// (matches idx_social_media_objects_reel and domain.IsReel).
+const reelSQL = `EXISTS (SELECT 1 FROM social_media_objects rm
+	WHERE rm.post_id = p.id AND rm.kind = 'video' AND rm.status = 'ready' AND rm.quarantine_state = 'none'
+	  AND rm.position IS NOT NULL AND rm.height > rm.width AND rm.duration_ms <= 180000)`
+
+// ListReels returns visible posts with a Reels video, newest first, after the
+// keyset cursor, with the same block and mute rules as the feed.
+func (r *PostRepository) ListReels(ctx context.Context, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error) {
+	q := postViewSelect + ` WHERE ` + visiblePostSQL +
+		` AND ` + blockedPairSQL("$1::uuid", "p.author_user_id") +
+		` AND ` + mutedSQL("$1::uuid", "p.author_user_id") +
+		` AND ` + reelSQL
 	args := []any{viewerID}
 	if after != nil {
 		q += ` AND (p.published_at, p.id) < ($2, $3::uuid)`
@@ -332,7 +359,8 @@ func (r *PostRepository) listViews(ctx context.Context, viewerID, q string, args
 // photosFor loads ready photos per post, ordered by position.
 func (r *PostRepository) photosFor(ctx context.Context, postIDs []string) (map[string][]domain.PhotoView, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT post_id::text, id::text, COALESCE(width, 0), COALESCE(height, 0), key_1080, key_320
+		SELECT post_id::text, id::text, COALESCE(width, 0), COALESCE(height, 0), key_1080, key_320,
+		       kind, COALESCE(duration_ms, 0)
 		FROM social_media_objects
 		WHERE post_id = ANY($1::uuid[]) AND status = 'ready' AND quarantine_state = 'none' AND key_1080 IS NOT NULL AND key_320 IS NOT NULL
 		ORDER BY post_id, position`, postIDs)
@@ -344,7 +372,7 @@ func (r *PostRepository) photosFor(ctx context.Context, postIDs []string) (map[s
 	for rows.Next() {
 		var postID string
 		var ph domain.PhotoView
-		if err := rows.Scan(&postID, &ph.ID, &ph.Width, &ph.Height, &ph.LargeKey, &ph.ThumbKey); err != nil {
+		if err := rows.Scan(&postID, &ph.ID, &ph.Width, &ph.Height, &ph.LargeKey, &ph.ThumbKey, &ph.Kind, &ph.DurationMS); err != nil {
 			return nil, err
 		}
 		out[postID] = append(out[postID], ph)

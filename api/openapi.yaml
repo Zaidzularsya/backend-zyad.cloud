@@ -10662,8 +10662,12 @@ paths:
         private `upload/` prefix, valid for 15 minutes. The client must `PUT` the raw file to `upload.url` with
         EXACTLY the headers in `upload.headers`: both `Content-Type` and `Content-Length` are part of the
         signature, so a different size or type is rejected by storage. Then pass `media_id` to `POST /social/posts`.
-        `content_type` must be `image/jpeg`, `image/png` or `image/webp`; `size_bytes` 1..10485760 (10 MiB).
-        The user's quota (default 1 GiB, counts every non-deleted photo they own) and the environment-wide storage
+        `content_type` must be `image/jpeg`, `image/png` or `image/webp` (`size_bytes` 1..10485760, 10 MiB), or
+        `video/mp4` / `video/quicktime` (`size_bytes` 1..314572800, 300 MiB) while `SOCIAL_VIDEO_ENABLED=true`
+        (otherwise a video type is `UNSUPPORTED_MEDIA_TYPE`). A video is transcoded by the worker to H.264/AAC MP4,
+        longest side 1280, about 2.5 Mbps, with a JPEG poster; its source must last 1 s to 5 min, otherwise the
+        post fails with a video `failure_reason`.
+        The user's quota (default 1 GiB, counts every non-deleted photo and video they own) and the environment-wide storage
         cap are checked here. Requires a verified email. No tenant context. Rate limit (per user and per IP at 3x the user limit; accounts younger than 24 hours get half): 40 per hour. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       requestBody:
         required: true
@@ -10691,7 +10695,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: "`UNSUPPORTED_MEDIA_TYPE`, `MEDIA_TOO_LARGE` (size outside 1..10 MiB), `MEDIA_QUOTA_EXCEEDED` or `VALIDATION_ERROR` (malformed body)"
+          description: "`UNSUPPORTED_MEDIA_TYPE`, `MEDIA_TOO_LARGE` (photo size outside 1..10 MiB), `VIDEO_TOO_LARGE` (video size outside 1..300 MiB), `MEDIA_QUOTA_EXCEEDED` or `VALIDATION_ERROR` (malformed body)"
           content:
             application/json:
               schema:
@@ -10772,7 +10776,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: "`POST_EMPTY`, `POST_BODY_TOO_LONG`, `TOO_MANY_PHOTOS`, `MEDIA_INVALID` (unknown, foreign, already used, duplicated or malformed media id) or `VALIDATION_ERROR`"
+          description: "`POST_EMPTY`, `POST_BODY_TOO_LONG`, `TOO_MANY_PHOTOS`, `MEDIA_MIX_NOT_ALLOWED` (a video together with other media: a post holds 1-4 photos or exactly 1 video), `MEDIA_INVALID` (unknown, foreign, already used, duplicated or malformed media id) or `VALIDATION_ERROR`"
           content:
             application/json:
               schema:
@@ -10956,7 +10960,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: "`VALIDATION_ERROR` (missing field), `POST_EMPTY`, `POST_BODY_TOO_LONG`, `TOO_MANY_PHOTOS` or `MEDIA_INVALID`"
+          description: "`VALIDATION_ERROR` (missing field), `POST_EMPTY`, `POST_BODY_TOO_LONG`, `TOO_MANY_PHOTOS`, `MEDIA_MIX_NOT_ALLOWED` or `MEDIA_INVALID`"
           content:
             application/json:
               schema:
@@ -11032,6 +11036,60 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: "`REGION_NOT_SET` (scope `region` and the caller has no district)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/reels:
+    get:
+      summary: Reels (vertical short videos)
+      operationId: getSocialReels
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Posts whose video is ready, vertical (height > width) and at most 3 minutes long, newest first
+        (`published_at desc, id desc`) with keyset pagination like the feed. Same visibility as the global feed
+        (published, not deleted, active author, blocked and muted authors hidden). Every item has `video` set.
+        Does not require a verified email. Every social feed route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Page size, default 20, clamped to 1..50 (missing or malformed means 20).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `next_cursor` from the previous page. Malformed cursor returns 422 `CURSOR_INVALID`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Reels page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialFeedPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`CURSOR_INVALID`"
           content:
             application/json:
               schema:
@@ -22399,12 +22457,14 @@ components:
       properties:
         content_type:
           type: string
-          enum: [image/jpeg, image/png, image/webp]
+          enum: [image/jpeg, image/png, image/webp, video/mp4, video/quicktime]
+          description: Video types are accepted only while `SOCIAL_VIDEO_ENABLED=true`.
         size_bytes:
           type: integer
           format: int64
           minimum: 1
-          maximum: 10485760
+          maximum: 314572800
+          description: Photo 1..10485760 (10 MiB); video 1..314572800 (300 MiB).
     SocialUploadTicket:
       type: object
       required: [media_id, upload]
@@ -22482,9 +22542,30 @@ components:
         thumb_url:
           type: string
           description: 320 px WebP.
+    SocialVideo:
+      type: object
+      required: [id, width, height, duration_ms, url, poster_url]
+      description: The single video of a post, listed once processed; `url` and `poster_url` are signed and expire like photo URLs, so do not persist them.
+      properties:
+        id:
+          type: string
+          format: uuid
+        width:
+          type: integer
+          description: Displayed width (rotation already applied).
+        height:
+          type: integer
+        duration_ms:
+          type: integer
+        url:
+          type: string
+          description: MP4 (H.264 High + AAC, longest side 1280, about 2.5 Mbps, faststart, metadata stripped). Supports HTTP range requests.
+        poster_url:
+          type: string
+          description: JPEG frame at 0.5 s, same size as the video.
     SocialPost:
       type: object
-      required: [id, status, failure_reason, body, created_at, published_at, edited_at, author, photos, like_count, comment_count, liked_by_me, saved_by_me, is_mine, page]
+      required: [id, status, failure_reason, body, created_at, published_at, edited_at, author, photos, video, like_count, comment_count, liked_by_me, saved_by_me, is_mine, page]
       properties:
         id:
           type: string
@@ -22514,8 +22595,14 @@ components:
           $ref: "#/components/schemas/SocialAuthor"
         photos:
           type: array
+          description: Empty for a video post.
           items:
             $ref: "#/components/schemas/SocialPhoto"
+        video:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/SocialVideo"
+          description: Set for a video post (a post holds 1-4 photos or exactly 1 video); null otherwise and while the video is still processing.
         like_count:
           type: integer
         comment_count:

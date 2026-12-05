@@ -137,6 +137,9 @@ func LoadSocialFeed() SocialFeedConfig {
 		UserQuotaBytes: getEnvInt64("SOCIAL_MEDIA_USER_QUOTA_BYTES", 1<<30),
 		TotalCapBytes:  getEnvInt64("SOCIAL_MEDIA_TOTAL_CAP_BYTES", 40<<30),
 		VipsBin:        getEnv("SOCIAL_VIPS_BIN", "vipsthumbnail"),
+		VideoEnabled:   getEnvBool("SOCIAL_VIDEO_ENABLED", false),
+		FfmpegBin:      getEnv("SOCIAL_FFMPEG_BIN", "ffmpeg"),
+		FfprobeBin:     getEnv("SOCIAL_FFPROBE_BIN", "ffprobe"),
 	}
 }
 

@@ -205,6 +205,8 @@ type ReadyMedia struct {
 	LargeKey, ThumbKey string
 	Width, Height      int
 	SizeBytes          int64
+	// DurationMS is set for a video (nil for a photo).
+	DurationMS *int
 }
 
 // Comment mirrors social_comments.
@@ -235,6 +237,9 @@ type PhotoView struct {
 	Width, Height int
 	LargeKey      string
 	ThumbKey      string
+	// Kind is photo or video; for a video LargeKey is the MP4 and ThumbKey the poster.
+	Kind       string
+	DurationMS int
 }
 
 type PostView struct {
