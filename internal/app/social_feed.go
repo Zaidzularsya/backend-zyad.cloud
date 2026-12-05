@@ -39,6 +39,10 @@ type socialFeedCore struct {
 	objects socialservice.MediaObjectStorage
 	// limits are the configured media budgets (default user quota, bucket cap).
 	limits socialservice.FeedLimits
+	// settings is the cached platform settings shared by the edit window rule
+	// and the moderator settings endpoint, so a change is seen at once here.
+	settings *socialservice.PlatformSettingsService
+	posts    *socialrepo.PostRepository
 }
 
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
@@ -60,22 +64,24 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 	}
 	userStates := socialrepo.NewUserStateRepository(db)
 	limits := socialservice.FeedLimits{UserQuotaBytes: cfg.UserQuotaBytes, TotalCapBytes: cfg.TotalCapBytes}
+	posts := socialrepo.NewPostRepository(db)
+	settings := socialservice.NewPlatformSettingsService(socialrepo.NewPlatformSettingsRepository(db), time.Now)
 	svc := socialservice.NewFeedService(
-		socialrepo.NewPostRepository(db),
+		posts,
 		socialrepo.NewMediaRepository(db),
 		provider,
 		storage.NewSecureLinkSigner(cfg.MediaBaseURL, cfg.LinkSecret),
 		idem,
 		limits,
 		time.Now,
-	).WithSuspension(userStates)
+	).WithSuspension(userStates).WithEditWindow(settings)
 	events := socialservice.NewEventService(socialrepo.NewEventRepository(db), time.Now)
 	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now).WithSuspension(userStates)
 	relations := socialservice.NewRelationService(socialrepo.NewRelationRepository(db), events, time.Now).WithSuspension(userStates)
 	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
 	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
-	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages, objects: provider, limits: limits}, nil
+	return socialhandler.NewFeedHandler(svc, counter, ages), socialhandler.NewInteractionHandler(interactions, counter, ages), socialhandler.NewEventHandler(events, counter, ages), socialhandler.NewRelationHandler(relations, counter, ages), socialhandler.NewProfileHandler(profiles), socialhandler.NewSaveHandler(saves, counter, ages), &socialFeedCore{svc: svc, counter: counter, ages: ages, objects: provider, limits: limits, settings: settings, posts: posts}, nil
 }
 
 // SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).
@@ -338,5 +344,6 @@ func buildSocialModeration(db *database.Pool, core *socialFeedCore) (*socialhand
 	}
 	svc := socialservice.NewModerationService(socialrepo.NewModerationRepository(db), core.objects, time.Now).
 		WithStorage(core.limits, socialrepo.NewMediaRepository(db))
-	return socialhandler.NewModerationHandler(svc), socialhandler.NewPageCommentHandler(svc)
+	edits := socialservice.NewPostEditAdmin(core.settings, core.posts)
+	return socialhandler.NewModerationHandler(svc).WithPostEdits(edits), socialhandler.NewPageCommentHandler(svc)
 }

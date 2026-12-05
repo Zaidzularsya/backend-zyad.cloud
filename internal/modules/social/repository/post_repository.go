@@ -62,7 +62,7 @@ var postViewSelect = `
 	       u.name, u.username, up.avatar_url,
 	       EXISTS (SELECT 1 FROM social_post_likes l WHERE l.post_id = p.id AND l.user_id = $1::uuid),
 	       EXISTS (SELECT 1 FROM social_saves s WHERE s.post_id = p.id AND s.user_id = $1::uuid) AS saved_by_me,
-	       p.page_organization_id::text, pg.display_name, pg.logo_url, p.moderation_state
+	       p.page_organization_id::text, pg.display_name, pg.logo_url, p.moderation_state, p.edited_at
 	FROM social_posts p
 	JOIN users u ON u.id = p.author_user_id
 	LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -299,7 +299,7 @@ func (r *PostRepository) listViews(ctx context.Context, viewerID, q string, args
 		if err := rows.Scan(&v.ID, &v.AuthorUserID, &v.Body, &v.Status, &v.FailureReason, &v.LikeCount, &v.CommentCount,
 			&v.CreatedAt, &v.PublishedAt, &v.DeletedAt, &v.DeletedBy,
 			&v.Author.Name, &v.Author.Username, &v.Author.AvatarURL, &v.LikedByMe, &v.SavedByMe,
-			&v.PageOrganizationID, &pageName, &pageLogo, &v.ModerationState); err != nil {
+			&v.PageOrganizationID, &pageName, &pageLogo, &v.ModerationState, &v.EditedAt); err != nil {
 			return nil, err
 		}
 		if v.PageOrganizationID != nil && pageName != nil {

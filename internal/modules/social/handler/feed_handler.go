@@ -25,6 +25,7 @@ type FeedAPI interface {
 	Get(ctx context.Context, viewerID, postID string) (service.PostDTO, error)
 	Mine(ctx context.Context, userID, cursor string, limit int) (service.FeedPage, error)
 	Delete(ctx context.Context, userID, postID string) error
+	Edit(ctx context.Context, userID, postID, body string, mediaIDs []string) (service.PostDTO, error)
 }
 
 // AccountAges reads users.created_at (the auth context does not carry it).
@@ -37,6 +38,7 @@ type AccountAges interface {
 const (
 	uploadUserLimit = 40
 	postUserLimit   = 10
+	editUserLimit   = 30
 	feedWriteWindow = time.Hour
 	newAccountAge   = 24 * time.Hour
 	ipLimitFactor   = 3
@@ -74,6 +76,7 @@ func (h *FeedHandler) RegisterRoutes(protected *gin.RouterGroup) {
 	protected.GET("/social/posts/:id", h.Get)
 	protected.GET("/social/me/posts", h.Mine)
 	protected.DELETE("/social/posts/:id", verified, h.Delete)
+	protected.PATCH("/social/posts/:id", h.chain(verified, h.writeLimits("edit", editUserLimit), h.Edit)...)
 }
 
 func (h *FeedHandler) chain(first gin.HandlerFunc, mid []gin.HandlerFunc, last gin.HandlerFunc) []gin.HandlerFunc {
@@ -262,4 +265,33 @@ func bindFeedJSON(c *gin.Context, dst any) bool {
 		return false
 	}
 	return true
+}
+
+// Edit replaces the body and media of the caller's own post. Both fields are
+// required: the request is the post's complete new state, so a client that
+// forgets media_ids cannot drop the photos by accident.
+func (h *FeedHandler) Edit(c *gin.Context) {
+	user, ok := requireUser(c)
+	if !ok {
+		return
+	}
+	postID := c.Param("id")
+	if !isUUID(postID) {
+		failSocial(c, "edit social post", domain.ErrPostNotFound)
+		return
+	}
+	var req editPostRequest
+	if !bindFeedJSON(c, &req) {
+		return
+	}
+	if req.Body == nil || req.MediaIDs == nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "body dan media_ids wajib diisi.", http.StatusUnprocessableEntity))
+		return
+	}
+	post, err := h.svc.Edit(c.Request.Context(), user.ID, postID, *req.Body, *req.MediaIDs)
+	if err != nil {
+		failSocial(c, "edit social post", err)
+		return
+	}
+	corehttp.OK(c, "success", toPostResponse(post, newShareCtx(c, h.share, user.ID)))
 }

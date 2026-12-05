@@ -146,3 +146,27 @@ func TestRetryDelay(t *testing.T) {
 		}
 	}
 }
+
+func TestEditAllowed(t *testing.T) {
+	published := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		now    time.Time
+		window int
+		want   bool
+	}{
+		{"window disabled, long after", published.Add(400 * 24 * time.Hour), 0, true},
+		{"inside window", published.Add(14 * time.Minute), 15, true},
+		{"exactly at window end", published.Add(15 * time.Minute), 15, true},
+		{"after window", published.Add(15*time.Minute + time.Second), 15, false},
+		{"negative window treated as disabled", published.Add(time.Hour), -1, true},
+	}
+	for _, c := range cases {
+		if got := EditAllowed(&published, c.now, c.window); got != c.want {
+			t.Errorf("%s: EditAllowed = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if EditAllowed(nil, published, 15) {
+		t.Error("unpublished post must not be editable inside a window")
+	}
+}

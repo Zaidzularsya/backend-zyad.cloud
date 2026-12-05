@@ -46,6 +46,10 @@ var domainErrors = []struct {
 	{domain.ErrCommentNotFound, "COMMENT_NOT_FOUND", "Komentar tidak ditemukan.", http.StatusNotFound},
 	{domain.ErrEventInvalid, "EVENT_INVALID", "Event tidak valid.", http.StatusUnprocessableEntity},
 	{domain.ErrPostNotFound, "POST_NOT_FOUND", "Postingan tidak ditemukan.", http.StatusNotFound},
+	// Edits (phase B).
+	{domain.ErrPostNotEditable, "POST_NOT_EDITABLE", "Postingan ini tidak bisa diedit.", http.StatusConflict},
+	{domain.ErrEditWindowExpired, "EDIT_WINDOW_EXPIRED", "Batas waktu edit sudah lewat.", http.StatusConflict},
+	{domain.ErrPlatformSettingInvalid, "SETTING_INVALID", "Batas waktu edit harus 0 (tanpa batas) sampai 525600 menit.", http.StatusUnprocessableEntity},
 	// Relations (3b-2a). Distinct sentinel from ErrUserNotFound above.
 	{domain.ErrSocialUserNotFound, "USER_NOT_FOUND", "Pengguna tidak ditemukan.", http.StatusNotFound},
 	{domain.ErrCannotFollowSelf, "CANNOT_FOLLOW_SELF", "Anda tidak dapat mengikuti diri sendiri.", http.StatusUnprocessableEntity},

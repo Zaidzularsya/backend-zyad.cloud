@@ -251,10 +251,19 @@ func (r *MediaRepository) MarkFailed(ctx context.Context, id string, attempt int
 		return fmt.Errorf("mark media failed: %w", err)
 	}
 	if postID != nil {
-		if _, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE social_posts SET status = 'failed', failure_reason = $2
-			WHERE id = $1::uuid AND status = 'processing'`, *postID, MediaFailureReason); err != nil {
+			WHERE id = $1::uuid AND status = 'processing'`, *postID, MediaFailureReason)
+		if err != nil {
 			return fmt.Errorf("mark post failed: %w", err)
+		}
+		// A photo added by an edit to a published post fails alone: the post and
+		// its live photos stay, only this object is purged.
+		if tag.RowsAffected() == 0 {
+			if err := tx.Commit(ctx); err != nil {
+				return fmt.Errorf("commit media failed: %w", err)
+			}
+			return nil
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE social_media_objects SET purge_after = $3

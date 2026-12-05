@@ -38,6 +38,7 @@ type PostStore interface {
 	Get(ctx context.Context, postID, viewerID string) (domain.PostView, error)
 	SoftDelete(ctx context.Context, postID, actorID string, now time.Time) error
 	SoftDeletePagePost(ctx context.Context, postID, orgID, actorID string, canManage bool, now time.Time) error
+	Edit(ctx context.Context, in repository.EditPostInput) (domain.Post, error)
 }
 
 // PageSnapshotStore refreshes a page's snapshot before each page post
@@ -105,6 +106,8 @@ type PostDTO struct {
 	// ModerationState is set only when the viewer is the author (visible |
 	// hidden_pending_review); empty for everyone else.
 	ModerationState string
+	// EditedAt is set once the author has edited the post.
+	EditedAt *time.Time
 }
 
 // FeedPage is one keyset page; NextCursor is "" on the last page.
@@ -127,6 +130,7 @@ type FeedService struct {
 	pageSource PageSource
 	pageStore  PageSnapshotStore
 	suspension SuspensionChecker
+	editWindow EditWindowSource
 	// idemDown is set while the idempotency store fails, so an outage is logged once.
 	idemDown atomic.Bool
 }
@@ -240,12 +244,8 @@ func (s *FeedService) createPost(ctx context.Context, userID, body string, media
 	if err != nil {
 		return PostDTO{}, false, err
 	}
-	seen := make(map[string]bool, len(mediaIDs))
-	for _, id := range mediaIDs {
-		if !feedUUIDPattern.MatchString(id) || seen[id] {
-			return PostDTO{}, false, domain.ErrMediaInvalid
-		}
-		seen[id] = true
+	if err := validateMediaIDs(mediaIDs); err != nil {
+		return PostDTO{}, false, err
 	}
 
 	idemOwner := userID
@@ -438,6 +438,7 @@ func (s *FeedService) toDTO(v domain.PostView, now time.Time) PostDTO {
 		ID:              v.ID, Status: v.Status, FailureReason: v.FailureReason, Body: v.Body,
 		CreatedAt: v.CreatedAt, PublishedAt: v.PublishedAt, Author: v.Author, Photos: photos,
 		LikeCount: v.LikeCount, CommentCount: v.CommentCount, LikedByMe: v.LikedByMe, SavedByMe: v.SavedByMe, IsMine: v.IsMine, Page: v.Page,
+		EditedAt: v.EditedAt,
 	}
 }
 

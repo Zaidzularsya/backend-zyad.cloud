@@ -47,7 +47,8 @@ const purgePermission = "platform.social.purge"
 // SOCIAL_FEED_ENABLED is true. It has no tenant context: moderators are
 // platform users and the permission is checked globally.
 type ModerationHandler struct {
-	svc ModerationAPI
+	svc   ModerationAPI
+	edits PostEditAdminAPI
 }
 
 func NewModerationHandler(svc ModerationAPI) *ModerationHandler {
@@ -91,6 +92,11 @@ func (h *ModerationHandler) RegisterRoutes(protected *gin.RouterGroup, checker p
 	g.POST("/reports/:id/dismiss", h.action(func(c *gin.Context, actor string, r reasonRequest) error {
 		return h.svc.DismissReport(c.Request.Context(), actor, c.Param("id"), r.Reason)
 	}))
+	if h.edits != nil {
+		g.GET("/settings", h.Settings)
+		g.PUT("/settings", h.SetSettings)
+		g.GET("/posts/:id/revisions", h.Revisions)
+	}
 }
 
 type reasonRequest struct {

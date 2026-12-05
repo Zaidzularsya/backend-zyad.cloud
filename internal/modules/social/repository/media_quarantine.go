@@ -47,13 +47,14 @@ func (r *MediaRepository) RequestQuarantine(ctx context.Context, postID string, 
 }
 
 // requestRestore queues the move back to the public keys (quarantined or still
-// pending -> restore_pending).
+// pending -> restore_pending). Media an edit dropped (position NULL) stays in
+// quarantine: it is no longer part of the post.
 func requestRestore(ctx context.Context, db sqlExecer, postID string, now time.Time) error {
 	if _, err := db.Exec(ctx, `
 		UPDATE social_media_objects
 		SET quarantine_state = 'restore_pending', quarantine_next_at = GREATEST($2, quarantine_next_at), quarantine_attempts = 0,
 		    quarantine_token = quarantine_token + 1
-		WHERE post_id = $1::uuid AND quarantine_state IN ('quarantined', 'pending')`, postID, now); err != nil {
+		WHERE post_id = $1::uuid AND position IS NOT NULL AND quarantine_state IN ('quarantined', 'pending')`, postID, now); err != nil {
 		return fmt.Errorf("request media quarantine change: %w", err)
 	}
 	return nil

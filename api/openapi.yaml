@@ -10878,6 +10878,101 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      summary: Edit own post
+      operationId: editSocialPost
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Author only; personal posts only (a page post is 404). The request is the post's complete new
+        state: `body` and `media_ids` are both required. `media_ids` is the full list in display order
+        (max 4): ids already attached are kept and re-ordered, new ids must be the caller's own uploads
+        from `POST /social/media/uploads` that are not attached yet, and attached ids left out are dropped
+        (moved to quarantine, kept for moderators). The post stays `published` and keeps its place in the
+        feed; new photos appear once processed (a new photo that fails processing is simply left out).
+        Sets `edited_at`; the previous version is stored as a revision visible to moderators. Only a
+        `published` post that a moderator has not removed can be edited (`POST_NOT_EDITABLE`). When the
+        platform edit window (`GET /social/moderation/settings`) is above 0 and has passed since
+        `published_at`, the edit is rejected with `EDIT_WINDOW_EXPIRED`; the default window is 0 (no
+        limit). Requires a verified email; suspended users get 403 `SOCIAL_SUSPENDED`. Rate limited
+        (30/hour per user, half for accounts younger than 24 hours). Every social feed route returns plain
+        404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body, media_ids]
+              properties:
+                body:
+                  type: string
+                  maxLength: 2000
+                  description: Trimmed; may be empty only when `media_ids` is not empty.
+                media_ids:
+                  type: array
+                  maxItems: 4
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        "200":
+          description: Edited post
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPostEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Email not verified (`EMAIL_NOT_VERIFIED`) or suspended (`SOCIAL_SUSPENDED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found (`POST_NOT_FOUND`) or the social feed is disabled (`SOCIAL_FEED_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`POST_NOT_EDITABLE` (not published, or removed by a moderator) or `EDIT_WINDOW_EXPIRED`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`VALIDATION_ERROR` (missing field), `POST_EMPTY`, `POST_BODY_TOO_LONG`, `TOO_MANY_PHOTOS` or `MEDIA_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/social/feed:
     get:
       summary: Global feed
@@ -17404,6 +17499,191 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/settings:
+    get:
+      summary: Get social platform settings
+      operationId: getSocialPlatformSettings
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Platform-wide social settings. `post_edit_window_minutes` limits how long after publishing an
+        author may edit a post; 0 (the default) means no limit. Requires the global permission
+        `platform.social.moderate` (super admin). No tenant context. Every social feed route returns plain
+        404 when `SOCIAL_FEED_ENABLED=false`.
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialPlatformSettings"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: The social feed is disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Update social platform settings
+      operationId: updateSocialPlatformSettings
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Sets the post edit window (0 = no limit, up to 525600 minutes). Takes effect at once on the API
+        process that saved it and within 30 seconds on the others. Written to `audit_logs`
+        (`module=social`, `event=social.platform_settings_changed`, metadata `from`/`to`). Requires the
+        global permission `platform.social.moderate`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [post_edit_window_minutes]
+              properties:
+                post_edit_window_minutes:
+                  type: integer
+                  minimum: 0
+                  maximum: 525600
+      responses:
+        "200":
+          description: Saved settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/SocialPlatformSettings"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: The social feed is disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`SETTING_INVALID` (missing or out of range) or `VALIDATION_ERROR`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/moderation/posts/{id}/revisions:
+    get:
+      summary: List a post's earlier versions
+      operationId: listSocialPostRevisions
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        One item per author edit, oldest first, each holding the post as it was before that edit (`body`
+        and the attached `media_ids` in display order). Dropped media stay in quarantine and can be viewed
+        through `GET /social/moderation/media/{media_id}/content`. An unknown post returns an empty list; a
+        malformed id is 404 `POST_NOT_FOUND`. Requires the global permission `platform.social.moderate`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SocialPostRevision"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`platform.social.moderate` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`POST_NOT_FOUND` (malformed id) or the social feed is disabled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/social/moderation/users/{id}/quota:
     get:
       summary: Get a user's media quota
@@ -22204,7 +22484,7 @@ components:
           description: 320 px WebP.
     SocialPost:
       type: object
-      required: [id, status, failure_reason, body, created_at, published_at, author, photos, like_count, comment_count, liked_by_me, saved_by_me, is_mine, page]
+      required: [id, status, failure_reason, body, created_at, published_at, edited_at, author, photos, like_count, comment_count, liked_by_me, saved_by_me, is_mine, page]
       properties:
         id:
           type: string
@@ -22213,6 +22493,11 @@ components:
           type: string
           enum: [processing, published, failed]
           description: Only the author ever sees `processing` and `failed`.
+        edited_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Time of the author's last edit (`PATCH /social/posts/{id}`); null when never edited. Clients show an "edited" label.
         failure_reason:
           type: string
           nullable: true
@@ -22922,6 +23207,45 @@ components:
           type: number
           nullable: true
           description: Null when no cap is configured.
+    SocialPlatformSettings:
+      type: object
+      required: [post_edit_window_minutes, updated_by, updated_at]
+      properties:
+        post_edit_window_minutes:
+          type: integer
+          minimum: 0
+          maximum: 525600
+          description: How long after publishing an author may edit a post; 0 = no limit.
+        updated_by:
+          type: string
+          format: uuid
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+    SocialPostRevision:
+      type: object
+      required: [revision, body, media_ids, edited_by, created_at]
+      properties:
+        revision:
+          type: integer
+          description: Edit number (1 = the original post, replaced by the first edit).
+        body:
+          type: string
+        media_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        edited_by:
+          type: string
+          format: uuid
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          description: When the edit that replaced this version happened.
     SocialUserQuota:
       type: object
       required: [quota_bytes, default_bytes, used_bytes]

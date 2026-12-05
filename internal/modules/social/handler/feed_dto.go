@@ -31,6 +31,12 @@ type createPostRequest struct {
 	MediaIDs []string `json:"media_ids"`
 }
 
+// editPostRequest: both fields are required (nil = missing).
+type editPostRequest struct {
+	Body     *string   `json:"body"`
+	MediaIDs *[]string `json:"media_ids"`
+}
+
 type authorResponse struct {
 	ID        string  `json:"id"`
 	Name      string  `json:"name"`
@@ -67,6 +73,8 @@ type postResponse struct {
 	// ShareURL is the canonical link to the public share page of a published, publicly visible
 	// post; omitted when share links are not wired, or the post is unpublished or hidden pending review.
 	ShareURL string `json:"share_url,omitempty"`
+	// EditedAt is set once the author has edited the post.
+	EditedAt *time.Time `json:"edited_at"`
 }
 
 // shareCtx carries the share-link builder and the requester's referral code,
@@ -125,7 +133,8 @@ func toPostResponse(p service.PostDTO, sc shareCtx) postResponse {
 		CreatedAt: p.CreatedAt.UTC(), PublishedAt: published,
 		Author:          authorResponse{ID: p.Author.ID, Name: p.Author.Name, Username: p.Author.Username, AvatarURL: p.Author.AvatarURL},
 		ModerationState: p.ModerationState,
-		Photos:          photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
+		EditedAt:        utcPtr(p.EditedAt),
+		Photos:         photos, LikeCount: p.LikeCount, CommentCount: p.CommentCount, LikedByMe: p.LikedByMe, SavedByMe: p.SavedByMe, IsMine: p.IsMine,
 	}
 }
 
@@ -140,4 +149,12 @@ func toFeedPageResponse(page service.FeedPage, sc shareCtx) feedPageResponse {
 		out.NextCursor = &next
 	}
 	return out
+}
+
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
 }

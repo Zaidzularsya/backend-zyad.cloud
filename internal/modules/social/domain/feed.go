@@ -67,7 +67,25 @@ var (
 
 	// Moderation (3c): the acting user is suspended from social writes.
 	ErrSocialSuspended = errors.New("social user suspended")
+
+	// Edits (phase B): the post exists but cannot be edited (not published, or
+	// removed by a moderator), or the platform edit window has passed.
+	ErrPostNotEditable   = errors.New("post not editable")
+	ErrEditWindowExpired = errors.New("post edit window expired")
 )
+
+// EditAllowed reports whether a post published at publishedAt may still be
+// edited at now. windowMinutes <= 0 disables the window (always allowed); with
+// a window, a post that was never published is not editable.
+func EditAllowed(publishedAt *time.Time, now time.Time, windowMinutes int) bool {
+	if windowMinutes <= 0 {
+		return true
+	}
+	if publishedAt == nil {
+		return false
+	}
+	return !now.After(publishedAt.Add(time.Duration(windowMinutes) * time.Minute))
+}
 
 // Page statuses (social_pages.status).
 const (
@@ -138,6 +156,8 @@ type Post struct {
 	PageOrganizationID *string
 	// ModerationState is visible | hidden_pending_review | removed.
 	ModerationState string
+	// EditedAt is set once the author has edited the post.
+	EditedAt *time.Time
 }
 
 // PageBadge is the page a post was published as (the official badge in the feed).
