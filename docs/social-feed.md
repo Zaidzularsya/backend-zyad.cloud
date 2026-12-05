@@ -90,8 +90,8 @@ Paket `libvips-tools` (menyediakan `vipsthumbnail`) wajib terpasang di host work
 `sudo apt install libvips-tools`. Tanpa itu job gagal per percobaan (bukan crash) dan log error muncul.
 Bila `SOCIAL_VIDEO_ENABLED=true`, paket `ffmpeg` (berisi `ffprobe`) juga wajib terpasang. Video diproses
 goroutine worker terpisah (lease 15 menit): H.264 High + AAC, sisi terpanjang 1280, ~2,5 Mbps, maks 30 fps,
-`+faststart`, metadata dibuang, poster JPEG di detik 0,5. Object `video/YYYY/MM/<id>.mp4` dan
-`video/YYYY/MM/<id>_poster.jpg`. Satu postingan berisi 1-4 foto **atau** 1 video. Video vertikal maks 3 menit
+`+faststart`, metadata dibuang, poster JPEG di detik 0,5. Object `video/hls/YYYY/MM/<id>.mp4` dan
+`poster/YYYY/MM/<id>.jpg` (hanya prefix ini yang dibaca anonim oleh host media; prefix lain 403). Satu postingan berisi 1-4 foto **atau** 1 video. Video vertikal maks 3 menit
 juga muncul di `GET /social/reels`. Reverse proxy media harus menerima body upload hingga 300 MB.
 Worker juga perlu akses S3 bertanda tangan ke bucket sosial (GET/HEAD/DELETE `upload/`, PUT/DELETE `photo/`).
 

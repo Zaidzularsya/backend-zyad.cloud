@@ -82,7 +82,7 @@ func TestVideoProcessorStoresMP4AndPoster(t *testing.T) {
 		t.Fatalf("ready = %+v fails=%+v retries=%+v", q.ready, q.fails, q.retries)
 	}
 	res := q.ready[0].res
-	wantVideo, wantPoster := "video/2026/11/"+vMedia+".mp4", "video/2026/11/"+vMedia+"_poster.jpg"
+	wantVideo, wantPoster := "video/hls/2026/11/"+vMedia+".mp4", "poster/2026/11/"+vMedia+".jpg"
 	if res.LargeKey != wantVideo || res.ThumbKey != wantPoster || res.Width != 720 || res.Height != 1280 {
 		t.Fatalf("res = %+v", res)
 	}
@@ -141,7 +141,7 @@ func TestVideoProcessorMissingFfmpegRetries(t *testing.T) {
 func TestDerivativeKeysByKind(t *testing.T) {
 	src := vSource
 	large, thumb := derivativeKeys(domain.MediaObject{ID: vMedia, Kind: domain.MediaKindVideo, SourceKey: &src})
-	if large != "video/2026/11/"+vMedia+".mp4" || thumb != "video/2026/11/"+vMedia+"_poster.jpg" {
+	if large != "video/hls/2026/11/"+vMedia+".mp4" || thumb != "poster/2026/11/"+vMedia+".jpg" {
 		t.Fatalf("%s %s", large, thumb)
 	}
 	photoSrc := pSource

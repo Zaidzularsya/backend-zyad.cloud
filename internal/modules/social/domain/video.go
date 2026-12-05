@@ -52,11 +52,13 @@ func UploadSpec(contentType string, size int64, videoEnabled bool) (kind, ext st
 }
 
 // VideoKeys builds the transcoded video and poster keys using the UTC
-// year/month of at (the same month as the source key).
+// year/month of at (the same month as the source key). They sit under the
+// prefixes the media host serves anonymously (video/hls/* and poster/*); any
+// other prefix is refused with 403.
 func VideoKeys(mediaID string, at time.Time) (video, poster string) {
 	u := at.UTC()
 	ym := fmt.Sprintf("%04d/%02d", u.Year(), int(u.Month()))
-	return fmt.Sprintf("video/%s/%s.mp4", ym, mediaID), fmt.Sprintf("video/%s/%s_poster.jpg", ym, mediaID)
+	return fmt.Sprintf("video/hls/%s/%s.mp4", ym, mediaID), fmt.Sprintf("poster/%s/%s.jpg", ym, mediaID)
 }
 
 // CheckMediaMix enforces "1-4 photos or exactly 1 video" on the kinds of a

@@ -34,7 +34,8 @@ func TestUploadSpec(t *testing.T) {
 
 func TestVideoKeys(t *testing.T) {
 	video, poster := VideoKeys("3fab", time.Date(2026, 12, 1, 3, 0, 0, 0, time.FixedZone("WIB", 7*3600)))
-	if video != "video/2026/11/3fab.mp4" || poster != "video/2026/11/3fab_poster.jpg" {
+	// Inside the prefixes the media host serves anonymously: video/hls/* and poster/*.
+	if video != "video/hls/2026/11/3fab.mp4" || poster != "poster/2026/11/3fab.jpg" {
 		t.Fatalf("%s %s", video, poster)
 	}
 }
