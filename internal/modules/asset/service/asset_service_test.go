@@ -40,6 +40,37 @@ type assetRepoStub struct {
 	deleteErr    error
 	sumSizeBytes int64
 	sumSizeErr   error
+
+	listPageResult []domain.AssetObject
+	listPageTotal  int64
+	listPageErr    error
+	listPageFilter repository.ListFilter
+
+	mimeTotals    []repository.MimeTotal
+	mimeTotalsErr error
+
+	updateLocationCalls []updateLocationCall
+	updateLocationErr   error
+}
+
+type updateLocationCall struct {
+	ID         string
+	Class      domain.ObjectClass
+	StorageKey string
+}
+
+func (s *assetRepoStub) ListPage(_ context.Context, _ coretenant.Scope, f repository.ListFilter) ([]domain.AssetObject, int64, error) {
+	s.listPageFilter = f
+	return s.listPageResult, s.listPageTotal, s.listPageErr
+}
+
+func (s *assetRepoStub) MimeTotals(context.Context, coretenant.Scope) ([]repository.MimeTotal, error) {
+	return s.mimeTotals, s.mimeTotalsErr
+}
+
+func (s *assetRepoStub) UpdateLocation(_ context.Context, _ coretenant.Scope, id string, class domain.ObjectClass, storageKey string) error {
+	s.updateLocationCalls = append(s.updateLocationCalls, updateLocationCall{ID: id, Class: class, StorageKey: storageKey})
+	return s.updateLocationErr
 }
 
 func (s *assetRepoStub) Create(_ context.Context, _ coretenant.Scope, params repository.CreateAssetObjectParams) (domain.AssetObject, error) {
