@@ -282,3 +282,85 @@ func TestOpenObjectRejectsForeignKeyAndUnreadableStorage(t *testing.T) {
 		t.Fatalf("err = %v, want ErrStorageReadUnsupported", err)
 	}
 }
+
+func uploadWith(t *testing.T, p UploadObjectParams) (*assetRepoStub, *objectStoragePutStub, error) {
+	t.Helper()
+	repo := &assetRepoStub{createResult: domain.AssetObject{ID: "asset-1"}}
+	store := &objectStoragePutStub{}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(store))
+	if p.SizeBytes == 0 && p.Filename != "" {
+		p.SizeBytes = 10
+	}
+	_, err := svc.UploadObject(context.Background(), mustAssetScope(t), p, bytes.NewReader(make([]byte, 10)))
+	return repo, store, err
+}
+
+func TestUploadObject_AcceptsExpandedTypes(t *testing.T) {
+	cases := map[string]string{
+		"song.mp3":   "audio/mpeg",
+		"clip.mp4":   "video/mp4",
+		"sheet.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		"pack.zip":   "application/zip",
+		"SCAN.PDF":   "application/pdf",
+	}
+	for name, want := range cases {
+		repo, store, err := uploadWith(t, UploadObjectParams{Filename: name, MimeType: "application/octet-stream"})
+		if err != nil {
+			t.Fatalf("%s: error = %v", name, err)
+		}
+		if !repo.createCalled || !store.putCalled {
+			t.Fatalf("%s: must be stored", name)
+		}
+		if repo.createParams.MimeType != want {
+			t.Fatalf("%s: mime = %q, want %q", name, repo.createParams.MimeType, want)
+		}
+	}
+}
+
+func TestUploadObject_RejectsSvgHtmlExe(t *testing.T) {
+	for _, name := range []string{"a.svg", "a.html", "a.js", "a.exe"} {
+		// Header palsu image/png tidak boleh meloloskan ekstensi terlarang.
+		repo, store, err := uploadWith(t, UploadObjectParams{Filename: name, MimeType: "image/png"})
+		if !errors.Is(err, ErrInvalidMimeType) {
+			t.Fatalf("%s: error = %v, want ErrInvalidMimeType", name, err)
+		}
+		if repo.createCalled || store.putCalled {
+			t.Fatalf("%s: must not reach storage/repo", name)
+		}
+	}
+}
+
+func TestUploadObject_RejectsNoExtension(t *testing.T) {
+	_, _, err := uploadWith(t, UploadObjectParams{Filename: "README", MimeType: "application/pdf"})
+	if !errors.Is(err, ErrInvalidMimeType) {
+		t.Fatalf("error = %v, want ErrInvalidMimeType", err)
+	}
+}
+
+func TestUploadObject_CustomAllowListUnchanged(t *testing.T) {
+	repo, _, err := uploadWith(t, UploadObjectParams{
+		Filename: "attachment", MimeType: "text/csv",
+		AllowedMimeTypes: map[string]bool{"text/csv": true},
+	})
+	if err != nil {
+		t.Fatalf("error = %v, want nil", err)
+	}
+	if repo.createParams.MimeType != "text/csv" {
+		t.Fatalf("mime = %q, want text/csv", repo.createParams.MimeType)
+	}
+}
+
+func TestUploadObject_RejectsEmptyFile(t *testing.T) {
+	repo := &assetRepoStub{}
+	store := &objectStoragePutStub{}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(store))
+	_, err := svc.UploadObject(context.Background(), mustAssetScope(t), UploadObjectParams{
+		Filename: "empty.pdf", MimeType: "application/pdf", SizeBytes: 0,
+	}, bytes.NewReader(nil))
+	if !errors.Is(err, ErrEmptyFile) {
+		t.Fatalf("error = %v, want ErrEmptyFile", err)
+	}
+	if repo.createCalled || store.putCalled {
+		t.Fatal("must not reach storage/repo")
+	}
+}

@@ -21,6 +21,7 @@ import (
 var (
 	ErrInvalidMimeType = errors.New("invalid mime type")
 	ErrFileTooLarge    = errors.New("file too large")
+	ErrEmptyFile       = errors.New("file is empty")
 	ErrStorageRequired = errors.New("asset storage is not configured")
 	ErrQuotaExceeded   = errors.New("tenant storage quota exceeded")
 	// ErrStorageReadUnsupported: provider storage tidak bisa membaca object privat.
@@ -38,13 +39,6 @@ const assetStorageNamespace = "tenant-storage"
 // lokal, bukan enum terpusat; lihat "users.invite_user" di membership_service.go).
 const featureStorageMaxBytes = "storage.max_bytes"
 const storageLimitKeyBytes = "limit"
-
-var allowedObjectMimeTypes = map[string]bool{
-	"image/jpeg":      true,
-	"image/png":       true,
-	"image/webp":      true,
-	"application/pdf": true,
-}
 
 type assetService struct {
 	assetRepo         repository.AssetRepository
@@ -99,13 +93,23 @@ func (s *assetService) UploadObject(
 	if params.SizeBytes > MaxObjectSizeBytes {
 		return domain.AssetObject{}, ErrFileTooLarge
 	}
-	mimeLower := strings.ToLower(params.MimeType)
-	allowed := allowedObjectMimeTypes
+	var mimeLower string
 	if params.AllowedMimeTypes != nil {
-		allowed = params.AllowedMimeTypes
-	}
-	if !allowed[mimeLower] {
-		return domain.AssetObject{}, ErrInvalidMimeType
+		// Pemanggil modul lain (mis. mailbox) membawa allow-list sendiri.
+		mimeLower = strings.ToLower(params.MimeType)
+		if !params.AllowedMimeTypes[mimeLower] {
+			return domain.AssetObject{}, ErrInvalidMimeType
+		}
+	} else {
+		if params.SizeBytes <= 0 {
+			return domain.AssetObject{}, ErrEmptyFile
+		}
+		// Header MIME dari browser tidak dipercaya; tipe ditentukan ekstensi.
+		derived, ok := domain.MimeForFilename(params.Filename)
+		if !ok {
+			return domain.AssetObject{}, ErrInvalidMimeType
+		}
+		mimeLower = derived
 	}
 	if s.objectStorage == nil {
 		return domain.AssetObject{}, ErrStorageRequired
