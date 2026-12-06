@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -285,6 +287,7 @@ func (p *S3Provider) presignGet(ctx context.Context, key string, disposition *st
 // filename* (RFC 5987). Karakter kontrol (termasuk CR/LF) tidak pernah lolos
 // ke header: di fallback jadi "_", di filename* ter-percent-encode.
 func contentDisposition(inline bool, filename string) string {
+	filename = capFilename(filename, maxDispositionFilenameBytes)
 	kind := "attachment"
 	if inline {
 		kind = "inline"
@@ -306,6 +309,31 @@ func contentDisposition(inline bool, filename string) string {
 		fmt.Fprintf(&encoded, "%%%02X", b)
 	}
 	return fmt.Sprintf("%s; filename=\"%s\"; filename*=UTF-8''%s", kind, fallback.String(), encoded.String())
+}
+
+// maxDispositionFilenameBytes membatasi nama file di header disposition agar
+// URL presigned tidak membengkak (nama CJK 255 karakter ter-encode berlapis).
+const maxDispositionFilenameBytes = 150
+
+// capFilename memotong nama file ke maxBytes tanpa memecah rune UTF-8 dan
+// mempertahankan ekstensi.
+func capFilename(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+	ext := path.Ext(name)
+	if len(ext) > 20 || len(ext) >= maxBytes {
+		ext = ""
+	}
+	base := name[:len(name)-len(ext)]
+	limit := maxBytes - len(ext)
+	if limit > len(base) {
+		limit = len(base)
+	}
+	for limit > 0 && limit < len(base) && !utf8.RuneStart(base[limit]) {
+		limit--
+	}
+	return base[:limit] + ext
 }
 
 // isAttrChar: attr-char RFC 5987 (ALPHA / DIGIT / "!#$&+-.^_`|~").

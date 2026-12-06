@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestNewS3ProviderRequiresConfig(t *testing.T) {
@@ -200,5 +201,47 @@ func TestPresignGetAs_ContentDisposition(t *testing.T) {
 	}
 	if _, err := provider.PresignGetAs(context.Background(), "../x", "a.pdf", false); !errors.Is(err, ErrInvalidTenantObject) {
 		t.Fatalf("unsafe key err = %v", err)
+	}
+}
+
+func TestContentDisposition_CapsLongFilename(t *testing.T) {
+	name := strings.Repeat("文", 255-len(".pdf")) + ".pdf"
+	got := contentDisposition(false, name)
+	if !strings.Contains(got, ".pdf\"") || !strings.HasSuffix(got, ".pdf") {
+		t.Fatalf("extension lost: %q", got)
+	}
+	if !strings.Contains(got, "filename*=UTF-8''") {
+		t.Fatalf("filename* missing: %q", got)
+	}
+	if len(got) > 600 {
+		t.Fatalf("header too long: %d", len(got))
+	}
+	if capped := capFilename(name, 150); len(capped) > 150 || !utf8.ValidString(capped) {
+		t.Fatalf("capFilename = %q (%d bytes)", capped, len(capped))
+	}
+
+	provider, err := NewS3Provider(S3Config{
+		Endpoint: "https://s3.example.test", Bucket: "b", AccessKey: "key", SecretKey: "secret", UsePathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := provider.PresignGetAs(context.Background(), "organizations/o/private/x.pdf", name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.URL) >= 2048 {
+		t.Fatalf("presigned URL too long: %d", len(res.URL))
+	}
+}
+
+func TestCapFilename_ShortAndNoExtension(t *testing.T) {
+	if got := capFilename("a.pdf", 150); got != "a.pdf" {
+		t.Fatalf("short = %q", got)
+	}
+	long := strings.Repeat("é", 200)
+	got := capFilename(long, 150)
+	if len(got) > 150 || !utf8.ValidString(got) {
+		t.Fatalf("no-ext = %d bytes valid=%v", len(got), utf8.ValidString(got))
 	}
 }
