@@ -10325,6 +10325,10 @@ paths:
       - {name: orgId, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: page, in: query, schema: {type: integer}}
       - {name: per_page, in: query, schema: {type: integer, maximum: 100}}
+      - {name: kind, in: query, schema: {type: string, enum: [payment, settlement, adjustment]}, description: Filter by entry kind; omitted = all}
+      - {name: from, in: query, schema: {type: string, format: date}, description: 'Business day (Asia/Jakarta), inclusive'}
+      - {name: to, in: query, schema: {type: string, format: date}, description: 'Business day (Asia/Jakarta), inclusive; must not be before from'}
+      - {name: search, in: query, schema: {type: string, maxLength: 100}, description: Case-insensitive match on provider_reference and note}
       responses:
         '200':
           description: Success
@@ -10338,6 +10342,12 @@ paths:
                   meta: {type: object}
         '403':
           description: Not platform org or missing permission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid filter (unknown kind, malformed date, reversed range, search too long)
           content:
             application/json:
               schema:
@@ -10408,7 +10418,7 @@ paths:
                 type: object
                 properties:
                   success: {type: boolean}
-                  data: {$ref: '#/components/schemas/SettlementBalance'}
+                  data: {$ref: '#/components/schemas/SettlementOwnBalance'}
         '403':
           description: Forbidden
           content:
@@ -10426,6 +10436,10 @@ paths:
       parameters:
       - {name: page, in: query, schema: {type: integer}}
       - {name: per_page, in: query, schema: {type: integer, maximum: 100}}
+      - {name: kind, in: query, schema: {type: string, enum: [payment, settlement, adjustment]}, description: Filter by entry kind; omitted = all}
+      - {name: from, in: query, schema: {type: string, format: date}, description: 'Business day (Asia/Jakarta), inclusive'}
+      - {name: to, in: query, schema: {type: string, format: date}, description: 'Business day (Asia/Jakarta), inclusive; must not be before from'}
+      - {name: search, in: query, schema: {type: string, maxLength: 100}, description: Case-insensitive match on provider_reference and note}
       responses:
         '200':
           description: Success
@@ -10439,6 +10453,45 @@ paths:
                   meta: {type: object}
         '403':
           description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid filter (unknown kind, malformed date, reversed range, search too long)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/app/settlement/entries/export:
+    get:
+      summary: Export own organization ledger entries as CSV
+      operationId: exportOwnSettlementEntries
+      tags: [Settlement]
+      security:
+      - BearerAuth: []
+      description: 'Same filters as GET /app/settlement/entries, without pagination; most recent first, at most 10000 rows. Columns: Tanggal (WIB), Jenis, Jumlah (settlements negative), Catatan, Referensi, ID Invoice, Rekening tujuan (masked). Text cells starting with = + - @ are prefixed with an apostrophe. organization_id comes only from the tenant context; permission `settlement.read`.'
+      parameters:
+      - {name: kind, in: query, schema: {type: string, enum: [payment, settlement, adjustment]}, description: Filter by entry kind; omitted = all}
+      - {name: from, in: query, schema: {type: string, format: date}, description: 'Business day (Asia/Jakarta), inclusive'}
+      - {name: to, in: query, schema: {type: string, format: date}, description: 'Business day (Asia/Jakarta), inclusive; must not be before from'}
+      - {name: search, in: query, schema: {type: string, maxLength: 100}, description: Case-insensitive match on provider_reference and note}
+      responses:
+        '200':
+          description: CSV file (attachment). X-Total-Count = rows written (capped at 10000).
+          headers:
+            X-Total-Count: {schema: {type: integer}}
+          content:
+            text/csv:
+              schema: {type: string}
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid filter (unknown kind, malformed date, reversed range, search too long)
           content:
             application/json:
               schema:
@@ -13379,6 +13432,20 @@ components:
         settled: {type: string, example: '50000.00'}
         adjusted: {type: string, example: '0.00'}
         balance: {type: string, example: '100000.75', description: paid_in - settled + adjusted}
+    SettlementOwnBalance:
+      allOf:
+      - $ref: '#/components/schemas/SettlementBalance'
+      - type: object
+        properties:
+          payment_count: {type: integer, format: int64, example: 9}
+          settlement_count: {type: integer, format: int64, example: 1}
+          last_settlement:
+            type: object
+            nullable: true
+            description: Most recent settlement; null when the organization has never received one
+            properties:
+              amount: {type: string, example: '692000.00'}
+              occurred_at: {type: string, format: date-time}
     SettlementOrgBalance:
       allOf:
       - $ref: '#/components/schemas/SettlementBalance'

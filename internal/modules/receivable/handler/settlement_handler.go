@@ -3,10 +3,16 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"zyad.cloud/internal/core/businesstime"
 	coreerrors "zyad.cloud/internal/core/errors"
 	corehttp "zyad.cloud/internal/core/http"
 	"zyad.cloud/internal/core/middleware"
@@ -54,6 +60,7 @@ func (h *SettlementHandler) RegisterOwnRoutes(router *gin.RouterGroup, checker p
 	group.Use(middleware.RequireActiveTenant(), middleware.RequireCustomerTenant(), permissionmiddleware.RequireOrganizationOrGlobal(checker, "settlement.read"))
 	group.GET("/balance", h.OwnBalance)
 	group.GET("/entries", h.OwnEntries)
+	group.GET("/entries/export", h.OwnEntriesExport)
 }
 
 func (h *SettlementHandler) ListBalances(c *gin.Context) {
@@ -126,7 +133,12 @@ func (h *SettlementHandler) OwnBalance(c *gin.Context) {
 		failSettlement(c, err)
 		return
 	}
-	corehttp.OK(c, "success", dto.SettlementBalanceFromService(b))
+	a, err := h.svc.Activity(c.Request.Context(), orgID)
+	if err != nil {
+		failSettlement(c, err)
+		return
+	}
+	corehttp.OK(c, "success", dto.SettlementOwnBalanceFromService(b, a))
 }
 
 func (h *SettlementHandler) OwnEntries(c *gin.Context) {
@@ -143,8 +155,13 @@ func (h *SettlementHandler) entries(c *gin.Context, orgID string) {
 		validationFail(c, "Parameter tidak valid.")
 		return
 	}
+	f, ok := entryFilter(c, q)
+	if !ok {
+		return
+	}
 	page, perPage := pageParams(q.Page, q.PerPage)
-	rows, total, err := h.svc.ListEntries(c.Request.Context(), orgID, perPage, (page-1)*perPage)
+	f.Limit, f.Offset = perPage, (page-1)*perPage
+	rows, total, err := h.svc.ListEntries(c.Request.Context(), orgID, f)
 	if err != nil {
 		failSettlement(c, err)
 		return
@@ -154,6 +171,70 @@ func (h *SettlementHandler) entries(c *gin.Context, orgID string) {
 		out = append(out, dto.SettlementEntryFromRepo(r))
 	}
 	response.JSON(c, http.StatusOK, "success", out, dto.BuildMeta(page, perPage, total))
+}
+
+// OwnEntriesExport: CSV entri org pemanggil dengan filter yang sama seperti daftar (tanpa paginasi).
+func (h *SettlementHandler) OwnEntriesExport(c *gin.Context) {
+	orgID, ok := ownOrganizationID(c)
+	if !ok {
+		return
+	}
+	var q dto.SettlementListQuery
+	if err := c.ShouldBindQuery(&q); err != nil {
+		validationFail(c, "Parameter tidak valid.")
+		return
+	}
+	f, ok := entryFilter(c, q)
+	if !ok {
+		return
+	}
+	filename := fmt.Sprintf("riwayat-saldo-%s.csv", businesstime.DayOf(time.Now()).Format("20060102"))
+	started := false
+	err := h.svc.ExportEntriesCSV(c.Request.Context(), orgID, f, c.Writer, func(total int64) {
+		started = true
+		c.Header("Content-Type", "text/csv; charset=utf-8")
+		c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+		c.Header("X-Total-Count", strconv.FormatInt(total, 10))
+		c.Header("Cache-Control", "no-store")
+		c.Status(http.StatusOK)
+		c.Writer.WriteHeaderNow()
+	})
+	if err == nil {
+		return
+	}
+	if !started {
+		failSettlement(c, err)
+		return
+	}
+	// Header sudah terkirim: tidak bisa mengganti status. Hentikan agar klien tidak menerima
+	// file terpotong yang terlihat lengkap.
+	slog.WarnContext(c.Request.Context(), "receivable: settlement export aborted mid-stream", "error", err.Error())
+	panic(http.ErrAbortHandler)
+}
+
+// entryFilter mengubah tanggal bisnis WIB (YYYY-MM-DD, inklusif) menjadi rentang instan UTC [from, to+1 hari).
+func entryFilter(c *gin.Context, q dto.SettlementListQuery) (service.SettlementEntryFilter, bool) {
+	f := service.SettlementEntryFilter{Kind: q.Kind, Search: q.Search}
+	for _, d := range []struct {
+		raw    string
+		target *time.Time
+		next   bool
+	}{{q.From, &f.From, false}, {q.To, &f.To, true}} {
+		raw := strings.TrimSpace(d.raw)
+		if raw == "" {
+			continue
+		}
+		day, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			validationFail(c, "Tanggal harus berformat YYYY-MM-DD.")
+			return f, false
+		}
+		if d.next {
+			day = day.AddDate(0, 0, 1)
+		}
+		*d.target = businesstime.DayStartUTC(day)
+	}
+	return f, true
 }
 
 // ownOrganizationID: satu-satunya sumber org untuk /app/settlement adalah konteks tenant terverifikasi.
@@ -183,6 +264,8 @@ func failSettlement(c *gin.Context, err error) {
 		corehttp.Fail(c, coreerrors.New("ADJUSTMENT_BELOW_ZERO", "Penyesuaian tidak boleh membuat sisa saldo di bawah nol.", http.StatusUnprocessableEntity))
 	case errors.Is(err, service.ErrAdjustmentNoteRequired):
 		validationFail(c, "Catatan wajib diisi untuk penyesuaian.")
+	case errors.Is(err, service.ErrInvalidSettlementFilter):
+		validationFail(c, "Filter tidak valid: jenis harus payment/settlement/adjustment, tanggal awal tidak boleh setelah tanggal akhir, kata kunci maksimal 100 karakter.")
 	case errors.Is(err, service.ErrInvalidSettlementEntry):
 		validationFail(c, "Jenis harus settlement/adjustment, jumlah desimal maksimal 2 digit (tidak nol; negatif hanya untuk adjustment), catatan maksimal 500 karakter.")
 	case errors.Is(err, service.ErrPayoutAccountNotVerified):

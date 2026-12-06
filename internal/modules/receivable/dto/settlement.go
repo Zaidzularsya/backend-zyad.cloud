@@ -50,6 +50,36 @@ type SettlementListQuery struct {
 	Search  string `form:"search"`
 	Page    int    `form:"page"`
 	PerPage int    `form:"per_page"`
+	// Kind: payment|settlement|adjustment (kosong = semua). From/To: tanggal bisnis WIB
+	// YYYY-MM-DD, keduanya inklusif.
+	Kind string `form:"kind"`
+	From string `form:"from"`
+	To   string `form:"to"`
+}
+
+// SettlementOwnBalanceResponse: saldo owner + ringkasan aktivitas (aditif terhadap SettlementBalanceResponse).
+type SettlementOwnBalanceResponse struct {
+	SettlementBalanceResponse
+	PaymentCount    int64                        `json:"payment_count"`
+	SettlementCount int64                        `json:"settlement_count"`
+	LastSettlement  *SettlementLastSettlementDTO `json:"last_settlement"`
+}
+
+type SettlementLastSettlementDTO struct {
+	Amount     string    `json:"amount"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+func SettlementOwnBalanceFromService(b service.SettlementBalance, a service.SettlementActivity) SettlementOwnBalanceResponse {
+	out := SettlementOwnBalanceResponse{
+		SettlementBalanceResponse: SettlementBalanceFromService(b),
+		PaymentCount:              a.PaymentCount,
+		SettlementCount:           a.SettlementCount,
+	}
+	if a.LastSettlement != nil {
+		out.LastSettlement = &SettlementLastSettlementDTO{Amount: a.LastSettlement.Amount, OccurredAt: a.LastSettlement.OccurredAt}
+	}
+	return out
 }
 
 func SettlementBalanceFromService(b service.SettlementBalance) SettlementBalanceResponse {
