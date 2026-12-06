@@ -39,6 +39,8 @@ type assetRepoStub struct {
 	getErr       error
 	deleteCalled bool
 	deleteErr    error
+	// deleteKey adalah storage_key yang dikembalikan repository.Delete.
+	deleteKey    string
 	sumSizeBytes int64
 	sumSizeErr   error
 
@@ -101,9 +103,9 @@ func (s *assetRepoStub) List(context.Context, coretenant.Scope) ([]domain.AssetO
 	return nil, nil
 }
 
-func (s *assetRepoStub) Delete(context.Context, coretenant.Scope, string) error {
+func (s *assetRepoStub) Delete(context.Context, coretenant.Scope, string) (string, error) {
 	s.deleteCalled = true
-	return s.deleteErr
+	return s.deleteKey, s.deleteErr
 }
 
 func (s *assetRepoStub) SumSizeBytes(context.Context, coretenant.Scope) (int64, error) {
@@ -351,7 +353,7 @@ func TestUploadObject_AcceptsExpandedTypes(t *testing.T) {
 		"SCAN.PDF":   "application/pdf",
 	}
 	for name, want := range cases {
-		repo, store, err := uploadWith(t, UploadObjectParams{Filename: name, MimeType: "application/octet-stream"})
+		repo, store, err := uploadWith(t, UploadObjectParams{Filename: name, MimeType: "application/octet-stream", ExpandedTypes: true})
 		if err != nil {
 			t.Fatalf("%s: error = %v", name, err)
 		}
@@ -367,7 +369,7 @@ func TestUploadObject_AcceptsExpandedTypes(t *testing.T) {
 func TestUploadObject_RejectsSvgHtmlExe(t *testing.T) {
 	for _, name := range []string{"a.svg", "a.html", "a.js", "a.exe"} {
 		// Header palsu image/png tidak boleh meloloskan ekstensi terlarang.
-		repo, store, err := uploadWith(t, UploadObjectParams{Filename: name, MimeType: "image/png"})
+		repo, store, err := uploadWith(t, UploadObjectParams{Filename: name, MimeType: "image/png", ExpandedTypes: true})
 		if !errors.Is(err, ErrInvalidMimeType) {
 			t.Fatalf("%s: error = %v, want ErrInvalidMimeType", name, err)
 		}
@@ -378,7 +380,7 @@ func TestUploadObject_RejectsSvgHtmlExe(t *testing.T) {
 }
 
 func TestUploadObject_RejectsNoExtension(t *testing.T) {
-	_, _, err := uploadWith(t, UploadObjectParams{Filename: "README", MimeType: "application/pdf"})
+	_, _, err := uploadWith(t, UploadObjectParams{Filename: "README", MimeType: "application/pdf", ExpandedTypes: true})
 	if !errors.Is(err, ErrInvalidMimeType) {
 		t.Fatalf("error = %v, want ErrInvalidMimeType", err)
 	}
@@ -402,13 +404,84 @@ func TestUploadObject_RejectsEmptyFile(t *testing.T) {
 	store := &objectStoragePutStub{}
 	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(store))
 	_, err := svc.UploadObject(context.Background(), mustAssetScope(t), UploadObjectParams{
-		Filename: "empty.pdf", MimeType: "application/pdf", SizeBytes: 0,
+		Filename: "empty.pdf", MimeType: "application/pdf", SizeBytes: 0, ExpandedTypes: true,
 	}, bytes.NewReader(nil))
 	if !errors.Is(err, ErrEmptyFile) {
 		t.Fatalf("error = %v, want ErrEmptyFile", err)
 	}
 	if repo.createCalled || store.putCalled {
 		t.Fatal("must not reach storage/repo")
+	}
+}
+
+// Jalur legacy (CRM, dll): tanpa ExpandedTypes, hanya JPG/PNG/WEBP/PDF dari header MIME.
+func TestUploadObject_LegacyPathKeepsFourTypesFromHeader(t *testing.T) {
+	for _, name := range []string{"clip.mp4", "pack.zip", "sheet.xlsx", "song.mp3"} {
+		mime := map[string]string{"clip.mp4": "video/mp4", "pack.zip": "application/zip",
+			"sheet.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "song.mp3": "audio/mpeg"}[name]
+		repo, store, err := uploadWith(t, UploadObjectParams{Filename: name, MimeType: mime})
+		if !errors.Is(err, ErrInvalidMimeType) {
+			t.Fatalf("%s: error = %v, want ErrInvalidMimeType", name, err)
+		}
+		if repo.createCalled || store.putCalled {
+			t.Fatalf("%s: must not reach storage/repo", name)
+		}
+	}
+	// Tanpa ekstensi tetap lolos selama header MIME-nya image/jpeg.
+	repo, _, err := uploadWith(t, UploadObjectParams{Filename: "camera-upload", MimeType: "image/jpeg"})
+	if err != nil {
+		t.Fatalf("extensionless image/jpeg: error = %v, want nil", err)
+	}
+	if repo.createParams.MimeType != "image/jpeg" {
+		t.Fatalf("mime = %q, want image/jpeg", repo.createParams.MimeType)
+	}
+	// Nama file tidak dipercaya di jalur legacy: header menentukan.
+	if _, _, err := uploadWith(t, UploadObjectParams{Filename: "x.pdf", MimeType: "application/zip"}); !errors.Is(err, ErrInvalidMimeType) {
+		t.Fatalf("zip header: error = %v, want ErrInvalidMimeType", err)
+	}
+}
+
+func TestUploadObject_LegacyPathRejectsEmptyFile(t *testing.T) {
+	svc := NewAssetService(&assetRepoStub{}, &landingMediaSumStub{}, WithAssetObjectStorage(&objectStoragePutStub{}))
+	_, err := svc.UploadObject(context.Background(), mustAssetScope(t), UploadObjectParams{
+		Filename: "a.png", MimeType: "image/png", SizeBytes: 0,
+	}, bytes.NewReader(nil))
+	if !errors.Is(err, ErrEmptyFile) {
+		t.Fatalf("error = %v, want ErrEmptyFile", err)
+	}
+}
+
+func TestUploadObject_ReturnsDecoratedObject(t *testing.T) {
+	repo := &assetRepoStub{createResult: domain.AssetObject{
+		ID: "a1", StorageKey: "organizations/o/public/x.png", MimeType: "image/png",
+		Class: domain.ObjectClassPublic, Label: "crm_lead:1",
+	}}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(&objectStoragePutStub{}),
+		WithAssetPublicBaseURL(" https://cdn.test/ "))
+	got, err := svc.UploadObject(context.Background(), mustAssetScope(t), UploadObjectParams{
+		Filename: "x.png", MimeType: "image/png", SizeBytes: 10, Class: domain.ObjectClassPublic, ExpandedTypes: true,
+	}, bytes.NewReader(make([]byte, 10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Category != domain.CategoryImage || got.Origin != domain.OriginCRMLead ||
+		got.PublicURL != "https://cdn.test/public/media/organizations/o/public/x.png" {
+		t.Fatalf("not decorated: %+v", got)
+	}
+}
+
+func TestDeleteObject_RemovesKeyReturnedByRepositoryDelete(t *testing.T) {
+	repo := &assetRepoStub{
+		getResult: domain.AssetObject{ID: "a1", StorageKey: "K_old"},
+		deleteKey: "K_new",
+	}
+	store := &objectStorageMoveStub{}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(store))
+	if err := svc.DeleteObject(context.Background(), mustAssetScope(t), "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(store.deleteKeys, []string{"K_new"}) {
+		t.Fatalf("storage delete keys = %v, want [K_new]", store.deleteKeys)
 	}
 }
 
@@ -591,12 +664,14 @@ func TestDownloadURLAs_UsesNamedPresignerWhenAvailable(t *testing.T) {
 	if res.DownloadURL != "https://named.test/x" || st.gotName != "Laporan Q3.pdf" || !st.gotInline || st.gotKey != key {
 		t.Fatalf("res=%+v stub=%+v", res, st)
 	}
-	// DownloadURL lama = attachment bernama.
-	if _, err := svc.DownloadURL(context.Background(), mustAssetScope(t), "a1"); err != nil {
+	// DownloadURL (dipakai CRM/email) = presign polos, tanpa Content-Disposition paksa.
+	st.gotName, st.gotInline = "", false
+	res, err = svc.DownloadURL(context.Background(), mustAssetScope(t), "a1")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if st.gotInline {
-		t.Fatal("DownloadURL must use attachment")
+	if res.DownloadURL != "https://plain.test/x" || st.gotName != "" {
+		t.Fatalf("DownloadURL must be plain presign: res=%+v name=%q", res, st.gotName)
 	}
 }
 
@@ -836,6 +911,9 @@ func TestChangeAccess_RevertsWhenOldPublicKeyDeleteFails(t *testing.T) {
 	if !errors.Is(err, ErrStorageDeleteFailed) || !errors.Is(err, delErr) {
 		t.Fatalf("err = %v, want ErrStorageDeleteFailed wrapping %v", err, delErr)
 	}
+	if errors.Is(err, ErrAccessStateUncertain) {
+		t.Fatal("clean revert must not be reported as uncertain state")
+	}
 	newKey := store.putKeys[0]
 	if len(repo.updateLocationCalls) != 2 {
 		t.Fatalf("UpdateLocation calls = %+v, want 2 (move + revert)", repo.updateLocationCalls)
@@ -894,8 +972,8 @@ func TestChangeAccess_RevertFailureKeepsNewKey(t *testing.T) {
 	revertErr := errors.New("db down")
 	repo.updateLocationErrs = []error{nil, revertErr}
 	_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPrivate)
-	if !errors.Is(err, ErrStorageDeleteFailed) || !errors.Is(err, revertErr) {
-		t.Fatalf("err = %v, want ErrStorageDeleteFailed and revert error", err)
+	if !errors.Is(err, ErrStorageDeleteFailed) || !errors.Is(err, revertErr) || !errors.Is(err, ErrAccessStateUncertain) {
+		t.Fatalf("err = %v, want ErrStorageDeleteFailed, ErrAccessStateUncertain and revert error", err)
 	}
 	// Row tetap menunjuk key baru, jadi key baru tidak boleh dihapus.
 	if !reflect.DeepEqual(store.deleteKeys, []string{old.StorageKey}) {

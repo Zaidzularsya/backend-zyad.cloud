@@ -286,27 +286,26 @@ func (r *assetRepository) UpdateLocation(ctx context.Context, scope coretenant.S
 	})
 }
 
-func (r *assetRepository) Delete(ctx context.Context, scope coretenant.Scope, id string) error {
+func (r *assetRepository) Delete(ctx context.Context, scope coretenant.Scope, id string) (string, error) {
 	if !scope.IsValid() {
-		return coretenant.ErrInvalidScope
+		return "", coretenant.ErrInvalidScope
 	}
 
 	query := `
 		UPDATE asset_objects
 		SET deleted_at = NOW()
 		WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
+		RETURNING storage_key
 	`
 
-	return r.withTx(ctx, scope, func(tx pgx.Tx) error {
-		cmdTag, err := tx.Exec(ctx, query, id, scope.OrganizationID())
-		if err != nil {
-			return err
-		}
-		if cmdTag.RowsAffected() == 0 {
-			return pgx.ErrNoRows
-		}
-		return nil
+	var storageKey string
+	err := r.withTx(ctx, scope, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, query, id, scope.OrganizationID()).Scan(&storageKey)
 	})
+	if err != nil {
+		return "", err
+	}
+	return storageKey, nil
 }
 
 func (r *assetRepository) SumSizeBytes(ctx context.Context, scope coretenant.Scope) (int64, error) {

@@ -113,4 +113,16 @@ func TestAssetRepositoryListPageAndUpdateLocation(t *testing.T) {
 	if err := r.UpdateLocation(ctx, scope, missing, domain.ObjectClassPublic, "x", "y"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("UpdateLocation missing = %v, want ErrNoRows", err)
 	}
+
+	// Delete harus mengembalikan key yang dimiliki row saat ini (hasil pemindahan di atas).
+	deletedKey, err := r.Delete(ctx, scope, ids["b.pdf"])
+	if err != nil || deletedKey != "k/new" {
+		t.Fatalf("Delete = %q err=%v, want k/new", deletedKey, err)
+	}
+	if _, err := r.Delete(ctx, scope, ids["b.pdf"]); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("second Delete = %v, want ErrNoRows", err)
+	}
+	if _, err := r.Get(ctx, scope, ids["b.pdf"]); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("Get after Delete = %v, want ErrNoRows", err)
+	}
 }

@@ -30,7 +30,10 @@ type AssetRepository interface {
 	// dua pemindahan bersamaan tidak meninggalkan object yatim);
 	// pgx.ErrNoRows bila object tidak ada atau key sudah berubah.
 	UpdateLocation(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass, storageKey, expectedOldKey string) error
-	Delete(context.Context, coretenant.Scope, string) error
+	// Delete soft-delete dan mengembalikan storage_key milik row saat itu (bukan
+	// hasil Get sebelumnya) agar file yang dihapus dari storage pasti yang benar;
+	// pgx.ErrNoRows bila object tidak ada / sudah dihapus.
+	Delete(context.Context, coretenant.Scope, string) (string, error)
 	// SumSizeBytes menjumlahkan size_bytes semua object aktif (belum dihapus)
 	// milik organization — dipakai untuk hitung total pemakaian storage tenant.
 	SumSizeBytes(context.Context, coretenant.Scope) (int64, error)

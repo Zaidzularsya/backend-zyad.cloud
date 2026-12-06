@@ -125,6 +125,8 @@ func failAttachmentError(c *gin.Context, err error) {
 		corehttp.Fail(c, coreerrors.New("STORAGE_QUOTA_EXCEEDED", "kuota storage tenant sudah penuh", http.StatusConflict))
 	case errors.Is(err, assetservice.ErrInvalidMimeType):
 		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "tipe file tidak didukung (hanya JPG, PNG, WEBP, PDF)", http.StatusBadRequest))
+	case errors.Is(err, assetservice.ErrEmptyFile):
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "file tidak boleh kosong", http.StatusBadRequest))
 	case errors.Is(err, assetservice.ErrFileTooLarge):
 		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "ukuran file maksimal 10MB", http.StatusBadRequest))
 	case errors.Is(err, assetservice.ErrStorageRequired):

@@ -38,6 +38,7 @@ func TestFailAssetStorageError_Mapping(t *testing.T) {
 		{"cleanup failed", errors.Join(service.ErrStorageDeleteFailed, errors.New("s3 down")), 502, "STORAGE_CLEANUP_FAILED"},
 		// Urutan: ErrStorageDeleteFailed harus menang atas ErrNoRows.
 		{"cleanup failed wrapping no rows", errors.Join(service.ErrStorageDeleteFailed, pgx.ErrNoRows), 502, "STORAGE_CLEANUP_FAILED"},
+		{"cleanup failed uncertain", errors.Join(service.ErrStorageDeleteFailed, service.ErrAccessStateUncertain, errors.New("db down")), 502, "STORAGE_CLEANUP_FAILED"},
 		{"quota", service.ErrQuotaExceeded, 409, "STORAGE_QUOTA_EXCEEDED"},
 	}
 	for _, tt := range tests {
@@ -115,5 +116,39 @@ func TestChangeAccess_BodyValidation(t *testing.T) {
 	rec := patchRequest(t, svc, `{"class":"public"}`)
 	if rec.Code != http.StatusOK || svc.changeCalls != 1 || svc.changeClass != domain.ObjectClassPublic {
 		t.Fatalf("status = %d calls = %d class = %q", rec.Code, svc.changeCalls, svc.changeClass)
+	}
+}
+
+func messageFor(t *testing.T, err error) string {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	failAssetStorageError(c, err)
+	var body struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Message
+}
+
+func TestFailAssetStorageError_CleanVsUncertainMessage(t *testing.T) {
+	clean := messageFor(t, errors.Join(service.ErrStorageDeleteFailed, errors.New("s3 down")))
+	if !strings.Contains(clean, "akses file tidak diubah") {
+		t.Fatalf("clean revert message = %q", clean)
+	}
+	uncertain := messageFor(t, errors.Join(service.ErrStorageDeleteFailed, service.ErrAccessStateUncertain))
+	if strings.Contains(uncertain, "tidak diubah") || !strings.Contains(uncertain, "mungkin berubah sebagian") {
+		t.Fatalf("uncertain message = %q", uncertain)
+	}
+}
+
+func TestBuildListMeta_UsesServiceNormalizedPaging(t *testing.T) {
+	m := buildListMeta(service.ListPageResult{Total: 61, Page: 2, PerPage: 30})
+	if m.Page != 2 || m.PerPage != 30 || m.Total != 61 || m.TotalPages != 3 {
+		t.Fatalf("meta = %+v", m)
 	}
 }

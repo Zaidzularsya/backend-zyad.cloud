@@ -37,6 +37,9 @@ var (
 	// ErrAccessChangeConflict: compare-and-swap UpdateLocation meleset karena
 	// request lain sudah memindahkan/menghapus object yang sama.
 	ErrAccessChangeConflict = errors.New("access change conflicts with a concurrent change")
+	// ErrAccessStateUncertain: object public lama gagal dihapus DAN row gagal
+	// dikembalikan, jadi status akses file tidak pasti (butuh pembersihan manual).
+	ErrAccessStateUncertain = errors.New("access state uncertain after failed revert")
 )
 
 // MaxObjectSizeBytes: batas per-file. Sama seperti landing media untuk saat
@@ -50,6 +53,15 @@ const assetStorageNamespace = "tenant-storage"
 // lokal, bukan enum terpusat; lihat "users.invite_user" di membership_service.go).
 const featureStorageMaxBytes = "storage.max_bytes"
 const storageLimitKeyBytes = "limit"
+
+// legacyObjectMimeTypes: daftar default untuk pemanggil yang tidak opt-in ke
+// ExpandedTypes (mis. lampiran CRM), dicocokkan ke MIME dari header.
+var legacyObjectMimeTypes = map[string]bool{
+	"image/jpeg":      true,
+	"image/png":       true,
+	"image/webp":      true,
+	"application/pdf": true,
+}
 
 type assetService struct {
 	assetRepo         repository.AssetRepository
@@ -83,7 +95,7 @@ func WithAssetLogger(logger *slog.Logger) AssetServiceOption {
 // WithAssetPublicBaseURL mengisi basis URL untuk PublicURL item berkelas public.
 func WithAssetPublicBaseURL(baseURL string) AssetServiceOption {
 	return func(s *assetService) {
-		s.publicBaseURL = strings.TrimRight(baseURL, "/")
+		s.publicBaseURL = strings.TrimSuffix(strings.TrimSpace(baseURL), "/")
 	}
 }
 
@@ -123,12 +135,19 @@ func (s *assetService) UploadObject(
 		if params.SizeBytes <= 0 {
 			return domain.AssetObject{}, ErrEmptyFile
 		}
-		// Header MIME dari browser tidak dipercaya; tipe ditentukan ekstensi.
-		derived, ok := domain.MimeForFilename(params.Filename)
-		if !ok {
-			return domain.AssetObject{}, ErrInvalidMimeType
+		if params.ExpandedTypes {
+			// Header MIME dari browser tidak dipercaya; tipe ditentukan ekstensi.
+			derived, ok := domain.MimeForFilename(params.Filename)
+			if !ok {
+				return domain.AssetObject{}, ErrInvalidMimeType
+			}
+			mimeLower = derived
+		} else {
+			mimeLower = strings.ToLower(params.MimeType)
+			if !legacyObjectMimeTypes[mimeLower] {
+				return domain.AssetObject{}, ErrInvalidMimeType
+			}
 		}
-		mimeLower = derived
 	}
 	if s.objectStorage == nil {
 		return domain.AssetObject{}, ErrStorageRequired
@@ -176,7 +195,7 @@ func (s *assetService) UploadObject(
 		_ = s.objectStorage.Delete(ctx, key)
 		return domain.AssetObject{}, err
 	}
-	return object, nil
+	return s.decorate(object), nil
 }
 
 func (s *assetService) ListObjects(ctx context.Context, scope coretenant.Scope) ([]domain.AssetObject, error) {
@@ -226,7 +245,7 @@ func (s *assetService) ListObjectsPage(ctx context.Context, scope coretenant.Sco
 	for i := range objects {
 		objects[i] = s.decorate(objects[i])
 	}
-	return ListPageResult{Items: objects, Total: total}, nil
+	return ListPageResult{Items: objects, Total: total, Page: page, PerPage: perPage}, nil
 }
 
 // decorate mengisi field turunan (bukan kolom DB). PublicURL hanya untuk class
@@ -241,24 +260,43 @@ func (s *assetService) decorate(o domain.AssetObject) domain.AssetObject {
 }
 
 func (s *assetService) DeleteObject(ctx context.Context, scope coretenant.Scope, id string) error {
-	object, err := s.assetRepo.Get(ctx, scope, id)
+	// Get memastikan object ada & milik tenant sebelum soft-delete.
+	if _, err := s.assetRepo.Get(ctx, scope, id); err != nil {
+		return err
+	}
+	// Key yang dihapus dari storage adalah key milik row saat soft-delete,
+	// bukan hasil Get: ChangeAccess bersamaan bisa memindahkan key di antaranya.
+	deletedKey, err := s.assetRepo.Delete(ctx, scope, id)
 	if err != nil {
 		return err
 	}
-	if err := s.assetRepo.Delete(ctx, scope, id); err != nil {
-		return err
-	}
-	if s.objectStorage != nil && object.StorageKey != "" {
+	if s.objectStorage != nil && deletedKey != "" {
 		// Best-effort: row sudah terhapus, file yatim tidak fatal.
-		_ = s.objectStorage.Delete(ctx, object.StorageKey)
+		_ = s.objectStorage.Delete(ctx, deletedKey)
 	}
 	return nil
 }
 
-// DownloadURL tetap tanpa parameter tambahan karena interface modul lain
-// mencerminkan signature ini.
+// DownloadURL: presign polos tanpa memaksa Content-Disposition. Dipakai modul
+// lain (CRM, email) yang perilakunya tidak boleh berubah; hanya handler
+// Storage > Files yang memakai DownloadURLAs.
 func (s *assetService) DownloadURL(ctx context.Context, scope coretenant.Scope, id string) (DownloadResult, error) {
-	return s.DownloadURLAs(ctx, scope, id, DispositionAttachment)
+	object, err := s.assetRepo.Get(ctx, scope, id)
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	if s.objectStorage == nil {
+		return DownloadResult{}, ErrStorageRequired
+	}
+	presigner, ok := s.objectStorage.(storage.PresignedStorage)
+	if !ok {
+		return DownloadResult{}, storage.ErrPresignUnsupported
+	}
+	presigned, err := presigner.PresignGet(ctx, object.StorageKey)
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	return downloadResult(object.StorageKey, presigned), nil
 }
 
 func (s *assetService) DownloadURLAs(ctx context.Context, scope coretenant.Scope, id string, d Disposition) (DownloadResult, error) {
@@ -280,12 +318,16 @@ func (s *assetService) DownloadURLAs(ctx context.Context, scope coretenant.Scope
 	if err != nil {
 		return DownloadResult{}, err
 	}
+	return downloadResult(object.StorageKey, presigned), nil
+}
+
+func downloadResult(key string, presigned storage.PresignedResult) DownloadResult {
 	return DownloadResult{
-		ObjectKey:   object.StorageKey,
+		ObjectKey:   key,
 		DownloadURL: presigned.URL,
 		Method:      presigned.Method,
 		ExpiresAt:   presigned.ExpiresAt,
-	}, nil
+	}
 }
 
 func (s *assetService) GetUsage(ctx context.Context, scope coretenant.Scope) (StorageUsage, error) {
@@ -580,7 +622,7 @@ func (s *assetService) revertLocation(ctx context.Context, scope coretenant.Scop
 		s.logger.Error("asset: gagal revert lokasi setelah object public lama gagal dihapus",
 			"object_id", id, "old_storage_key", oldKey, "new_storage_key", newKey,
 			"delete_error", delErr, "error", err)
-		return errors.Join(ErrStorageDeleteFailed, delErr, err)
+		return errors.Join(ErrStorageDeleteFailed, ErrAccessStateUncertain, delErr, err)
 	}
 	s.cleanupDelete(ctx, id, newKey)
 	return errors.Join(ErrStorageDeleteFailed, delErr)

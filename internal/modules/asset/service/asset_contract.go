@@ -21,6 +21,12 @@ type UploadObjectParams struct {
 	// domain.MimeForFilename) untuk pemanggil yang butuh tipe lain, mis.
 	// lampiran email. Key lowercase; nil = daftar default.
 	AllowedMimeTypes map[string]bool
+	// ExpandedTypes (opt-in) memakai daftar tipe luas berbasis ekstensi
+	// (domain.MimeForFilename) alih-alih daftar lama JPG/PNG/WEBP/PDF berbasis
+	// header. Hanya endpoint unggah Storage > Files yang menyalakannya; lampiran
+	// CRM, email, quotation, dan invoice tetap memakai daftar lama. Diabaikan
+	// bila AllowedMimeTypes terisi.
+	ExpandedTypes bool
 }
 
 type DownloadResult struct {
@@ -67,6 +73,9 @@ type ListObjectsParams struct {
 type ListPageResult struct {
 	Items []domain.AssetObject
 	Total int64
+	// Page/PerPage adalah nilai yang benar-benar dipakai setelah normalisasi.
+	Page    int
+	PerPage int
 }
 
 // Disposition menentukan apakah unduhan disimpan (attachment) atau ditampilkan

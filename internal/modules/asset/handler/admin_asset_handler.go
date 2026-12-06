@@ -26,25 +26,9 @@ type listMeta struct {
 	TotalPages int   `json:"total_pages"`
 }
 
-// defaultPerPage/maxPerPage mencerminkan normalisasi service, dipakai untuk
-// meta saja; service tetap pemilik aturannya.
-const (
-	metaDefaultPerPage = 30
-	metaMaxPerPage     = 100
-)
-
-func buildListMeta(page, perPage int, total int64) listMeta {
-	if page < 1 {
-		page = 1
-	}
-	if perPage <= 0 {
-		perPage = metaDefaultPerPage
-	}
-	if perPage > metaMaxPerPage {
-		perPage = metaMaxPerPage
-	}
-	totalPages := int((total + int64(perPage) - 1) / int64(perPage))
-	return listMeta{Page: page, PerPage: perPage, Total: total, TotalPages: totalPages}
+func buildListMeta(result service.ListPageResult) listMeta {
+	totalPages := int((result.Total + int64(result.PerPage) - 1) / int64(result.PerPage))
+	return listMeta{Page: result.Page, PerPage: result.PerPage, Total: result.Total, TotalPages: totalPages}
 }
 
 type AdminAssetHandler struct {
@@ -85,7 +69,7 @@ func (h *AdminAssetHandler) List(c *gin.Context) {
 		if items == nil {
 			items = []domain.AssetObject{}
 		}
-		response.JSON(c, http.StatusOK, "success", items, buildListMeta(params.Page, params.PerPage, result.Total))
+		response.JSON(c, http.StatusOK, "success", items, buildListMeta(result))
 		return
 	}
 
@@ -171,6 +155,8 @@ func (h *AdminAssetHandler) Upload(c *gin.Context) {
 		Class:     class,
 		Label:     c.PostForm("label"),
 		CreatedBy: userID,
+		// Hanya endpoint ini yang boleh memakai daftar tipe luas.
+		ExpandedTypes: true,
 	}
 
 	file, err := fileHeader.Open()
@@ -245,6 +231,8 @@ func (h *AdminAssetHandler) Delete(c *gin.Context) {
 func failAssetStorageError(c *gin.Context, err error) {
 	switch {
 	// Wajib paling atas: error revert yang gagal bisa membungkus ErrStorageDeleteFailed sekaligus pgx.ErrNoRows.
+	case errors.Is(err, service.ErrAccessStateUncertain):
+		corehttp.Fail(c, coreerrors.New("STORAGE_CLEANUP_FAILED", "Akses file mungkin berubah sebagian. Muat ulang daftar file dan coba lagi.", http.StatusBadGateway))
 	case errors.Is(err, service.ErrStorageDeleteFailed):
 		corehttp.Fail(c, coreerrors.New("STORAGE_CLEANUP_FAILED", "akses file tidak diubah karena penyimpanan gagal diperbarui, coba lagi", http.StatusBadGateway))
 	case errors.Is(err, service.ErrAccessChangeConflict):
