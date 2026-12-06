@@ -542,3 +542,67 @@ func TestListObjectsPage_PublicURLOnlyForPublicClass(t *testing.T) {
 		t.Fatalf("private item must not have PublicURL, got %q", got.Items[1].PublicURL)
 	}
 }
+
+type presignPlainStub struct {
+	objectStoragePutStub
+	gotKey string
+}
+
+func (s *presignPlainStub) PresignPut(context.Context, string, string, int64) (storage.PresignedResult, error) {
+	return storage.PresignedResult{}, nil
+}
+
+func (s *presignPlainStub) PresignGet(_ context.Context, key string) (storage.PresignedResult, error) {
+	s.gotKey = key
+	return storage.PresignedResult{URL: "https://plain.test/x", Method: "GET"}, nil
+}
+
+type presignNamedStub struct {
+	presignPlainStub
+	gotName   string
+	gotInline bool
+}
+
+func (s *presignNamedStub) PresignGetAs(_ context.Context, key, filename string, inline bool) (storage.PresignedResult, error) {
+	s.gotKey, s.gotName, s.gotInline = key, filename, inline
+	return storage.PresignedResult{URL: "https://named.test/x", Method: "GET"}, nil
+}
+
+func TestDownloadURLAs_UsesNamedPresignerWhenAvailable(t *testing.T) {
+	key := "organizations/" + assetServiceOrganizationID + "/private/tenant-storage/q.pdf"
+	repo := &assetRepoStub{getResult: domain.AssetObject{ID: "a1", StorageKey: key, Filename: "Laporan Q3.pdf"}}
+	st := &presignNamedStub{}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(st))
+
+	res, err := svc.DownloadURLAs(context.Background(), mustAssetScope(t), "a1", DispositionInline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DownloadURL != "https://named.test/x" || st.gotName != "Laporan Q3.pdf" || !st.gotInline || st.gotKey != key {
+		t.Fatalf("res=%+v stub=%+v", res, st)
+	}
+	// DownloadURL lama = attachment bernama.
+	if _, err := svc.DownloadURL(context.Background(), mustAssetScope(t), "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if st.gotInline {
+		t.Fatal("DownloadURL must use attachment")
+	}
+}
+
+func TestDownloadURL_FallsBackToPlainPresign(t *testing.T) {
+	repo := &assetRepoStub{getResult: domain.AssetObject{ID: "a1", StorageKey: "k", Filename: "f.pdf"}}
+	st := &presignPlainStub{}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(st))
+	res, err := svc.DownloadURL(context.Background(), mustAssetScope(t), "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DownloadURL != "https://plain.test/x" || st.gotKey != "k" {
+		t.Fatalf("res=%+v", res)
+	}
+	svc2 := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(&objectStoragePutStub{}))
+	if _, err := svc2.DownloadURL(context.Background(), mustAssetScope(t), "a1"); !errors.Is(err, storage.ErrPresignUnsupported) {
+		t.Fatalf("err = %v", err)
+	}
+}

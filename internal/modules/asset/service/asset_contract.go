@@ -69,6 +69,15 @@ type ListPageResult struct {
 	Total int64
 }
 
+// Disposition menentukan apakah unduhan disimpan (attachment) atau ditampilkan
+// di browser (inline, mis. pratinjau).
+type Disposition string
+
+const (
+	DispositionAttachment Disposition = "attachment"
+	DispositionInline     Disposition = "inline"
+)
+
 type AssetService interface {
 	UploadObject(ctx context.Context, scope coretenant.Scope, params UploadObjectParams, content io.Reader) (domain.AssetObject, error)
 	ListObjects(ctx context.Context, scope coretenant.Scope) ([]domain.AssetObject, error)
@@ -76,6 +85,7 @@ type AssetService interface {
 	ListObjectsPage(ctx context.Context, scope coretenant.Scope, params ListObjectsParams) (ListPageResult, error)
 	DeleteObject(ctx context.Context, scope coretenant.Scope, id string) error
 	DownloadURL(ctx context.Context, scope coretenant.Scope, id string) (DownloadResult, error)
+	DownloadURLAs(ctx context.Context, scope coretenant.Scope, id string, d Disposition) (DownloadResult, error)
 	// GetUsage menjumlahkan pemakaian storage tenant gabungan (asset_objects +
 	// landing_media_assets) dan, kalau tersedia, limit kuotanya.
 	GetUsage(ctx context.Context, scope coretenant.Scope) (StorageUsage, error)

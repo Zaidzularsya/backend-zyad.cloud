@@ -244,7 +244,13 @@ func (s *assetService) DeleteObject(ctx context.Context, scope coretenant.Scope,
 	return nil
 }
 
+// DownloadURL tetap tanpa parameter tambahan karena interface modul lain
+// mencerminkan signature ini.
 func (s *assetService) DownloadURL(ctx context.Context, scope coretenant.Scope, id string) (DownloadResult, error) {
+	return s.DownloadURLAs(ctx, scope, id, DispositionAttachment)
+}
+
+func (s *assetService) DownloadURLAs(ctx context.Context, scope coretenant.Scope, id string, d Disposition) (DownloadResult, error) {
 	object, err := s.assetRepo.Get(ctx, scope, id)
 	if err != nil {
 		return DownloadResult{}, err
@@ -252,11 +258,14 @@ func (s *assetService) DownloadURL(ctx context.Context, scope coretenant.Scope, 
 	if s.objectStorage == nil {
 		return DownloadResult{}, ErrStorageRequired
 	}
-	presigner, ok := s.objectStorage.(storage.PresignedStorage)
-	if !ok {
+	var presigned storage.PresignedResult
+	if named, ok := s.objectStorage.(storage.NamedPresigner); ok {
+		presigned, err = named.PresignGetAs(ctx, object.StorageKey, object.Filename, d == DispositionInline)
+	} else if presigner, ok := s.objectStorage.(storage.PresignedStorage); ok {
+		presigned, err = presigner.PresignGet(ctx, object.StorageKey)
+	} else {
 		return DownloadResult{}, storage.ErrPresignUnsupported
 	}
-	presigned, err := presigner.PresignGet(ctx, object.StorageKey)
 	if err != nil {
 		return DownloadResult{}, err
 	}

@@ -143,3 +143,62 @@ func TestS3ProviderCopy(t *testing.T) {
 		t.Fatalf("Copy unsafe = %v", err)
 	}
 }
+
+func TestContentDisposition(t *testing.T) {
+	cases := []struct {
+		name     string
+		inline   bool
+		filename string
+		want     string
+	}{
+		{"attachment unicode+quotes", false, `laporan "Q3"; final é.pdf`,
+			`attachment; filename="laporan _Q3__ final _.pdf"; filename*=UTF-8''laporan%20%22Q3%22%3B%20final%20%C3%A9.pdf`},
+		{"inline plain", true, "a-b_c.txt", `inline; filename="a-b_c.txt"; filename*=UTF-8''a-b_c.txt`},
+		{"backslash", false, `a\b.txt`, `attachment; filename="a_b.txt"; filename*=UTF-8''a%5Cb.txt`},
+		{"crlf injection", false, "a\r\nX-Evil: 1.txt",
+			`attachment; filename="a__X-Evil: 1.txt"; filename*=UTF-8''a%0D%0AX-Evil%3A%201.txt`},
+	}
+	for _, c := range cases {
+		got := contentDisposition(c.inline, c.filename)
+		if strings.ContainsAny(got, "\r\n") {
+			t.Errorf("%s: header injection survived: %q", c.name, got)
+		}
+		if got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPresignGetAs_ContentDisposition(t *testing.T) {
+	provider, err := NewS3Provider(S3Config{
+		Endpoint: "https://s3.example.test", Bucket: "b", AccessKey: "key", SecretKey: "secret", UsePathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var _ NamedPresigner = provider
+	name := `laporan "Q3"; final é.pdf`
+	for _, inline := range []bool{false, true} {
+		res, err := provider.PresignGetAs(context.Background(), "organizations/o/private/x.pdf", name, inline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(res.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cd := u.Query().Get("response-content-disposition")
+		prefix := "attachment"
+		if inline {
+			prefix = "inline"
+		}
+		if !strings.HasPrefix(cd, prefix+";") ||
+			!strings.Contains(cd, `filename="laporan _Q3__ final _.pdf"`) ||
+			!strings.Contains(cd, `filename*=UTF-8''laporan%20%22Q3%22%3B%20final%20%C3%A9.pdf`) {
+			t.Fatalf("inline=%v content-disposition = %q", inline, cd)
+		}
+	}
+	if _, err := provider.PresignGetAs(context.Background(), "../x", "a.pdf", false); !errors.Is(err, ErrInvalidTenantObject) {
+		t.Fatalf("unsafe key err = %v", err)
+	}
+}

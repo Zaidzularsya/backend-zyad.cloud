@@ -47,6 +47,7 @@ var (
 	_ ObjectStorage       = (*S3Provider)(nil)
 	_ PublicObjectReader  = (*S3Provider)(nil)
 	_ PresignedStorage    = (*S3Provider)(nil)
+	_ NamedPresigner      = (*S3Provider)(nil)
 	_ PrivateObjectReader = (*S3Provider)(nil)
 )
 
@@ -251,13 +252,24 @@ func (p *S3Provider) PresignPut(
 }
 
 func (p *S3Provider) PresignGet(ctx context.Context, key string) (PresignedResult, error) {
+	return p.presignGet(ctx, key, nil)
+}
+
+// PresignGetAs menandatangani response-content-disposition agar browser
+// menyimpan/menampilkan file dengan nama aslinya.
+func (p *S3Provider) PresignGetAs(ctx context.Context, key, filename string, inline bool) (PresignedResult, error) {
+	return p.presignGet(ctx, key, aws.String(contentDisposition(inline, filename)))
+}
+
+func (p *S3Provider) presignGet(ctx context.Context, key string, disposition *string) (PresignedResult, error) {
 	cleaned := cleanObjectKey(key)
 	if cleaned == "" {
 		return PresignedResult{}, ErrInvalidTenantObject
 	}
 	req, err := p.presign.PresignGetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(p.bucket),
-		Key:    aws.String(cleaned),
+		Bucket:                     aws.String(p.bucket),
+		Key:                        aws.String(cleaned),
+		ResponseContentDisposition: disposition,
 	}, s3.WithPresignExpires(p.presignExpiry))
 	if err != nil {
 		return PresignedResult{}, fmt.Errorf("presign get s3 object: %w", err)
@@ -267,6 +279,42 @@ func (p *S3Provider) PresignGet(ctx context.Context, key string) (PresignedResul
 		Method:    req.Method,
 		ExpiresAt: time.Now().Add(p.presignExpiry),
 	}, nil
+}
+
+// contentDisposition membangun header RFC 6266 dengan fallback ASCII dan
+// filename* (RFC 5987). Karakter kontrol (termasuk CR/LF) tidak pernah lolos
+// ke header: di fallback jadi "_", di filename* ter-percent-encode.
+func contentDisposition(inline bool, filename string) string {
+	kind := "attachment"
+	if inline {
+		kind = "inline"
+	}
+	var fallback strings.Builder
+	for _, r := range filename {
+		if r < 0x20 || r == 0x7f || r > 0x7e || r == '"' || r == '\\' || r == ';' {
+			fallback.WriteByte('_')
+			continue
+		}
+		fallback.WriteRune(r)
+	}
+	var encoded strings.Builder
+	for _, b := range []byte(filename) {
+		if isAttrChar(b) {
+			encoded.WriteByte(b)
+			continue
+		}
+		fmt.Fprintf(&encoded, "%%%02X", b)
+	}
+	return fmt.Sprintf("%s; filename=\"%s\"; filename*=UTF-8''%s", kind, fallback.String(), encoded.String())
+}
+
+// isAttrChar: attr-char RFC 5987 (ALPHA / DIGIT / "!#$&+-.^_`|~").
+func isAttrChar(b byte) bool {
+	switch {
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
+		return true
+	}
+	return strings.IndexByte("!#$&+-.^_`|~", b) >= 0
 }
 
 func isS3NotFound(err error) bool {

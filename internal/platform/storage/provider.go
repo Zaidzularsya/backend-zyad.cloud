@@ -47,6 +47,12 @@ type PresignedStorage interface {
 	PresignGet(ctx context.Context, key string) (PresignedResult, error)
 }
 
+// NamedPresigner menghasilkan URL unduhan yang membawa nama file asli lewat
+// response-content-disposition (attachment atau inline), bukan nama object key.
+type NamedPresigner interface {
+	PresignGetAs(ctx context.Context, key, filename string, inline bool) (PresignedResult, error)
+}
+
 // MediaStorage adalah gabungan kemampuan yang dibutuhkan modul media: menyimpan,
 // menghapus, dan melayani object public.
 type MediaStorage interface {
