@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,12 @@ func (s *assetRepoStub) SumSizeBytes(context.Context, coretenant.Scope) (int64, 
 
 type landingMediaSumStub struct {
 	total int64
+	count int64
 	err   error
+}
+
+func (s *landingMediaSumStub) CountAndSumSizeBytes(context.Context, coretenant.Scope) (int64, int64, error) {
+	return s.count, s.total, s.err
 }
 
 func (s *landingMediaSumStub) SumSizeBytes(context.Context, coretenant.Scope) (int64, error) {
@@ -393,5 +399,77 @@ func TestUploadObject_RejectsEmptyFile(t *testing.T) {
 	}
 	if repo.createCalled || store.putCalled {
 		t.Fatal("must not reach storage/repo")
+	}
+}
+
+func TestGetSummary_GroupsMimeIntoCategories(t *testing.T) {
+	repo := &assetRepoStub{mimeTotals: []repository.MimeTotal{
+		{MimeType: "application/pdf", Count: 2, SizeBytes: 20},
+		{MimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Count: 1, SizeBytes: 5},
+		{MimeType: "image/png", Count: 3, SizeBytes: 30},
+		{MimeType: "video/mp4", Count: 1, SizeBytes: 100},
+		{MimeType: "audio/mpeg", Count: 4, SizeBytes: 40},
+		{MimeType: "application/zip", Count: 5, SizeBytes: 50},
+	}}
+	svc := NewAssetService(repo, &landingMediaSumStub{})
+
+	got, err := svc.GetSummary(context.Background(), mustAssetScope(t))
+	if err != nil {
+		t.Fatalf("GetSummary() error = %v", err)
+	}
+	want := []CategorySummary{
+		{Key: domain.CategoryDocument, Count: 3, SizeBytes: 25},
+		{Key: domain.CategoryImage, Count: 3, SizeBytes: 30},
+		{Key: domain.CategoryVideo, Count: 1, SizeBytes: 100},
+		{Key: domain.CategoryAudio, Count: 4, SizeBytes: 40},
+		{Key: domain.CategoryArchive, Count: 5, SizeBytes: 50},
+	}
+	if !reflect.DeepEqual(got.Categories, want) {
+		t.Fatalf("Categories = %+v, want %+v", got.Categories, want)
+	}
+}
+
+func TestGetSummary_AlwaysFiveCategoriesInOrder(t *testing.T) {
+	svc := NewAssetService(&assetRepoStub{}, &landingMediaSumStub{})
+
+	got, err := svc.GetSummary(context.Background(), mustAssetScope(t))
+	if err != nil {
+		t.Fatalf("GetSummary() error = %v", err)
+	}
+	keys := []domain.Category{domain.CategoryDocument, domain.CategoryImage, domain.CategoryVideo, domain.CategoryAudio, domain.CategoryArchive}
+	if len(got.Categories) != len(keys) {
+		t.Fatalf("len(Categories) = %d, want %d", len(got.Categories), len(keys))
+	}
+	for i, k := range keys {
+		c := got.Categories[i]
+		if c.Key != k || c.Count != 0 || c.SizeBytes != 0 {
+			t.Fatalf("Categories[%d] = %+v, want zero %s", i, c, k)
+		}
+	}
+}
+
+func TestGetSummary_UsedBytesMatchesUsage(t *testing.T) {
+	repo := &assetRepoStub{sumSizeBytes: 100}
+	finder := &entitlementFinderStub{entitlement: organizationmodel.Entitlement{
+		Limits: map[string]any{"limit": int64(1000)},
+	}}
+	svc := NewAssetService(repo, &landingMediaSumStub{total: 40, count: 2}, WithAssetEntitlementFinder(finder))
+
+	got, err := svc.GetSummary(context.Background(), mustAssetScope(t))
+	if err != nil {
+		t.Fatalf("GetSummary() error = %v", err)
+	}
+	usage, err := svc.GetUsage(context.Background(), mustAssetScope(t))
+	if err != nil {
+		t.Fatalf("GetUsage() error = %v", err)
+	}
+	if got.UsedBytes != 140 || got.UsedBytes != usage.UsedBytes {
+		t.Fatalf("UsedBytes = %d, usage = %d, want 140", got.UsedBytes, usage.UsedBytes)
+	}
+	if got.LimitBytes == nil || *got.LimitBytes != 1000 {
+		t.Fatalf("LimitBytes = %v, want 1000", got.LimitBytes)
+	}
+	if got.LandingMedia.Count != 2 || got.LandingMedia.SizeBytes != 40 {
+		t.Fatalf("LandingMedia = %+v, want {2 40}", got.LandingMedia)
 	}
 }

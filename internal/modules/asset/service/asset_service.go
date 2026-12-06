@@ -212,6 +212,51 @@ func (s *assetService) GetUsage(ctx context.Context, scope coretenant.Scope) (St
 	return StorageUsage{UsedBytes: used, LimitBytes: limit}, nil
 }
 
+func (s *assetService) GetSummary(ctx context.Context, scope coretenant.Scope) (Summary, error) {
+	used, err := s.usedBytes(ctx, scope)
+	if err != nil {
+		return Summary{}, err
+	}
+	totals, err := s.assetRepo.MimeTotals(ctx, scope)
+	if err != nil {
+		return Summary{}, err
+	}
+
+	// Urutan tetap dan kelima kategori selalu ada agar UI tidak perlu
+	// menambal kategori kosong.
+	categories := []CategorySummary{
+		{Key: domain.CategoryDocument},
+		{Key: domain.CategoryImage},
+		{Key: domain.CategoryVideo},
+		{Key: domain.CategoryAudio},
+		{Key: domain.CategoryArchive},
+	}
+	for _, total := range totals {
+		key := domain.CategoryForMime(total.MimeType)
+		for i := range categories {
+			if categories[i].Key == key {
+				categories[i].Count += total.Count
+				categories[i].SizeBytes += total.SizeBytes
+				break
+			}
+		}
+	}
+
+	summary := Summary{
+		UsedBytes:  used,
+		LimitBytes: s.effectiveLimitBytes(ctx, scope.OrganizationID()),
+		Categories: categories,
+	}
+	if s.landingMediaRepo != nil {
+		count, size, err := s.landingMediaRepo.CountAndSumSizeBytes(ctx, scope)
+		if err != nil {
+			return Summary{}, err
+		}
+		summary.LandingMedia = LandingMediaSummary{Count: count, SizeBytes: size}
+	}
+	return summary, nil
+}
+
 // usedBytes menjumlahkan pemakaian lintas 2 tabel: asset_objects (modul ini)
 // dan landing_media_assets (modul landing) — disengaja, storage tenant
 // dihitung gabungan terlepas dari lewat modul mana file itu diunggah.
