@@ -473,3 +473,72 @@ func TestGetSummary_UsedBytesMatchesUsage(t *testing.T) {
 		t.Fatalf("LandingMedia = %+v, want {2 40}", got.LandingMedia)
 	}
 }
+
+func TestListObjectsPage_NormalizesPaging(t *testing.T) {
+	cases := []struct {
+		name                   string
+		page, perPage          int
+		wantLimit, wantOffset  int
+		category, wantCategory domain.Category
+	}{
+		{"defaults", 0, 0, 30, 0, "", ""},
+		{"cap", 1, 500, 100, 0, "", ""},
+		{"page 3", 3, 20, 20, 40, domain.CategoryImage, domain.CategoryImage},
+		{"invalid category", 1, 10, 10, 0, "bogus", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &assetRepoStub{}
+			svc := NewAssetService(repo, &landingMediaSumStub{})
+			_, err := svc.ListObjectsPage(context.Background(), mustAssetScope(t), ListObjectsParams{
+				Search: "x", Sort: "name", Order: "asc", Category: tc.category, Page: tc.page, PerPage: tc.perPage,
+			})
+			if err != nil {
+				t.Fatalf("ListObjectsPage() error = %v", err)
+			}
+			f := repo.listPageFilter
+			if f.Limit != tc.wantLimit || f.Offset != tc.wantOffset || f.Category != tc.wantCategory {
+				t.Fatalf("filter = %+v, want limit %d offset %d category %q", f, tc.wantLimit, tc.wantOffset, tc.wantCategory)
+			}
+			if f.Search != "x" || f.Sort != "name" || f.Order != "asc" {
+				t.Fatalf("filter passthrough broken: %+v", f)
+			}
+		})
+	}
+}
+
+func TestListObjectsPage_DecoratesCategoryAndOrigin(t *testing.T) {
+	repo := &assetRepoStub{
+		listPageResult: []domain.AssetObject{{ID: "a1", MimeType: "application/pdf", Label: "crm_lead:abc", Class: domain.ObjectClassPrivate}},
+		listPageTotal:  7,
+	}
+	svc := NewAssetService(repo, &landingMediaSumStub{})
+	got, err := svc.ListObjectsPage(context.Background(), mustAssetScope(t), ListObjectsParams{})
+	if err != nil {
+		t.Fatalf("error = %v", err)
+	}
+	if got.Total != 7 || len(got.Items) != 1 {
+		t.Fatalf("result = %+v", got)
+	}
+	if got.Items[0].Origin != domain.Origin("crm_lead") || got.Items[0].Category != domain.CategoryDocument {
+		t.Fatalf("item = %+v", got.Items[0])
+	}
+}
+
+func TestListObjectsPage_PublicURLOnlyForPublicClass(t *testing.T) {
+	repo := &assetRepoStub{listPageResult: []domain.AssetObject{
+		{ID: "pub", StorageKey: "organizations/o/public/tenant-storage/a.png", MimeType: "image/png", Class: domain.ObjectClassPublic},
+		{ID: "priv", StorageKey: "organizations/o/private/tenant-storage/b.png", MimeType: "image/png", Class: domain.ObjectClassPrivate},
+	}}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetPublicBaseURL("https://x.test/"))
+	got, err := svc.ListObjectsPage(context.Background(), mustAssetScope(t), ListObjectsParams{})
+	if err != nil {
+		t.Fatalf("error = %v", err)
+	}
+	if want := "https://x.test/public/media/organizations/o/public/tenant-storage/a.png"; got.Items[0].PublicURL != want {
+		t.Fatalf("public url = %q, want %q", got.Items[0].PublicURL, want)
+	}
+	if got.Items[1].PublicURL != "" {
+		t.Fatalf("private item must not have PublicURL, got %q", got.Items[1].PublicURL)
+	}
+}

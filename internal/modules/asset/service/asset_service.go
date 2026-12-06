@@ -46,6 +46,7 @@ type assetService struct {
 	objectStorage     storage.ObjectStorage
 	entitlementFinder EntitlementFinder
 	logger            *slog.Logger
+	publicBaseURL     string
 }
 
 type AssetServiceOption func(*assetService)
@@ -65,6 +66,13 @@ func WithAssetEntitlementFinder(finder EntitlementFinder) AssetServiceOption {
 func WithAssetLogger(logger *slog.Logger) AssetServiceOption {
 	return func(s *assetService) {
 		s.logger = logger
+	}
+}
+
+// WithAssetPublicBaseURL mengisi basis URL untuk PublicURL item berkelas public.
+func WithAssetPublicBaseURL(baseURL string) AssetServiceOption {
+	return func(s *assetService) {
+		s.publicBaseURL = strings.TrimRight(baseURL, "/")
 	}
 }
 
@@ -161,7 +169,64 @@ func (s *assetService) UploadObject(
 }
 
 func (s *assetService) ListObjects(ctx context.Context, scope coretenant.Scope) ([]domain.AssetObject, error) {
-	return s.assetRepo.List(ctx, scope)
+	objects, err := s.assetRepo.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	for i := range objects {
+		objects[i] = s.decorate(objects[i])
+	}
+	return objects, nil
+}
+
+const (
+	defaultListPerPage = 30
+	maxListPerPage     = 100
+)
+
+func (s *assetService) ListObjectsPage(ctx context.Context, scope coretenant.Scope, params ListObjectsParams) (ListPageResult, error) {
+	page := params.Page
+	if page < 1 {
+		page = 1
+	}
+	perPage := params.PerPage
+	if perPage <= 0 {
+		perPage = defaultListPerPage
+	}
+	if perPage > maxListPerPage {
+		perPage = maxListPerPage
+	}
+	category := params.Category
+	// Kategori tak dikenal diabaikan, bukan error, supaya query string lama/typo tetap menampilkan daftar.
+	if !category.IsValid() {
+		category = ""
+	}
+	objects, total, err := s.assetRepo.ListPage(ctx, scope, repository.ListFilter{
+		Search:   params.Search,
+		Category: category,
+		Sort:     params.Sort,
+		Order:    params.Order,
+		Limit:    perPage,
+		Offset:   (page - 1) * perPage,
+	})
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	for i := range objects {
+		objects[i] = s.decorate(objects[i])
+	}
+	return ListPageResult{Items: objects, Total: total}, nil
+}
+
+// decorate mengisi field turunan (bukan kolom DB). PublicURL hanya untuk class
+// public: route /public/media menolak key non-public, jadi URL private percuma.
+func (s *assetService) decorate(o domain.AssetObject) domain.AssetObject {
+	o.Category = domain.CategoryForMime(o.MimeType)
+	o.Origin = domain.OriginFromLabel(o.Label)
+	if o.Class == domain.ObjectClassPublic && s.publicBaseURL != "" {
+		o.PublicURL = s.publicBaseURL + "/public/media/" + o.StorageKey
+	}
+	return o
 }
 
 func (s *assetService) DeleteObject(ctx context.Context, scope coretenant.Scope, id string) error {

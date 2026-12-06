@@ -55,9 +55,25 @@ type Summary struct {
 	LandingMedia LandingMediaSummary `json:"landing_media"`
 }
 
+type ListObjectsParams struct {
+	Search   string
+	Category domain.Category
+	Sort     string
+	Order    string
+	Page     int
+	PerPage  int
+}
+
+type ListPageResult struct {
+	Items []domain.AssetObject
+	Total int64
+}
+
 type AssetService interface {
 	UploadObject(ctx context.Context, scope coretenant.Scope, params UploadObjectParams, content io.Reader) (domain.AssetObject, error)
 	ListObjects(ctx context.Context, scope coretenant.Scope) ([]domain.AssetObject, error)
+	// ListObjectsPage: Page/PerPage dinormalisasi (default 30, maks 100).
+	ListObjectsPage(ctx context.Context, scope coretenant.Scope, params ListObjectsParams) (ListPageResult, error)
 	DeleteObject(ctx context.Context, scope coretenant.Scope, id string) error
 	DownloadURL(ctx context.Context, scope coretenant.Scope, id string) (DownloadResult, error)
 	// GetUsage menjumlahkan pemakaian storage tenant gabungan (asset_objects +
