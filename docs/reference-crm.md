@@ -235,10 +235,8 @@ Mendukung halaman detail lead 3-panel di FE (`LeadDetailPage.vue`).
   File-nya disimpan lewat modul `asset` (`AssetService.UploadObject`, class `private`, label
   `crm_lead:<lead_id>`), jadi batas MIME (JPG/PNG/WEBP/PDF), 10MB per file, kuota `storage.max_bytes`, dan
   presigned download mengikuti modul asset. File lampiran juga muncul di `/admin/storage/objects`.
-  Endpoint `/admin/storage/objects` (modul asset, `storage.object.read`/`manage`): `GET ?page&per_page&q&category&sort&order`
-  (tanpa `page`/`per_page` = array lama tanpa meta; dengan keduanya `meta {page, per_page, total, total_pages}`),
-  `GET /summary`, `PATCH /:id` body `{"class":"public|private"}` (409 `ASSET_ACCESS_CHANGE_NOT_ALLOWED` untuk file
-  otomatis, 409 `ASSET_CONCURRENT_CHANGE`, 502 `STORAGE_CLEANUP_FAILED`), dan `GET /:id/download?disposition=attachment|inline`.
+  Endpoint `/admin/storage/objects` dijelaskan di [reference-storage.md](reference-storage.md); daftar tipe
+  yang diperluas di sana hanya berlaku untuk unggahan Storage > Files, bukan lampiran CRM.
   Hapus lampiran = hapus object storage dulu, baru link-nya (lihat komentar
   `LeadAttachmentService.Delete`).
 - **Endpoint baru** (di bawah `/api/v1/app/crm`, permission yang sudah ada — tidak ada seed baru):

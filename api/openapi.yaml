@@ -18064,8 +18064,428 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/storage/objects:
+    get:
+      summary: List tenant storage files
+      operationId: listStorageObjects
+      tags:
+        - Storage
+      security:
+        - BearerAuth: []
+      description: >
+        Lists the files of the current organization (manual uploads plus files created by CRM, email,
+        quotation and invoice flows). The response has two shapes. Without `page` and `per_page` it
+        returns the legacy bare array in `data` with no `meta`. When `page` or `per_page` is present it
+        returns a page in `data` plus `meta {page, per_page, total, total_pages}`; `per_page` defaults to
+        30 and is capped at 100. Unknown `category`, `sort` and `order` values are ignored.
+        Permission: `storage.object.read`.
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: q
+          in: query
+          description: Case-insensitive filename search (literal match, `%` and `_` are not wildcards)
+          schema:
+            type: string
+        - name: category
+          in: query
+          schema:
+            $ref: "#/components/schemas/StorageObjectCategory"
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [created_at, name, size]
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+      responses:
+        "200":
+          description: Legacy array (no `meta`) or a page of files with `meta`
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/StorageObjectListEnvelope"
+                  - $ref: "#/components/schemas/StorageObjectPageEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`storage.object.read` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      summary: Upload a storage file
+      operationId: uploadStorageObject
+      tags:
+        - Storage
+      security:
+        - BearerAuth: []
+      description: >
+        Multipart upload of one file (max 10 MB, non-empty). The type is decided by the file extension,
+        not by the browser `Content-Type`. Allowed extensions: `pdf`, `doc`, `docx`, `xls`, `xlsx`, `ppt`,
+        `pptx`, `csv`, `txt`, `jpg`, `jpeg`, `png`, `webp`, `gif`, `mp4`, `mp3`, `zip`. SVG, HTML, scripts,
+        executables and files without an extension are rejected (400 `VALIDATION_ERROR`). The new file
+        counts against the `storage.max_bytes` quota. The response is decorated the same way as list and
+        PATCH items (`category`, `origin`, and `public_url` for public files). This expanded type list
+        applies only to this endpoint; CRM attachments still accept only JPG, PNG, WEBP and PDF.
+        Permission: `storage.object.manage`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                class:
+                  $ref: "#/components/schemas/StorageObjectClass"
+                label:
+                  type: string
+                  description: Free-form label. Prefixes such as `crm_lead:` are interpreted as the file origin.
+      responses:
+        "200":
+          description: File stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StorageObjectEnvelope"
+        "400":
+          description: Missing/empty file, file larger than 10 MB, or unsupported type (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`storage.object.manage` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Tenant storage quota exceeded (`STORAGE_QUOTA_EXCEEDED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Object storage is not configured (`STORAGE_NOT_CONFIGURED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/storage/objects/summary:
+    get:
+      summary: Storage usage summary per file category
+      operationId: getStorageSummary
+      tags:
+        - Storage
+      security:
+        - BearerAuth: []
+      description: >
+        Combined used bytes (files plus landing media), the quota limit when one is set, the five file
+        categories (always present, fixed order) and landing media reported separately.
+        Permission: `storage.object.read`.
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/StorageSummary"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`storage.object.read` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/storage/objects/usage:
+    get:
+      summary: Combined storage usage and quota limit
+      operationId: getStorageUsage
+      tags:
+        - Storage
+      security:
+        - BearerAuth: []
+      description: "Permission: `storage.object.read`."
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    required: [used_bytes]
+                    properties:
+                      used_bytes:
+                        type: integer
+                        format: int64
+                      limit_bytes:
+                        type: integer
+                        format: int64
+                        description: Omitted when no quota is set (unlimited)
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`storage.object.read` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/storage/objects/{id}:
+    patch:
+      summary: Change file access (public or private)
+      operationId: changeStorageObjectAccess
+      tags:
+        - Storage
+      security:
+        - BearerAuth: []
+      description: >
+        Moves a manually uploaded file between the public and private key spaces (the file is copied to a
+        new key). Idempotent when the class is already the requested one. Only manual uploads can change
+        access; files created by CRM, email, quotation or invoice flows stay private (409
+        `ASSET_ACCESS_CHANGE_NOT_ALLOWED`). When the old public object cannot be deleted the change is
+        reverted and 502 `STORAGE_CLEANUP_FAILED` is returned; if the revert itself also fails the message
+        says the access may have changed partially and the client should reload the list.
+        Permission: `storage.object.manage`.
+      parameters:
+        - $ref: "#/components/parameters/StorageObjectID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [class]
+              properties:
+                class:
+                  $ref: "#/components/schemas/StorageObjectClass"
+      responses:
+        "200":
+          description: Updated file
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StorageObjectEnvelope"
+        "400":
+          description: Invalid body or `class` (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`storage.object.manage` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: File not found (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >
+            `ASSET_ACCESS_CHANGE_NOT_ALLOWED` (not a manual upload) or `ASSET_CONCURRENT_CHANGE`
+            (another request moved or deleted the file at the same time; reload and retry)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Storage cleanup failed (`STORAGE_CLEANUP_FAILED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Delete a storage file
+      operationId: deleteStorageObject
+      tags:
+        - Storage
+      security:
+        - BearerAuth: []
+      description: >
+        Soft-deletes the row and then removes the stored object (best effort). The object removed is the
+        one the row pointed to at the moment of deletion. Permission: `storage.object.manage`.
+      parameters:
+        - $ref: "#/components/parameters/StorageObjectID"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`storage.object.manage` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: File not found (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/storage/objects/{id}/download:
+    get:
+      summary: Get a presigned download URL for a file
+      operationId: downloadStorageObject
+      tags:
+        - Storage
+      security:
+        - BearerAuth: []
+      description: >
+        Returns a presigned GET URL. `disposition=inline` signs `Content-Disposition: inline` (preview in
+        the browser); any other value, or none, signs `attachment`. The original filename is included
+        and truncated to 150 bytes (extension kept) so the URL stays short. Permission:
+        `storage.object.read`.
+      parameters:
+        - $ref: "#/components/parameters/StorageObjectID"
+        - name: disposition
+          in: query
+          schema:
+            type: string
+            enum: [attachment, inline]
+            default: attachment
+      responses:
+        "200":
+          description: Presigned URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/StorageDownloadResult"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (`storage.object.read` missing)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: File not found (`NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Storage driver does not support presigned URLs (`STORAGE_PRESIGN_UNSUPPORTED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   parameters:
+    StorageObjectID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     OrganizationID:
       name: id
       in: path
@@ -18135,6 +18555,153 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    StorageObjectClass:
+      type: string
+      enum: [public, private]
+      description: Public files are reachable through `public_url`; private files only through presigned download URLs.
+    StorageObjectCategory:
+      type: string
+      enum: [document, image, video, audio, archive]
+    StorageObject:
+      type: object
+      required: [id, filename, mime_type, size_bytes, class, category, origin, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        storage_key:
+          type: string
+        filename:
+          type: string
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        class:
+          $ref: "#/components/schemas/StorageObjectClass"
+        label:
+          type: string
+        public_url:
+          type: string
+          description: Only present for public files when a public base URL is configured
+        owner_name:
+          type: string
+          description: Uploader name (list only)
+        category:
+          $ref: "#/components/schemas/StorageObjectCategory"
+        origin:
+          type: string
+          description: Where the file came from, derived from `label` (for example `manual`, `crm_lead`)
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    StorageObjectEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/StorageObject"
+    StorageObjectListEnvelope:
+      type: object
+      description: Legacy shape returned when neither `page` nor `per_page` is given (no `meta`)
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/StorageObject"
+    StorageObjectPageEnvelope:
+      type: object
+      description: Paged shape returned when `page` or `per_page` is given
+      required: [success, message, data, meta]
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/StorageObject"
+        meta:
+          type: object
+          required: [page, per_page, total, total_pages]
+          properties:
+            page:
+              type: integer
+            per_page:
+              type: integer
+            total:
+              type: integer
+              format: int64
+            total_pages:
+              type: integer
+    StorageSummary:
+      type: object
+      required: [used_bytes, categories, landing_media]
+      properties:
+        used_bytes:
+          type: integer
+          format: int64
+        limit_bytes:
+          type: integer
+          format: int64
+          description: Omitted when no quota is set
+        categories:
+          type: array
+          items:
+            type: object
+            required: [key, count, size_bytes]
+            properties:
+              key:
+                $ref: "#/components/schemas/StorageObjectCategory"
+              count:
+                type: integer
+                format: int64
+              size_bytes:
+                type: integer
+                format: int64
+        landing_media:
+          type: object
+          required: [count, size_bytes]
+          properties:
+            count:
+              type: integer
+              format: int64
+            size_bytes:
+              type: integer
+              format: int64
+    StorageDownloadResult:
+      type: object
+      required: [object_key, download_url, method, expires_at]
+      properties:
+        object_key:
+          type: string
+        download_url:
+          type: string
+        method:
+          type: string
+          example: GET
+        expires_at:
+          type: string
+          format: date-time
     LandingPageActivationFields:
       type: object
       description: >-
