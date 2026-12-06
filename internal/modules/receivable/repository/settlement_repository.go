@@ -79,6 +79,23 @@ type SettlementBalanceFilter struct {
 	Limit, Offset int
 }
 
+// SettlementEntryFilter: semua field opsional. Kind kosong = semua jenis. From inklusif, To
+// eksklusif (UTC); zero = tanpa batas. Search mencocokkan provider_reference dan note.
+type SettlementEntryFilter struct {
+	Kind          string
+	From, To      time.Time
+	Search        string
+	Limit, Offset int
+}
+
+// SettlementActivity: jumlah entri payment/settlement dan setoran terakhir. LastSettlementAmount
+// kosong bila org belum pernah menerima setoran.
+type SettlementActivity struct {
+	PaymentCount, SettlementCount int64
+	LastSettlementAmount          string
+	LastSettlementAt              time.Time
+}
+
 // SettlementManualEntry: entri yang dicatat super admin (kind settlement|adjustment).
 type SettlementManualEntry struct {
 	OrganizationID, Kind, Amount, Note, CreatedBy string
@@ -93,8 +110,10 @@ type SettlementLedgerRepository interface {
 	BeneficiaryType(ctx context.Context, orgID string) (string, error)
 	// ListBalances: organisasi yang punya minimal satu entri, urut nama.
 	ListBalances(ctx context.Context, f SettlementBalanceFilter) ([]SettlementOrgBalance, int64, error)
-	// ListEntries: terbaru lebih dulu.
-	ListEntries(ctx context.Context, orgID string, limit, offset int) ([]SettlementEntry, int64, error)
+	// ListEntries: terbaru lebih dulu, dengan filter opsional.
+	ListEntries(ctx context.Context, orgID string, f SettlementEntryFilter) ([]SettlementEntry, int64, error)
+	// Activity: jumlah transaksi dan setoran terakhir untuk ringkasan saldo.
+	Activity(ctx context.Context, orgID string) (SettlementActivity, error)
 	// InsertManualLocked mengunci ledger org (advisory lock transaksi), membaca total di dalam
 	// kunci yang sama, menjalankan check, lalu menyisipkan, semuanya dalam satu transaksi.
 	// Error dari check dikembalikan apa adanya dan tidak ada yang ditulis. check juga menerima id
@@ -197,16 +216,36 @@ func (r *settlementRepository) ListBalances(ctx context.Context, f SettlementBal
 	return out, total, rows.Err()
 }
 
-func (r *settlementRepository) ListEntries(ctx context.Context, orgID string, limit, offset int) ([]SettlementEntry, int64, error) {
+// settlementEntryWhere: $1 org, $2 kind, $3 from, $4 to, $5 pola ILIKE ("" = tanpa pencarian).
+const settlementEntryWhere = `s.beneficiary_organization_id = $1
+		AND ($2 = '' OR s.kind = $2)
+		AND ($3::timestamp IS NULL OR s.occurred_at >= $3::timestamp)
+		AND ($4::timestamp IS NULL OR s.occurred_at < $4::timestamp)
+		AND ($5 = '' OR s.provider_reference ILIKE $5 OR s.note ILIKE $5)`
+
+func optionalTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+func (r *settlementRepository) ListEntries(ctx context.Context, orgID string, f SettlementEntryFilter) ([]SettlementEntry, int64, error) {
+	pattern := ""
+	if q := strings.TrimSpace(f.Search); q != "" {
+		pattern = "%" + escapeLike(q) + "%"
+	}
+	args := []any{orgID, strings.TrimSpace(f.Kind), optionalTime(f.From), optionalTime(f.To), pattern}
 	var total int64
-	if err := r.db.QueryRow(ctx, `SELECT count(*) FROM settlement_entries WHERE beneficiary_organization_id = $1`, orgID).Scan(&total); err != nil {
+	if err := r.db.QueryRow(ctx, `SELECT count(*) FROM settlement_entries s WHERE `+settlementEntryWhere, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := r.db.Query(ctx, `SELECT `+settlementEntryJoinedColumns+`
 		FROM settlement_entries s LEFT JOIN organization_payout_accounts p ON p.id = s.payout_account_id
-		WHERE s.beneficiary_organization_id = $1
+		WHERE `+settlementEntryWhere+`
 		ORDER BY s.occurred_at DESC, s.created_at DESC, s.id DESC
-		LIMIT $2 OFFSET $3`, orgID, clampLimit(limit), max(offset, 0))
+		LIMIT $6 OFFSET $7`, append(args, clampLimit(f.Limit), max(f.Offset, 0))...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -222,6 +261,30 @@ func (r *settlementRepository) ListEntries(ctx context.Context, orgID string, li
 		out = append(out, e)
 	}
 	return out, total, rows.Err()
+}
+
+func (r *settlementRepository) Activity(ctx context.Context, orgID string) (SettlementActivity, error) {
+	var a SettlementActivity
+	var lastAt *time.Time
+	err := r.db.QueryRow(ctx, `
+		WITH last AS (
+			SELECT amount, occurred_at FROM settlement_entries
+			WHERE beneficiary_organization_id = $1 AND kind = 'settlement'
+			ORDER BY occurred_at DESC, created_at DESC, id DESC LIMIT 1)
+		SELECT
+			count(*) FILTER (WHERE kind = 'payment'),
+			count(*) FILTER (WHERE kind = 'settlement'),
+			COALESCE((SELECT amount::numeric(20,2)::text FROM last), ''),
+			(SELECT occurred_at FROM last)
+		FROM settlement_entries WHERE beneficiary_organization_id = $1`, orgID).
+		Scan(&a.PaymentCount, &a.SettlementCount, &a.LastSettlementAmount, &lastAt)
+	if err != nil {
+		return SettlementActivity{}, err
+	}
+	if lastAt != nil {
+		a.LastSettlementAt = *lastAt
+	}
+	return a, nil
 }
 
 // InsertManualLocked: pg_advisory_xact_lock per org menserialkan setoran/penyesuaian pada org

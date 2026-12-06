@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,6 +34,10 @@ type fakeSettlementSvc struct {
 	recordedBy  string
 	recordedIn  service.SettlementEntryInput
 	recordErr   error
+	filter      service.SettlementEntryFilter
+	listErr     error
+	activity    service.SettlementActivity
+	activityOrg string
 }
 
 func (f *fakeSettlementSvc) Balance(_ context.Context, org string) (service.SettlementBalance, error) {
@@ -40,9 +45,31 @@ func (f *fakeSettlementSvc) Balance(_ context.Context, org string) (service.Sett
 	return service.SettlementBalance{PaidIn: "150000.75", Settled: "0.00", Adjusted: "0.00", Remaining: "150000.75"}, nil
 }
 
-func (f *fakeSettlementSvc) ListEntries(_ context.Context, org string, _, _ int) ([]repository.SettlementEntry, int64, error) {
-	f.entriesOrg = org
+func (f *fakeSettlementSvc) ListEntries(_ context.Context, org string, filter service.SettlementEntryFilter) ([]repository.SettlementEntry, int64, error) {
+	f.entriesOrg, f.filter = org, filter
+	if f.listErr != nil {
+		return nil, 0, f.listErr
+	}
 	return f.entries[org], int64(len(f.entries[org])), nil
+}
+
+func (f *fakeSettlementSvc) Activity(_ context.Context, org string) (service.SettlementActivity, error) {
+	f.activityOrg = org
+	return f.activity, nil
+}
+
+func (f *fakeSettlementSvc) ExportEntriesCSV(_ context.Context, org string, filter service.SettlementEntryFilter, w io.Writer, begin func(int64)) error {
+	f.entriesOrg, f.filter = org, filter
+	if f.listErr != nil {
+		return f.listErr
+	}
+	begin(int64(len(f.entries[org])))
+	for _, e := range f.entries[org] {
+		if _, err := io.WriteString(w, e.ID+"\n"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (f *fakeSettlementSvc) ListBalances(context.Context, service.SettlementBalanceFilter) ([]service.OrgBalance, int64, error) {
@@ -192,9 +219,9 @@ func TestOwnSettlementNeverLeaksOtherOrg(t *testing.T) {
 	}
 	w := call(r, http.MethodGet, "/app/settlement/balance?organization_id="+setOrgB, "")
 	var body struct {
-		Data map[string]string `json:"data"`
+		Data map[string]any `json:"data"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body.Data["balance"] != "150000.75" || svc.balanceOrg != setOrgA {
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body.Data["balance"] != "150000.75" || svc.balanceOrg != setOrgA || svc.activityOrg != setOrgA {
 		t.Fatalf("balance = %d %s (org %s)", w.Code, w.Body, svc.balanceOrg)
 	}
 	// /app tidak punya rute yang menerima :orgId dan tidak punya rute tulis
@@ -214,5 +241,83 @@ func TestOwnSettlementRequiresReadPermissionAndCustomerOrg(t *testing.T) {
 	r = settlementRouter(t, &fakeSettlementSvc{}, setPlatOrg, coretenant.OrganizationTypePlatform, "settlement.read")
 	if w := call(r, http.MethodGet, "/app/settlement/balance", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("org platform = %d", w.Code)
+	}
+}
+
+func TestOwnEntriesFilterParsesBusinessDates(t *testing.T) {
+	svc := &fakeSettlementSvc{entries: map[string][]repository.SettlementEntry{setOrgA: {{ID: "a1", OrganizationID: setOrgA}}}}
+	r := settlementRouter(t, svc, setOrgA, coretenant.OrganizationTypeCustomer, "settlement.read")
+	w := call(r, http.MethodGet, "/app/settlement/entries?kind=payment&from=2026-11-01&to=2026-11-30&search=inv&page=2&per_page=10", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body)
+	}
+	want := service.SettlementEntryFilter{
+		Kind: "payment", Search: "inv",
+		From:  time.Date(2026, 10, 31, 17, 0, 0, 0, time.UTC), // 1 Nov 00:00 WIB
+		To:    time.Date(2026, 11, 30, 17, 0, 0, 0, time.UTC), // 1 Des 00:00 WIB (eksklusif)
+		Limit: 10, Offset: 10,
+	}
+	if svc.filter != want {
+		t.Fatalf("filter = %+v, want %+v", svc.filter, want)
+	}
+	if w := call(r, http.MethodGet, "/app/settlement/entries?from=01-11-2026", ""); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("tanggal salah format = %d", w.Code)
+	}
+	svc.listErr = service.ErrInvalidSettlementFilter
+	if w := call(r, http.MethodGet, "/app/settlement/entries?kind=refund", ""); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "VALIDATION_ERROR") {
+		t.Fatalf("filter invalid = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestOwnBalanceIncludesActivity(t *testing.T) {
+	at := time.Date(2026, 11, 17, 3, 5, 0, 0, time.UTC)
+	svc := &fakeSettlementSvc{activity: service.SettlementActivity{PaymentCount: 9, SettlementCount: 1, LastSettlement: &service.LastSettlement{Amount: "692000.00", OccurredAt: at}}}
+	r := settlementRouter(t, svc, setOrgA, coretenant.OrganizationTypeCustomer, "settlement.read")
+	w := call(r, http.MethodGet, "/app/settlement/balance", "")
+	var body struct {
+		Data struct {
+			Balance         string `json:"balance"`
+			PaymentCount    int64  `json:"payment_count"`
+			SettlementCount int64  `json:"settlement_count"`
+			LastSettlement  *struct {
+				Amount     string    `json:"amount"`
+				OccurredAt time.Time `json:"occurred_at"`
+			} `json:"last_settlement"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("balance = %d %s", w.Code, w.Body)
+	}
+	d := body.Data
+	if d.Balance != "150000.75" || d.PaymentCount != 9 || d.SettlementCount != 1 || d.LastSettlement == nil || d.LastSettlement.Amount != "692000.00" || !d.LastSettlement.OccurredAt.Equal(at) {
+		t.Fatalf("data = %+v", d)
+	}
+	svc.activity = service.SettlementActivity{}
+	w = call(r, http.MethodGet, "/app/settlement/balance", "")
+	if !strings.Contains(w.Body.String(), `"last_settlement":null`) {
+		t.Fatalf("tanpa setoran = %s", w.Body)
+	}
+}
+
+func TestOwnEntriesExportCSV(t *testing.T) {
+	svc := &fakeSettlementSvc{entries: map[string][]repository.SettlementEntry{
+		setOrgA: {{ID: "a1", OrganizationID: setOrgA}}, setOrgB: {{ID: "b1", OrganizationID: setOrgB}},
+	}}
+	r := settlementRouter(t, svc, setOrgA, coretenant.OrganizationTypeCustomer, "settlement.read")
+	w := call(r, http.MethodGet, "/app/settlement/entries/export?kind=settlement&organization_id="+setOrgB, "")
+	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/csv") ||
+		!strings.Contains(w.Header().Get("Content-Disposition"), "attachment") || w.Body.String() != "a1\n" {
+		t.Fatalf("export = %d %v %q", w.Code, w.Header(), w.Body)
+	}
+	if svc.entriesOrg != setOrgA || svc.filter.Kind != "settlement" {
+		t.Fatalf("org=%s filter=%+v", svc.entriesOrg, svc.filter)
+	}
+	svc.listErr = service.ErrInvalidSettlementFilter
+	if w := call(r, http.MethodGet, "/app/settlement/entries/export?kind=x", ""); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("filter invalid = %d", w.Code)
+	}
+	r = settlementRouter(t, svc, setOrgA, coretenant.OrganizationTypeCustomer)
+	if w := call(r, http.MethodGet, "/app/settlement/entries/export", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("tanpa izin = %d", w.Code)
 	}
 }
