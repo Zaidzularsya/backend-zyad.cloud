@@ -263,7 +263,7 @@ func (r *assetRepository) MimeTotals(ctx context.Context, scope coretenant.Scope
 	return totals, nil
 }
 
-func (r *assetRepository) UpdateLocation(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass, storageKey string) error {
+func (r *assetRepository) UpdateLocation(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass, storageKey, expectedOldKey string) error {
 	if !scope.IsValid() {
 		return coretenant.ErrInvalidScope
 	}
@@ -271,11 +271,11 @@ func (r *assetRepository) UpdateLocation(ctx context.Context, scope coretenant.S
 	query := `
 		UPDATE asset_objects
 		SET class = $3, storage_key = $4, updated_at = NOW()
-		WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
+		WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL AND storage_key = $5
 	`
 
 	return r.withTx(ctx, scope, func(tx pgx.Tx) error {
-		cmdTag, err := tx.Exec(ctx, query, id, scope.OrganizationID(), class, storageKey)
+		cmdTag, err := tx.Exec(ctx, query, id, scope.OrganizationID(), class, storageKey, expectedOldKey)
 		if err != nil {
 			return err
 		}

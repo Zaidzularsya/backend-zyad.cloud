@@ -92,7 +92,14 @@ func TestAssetRepositoryListPageAndUpdateLocation(t *testing.T) {
 		t.Fatalf("MimeTotals = %+v err=%v", totals, err)
 	}
 
-	if err := r.UpdateLocation(ctx, scope, ids["b.pdf"], domain.ObjectClassPublic, "k/new"); err != nil {
+	before, err := r.Get(ctx, scope, ids["b.pdf"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpdateLocation(ctx, scope, ids["b.pdf"], domain.ObjectClassPublic, "k/new", "k/stale"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("UpdateLocation stale key = %v, want ErrNoRows", err)
+	}
+	if err := r.UpdateLocation(ctx, scope, ids["b.pdf"], domain.ObjectClassPublic, "k/new", before.StorageKey); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := r.Get(ctx, scope, ids["b.pdf"])
@@ -103,7 +110,7 @@ func TestAssetRepositoryListPageAndUpdateLocation(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&missing); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.UpdateLocation(ctx, scope, missing, domain.ObjectClassPublic, "x"); !errors.Is(err, pgx.ErrNoRows) {
+	if err := r.UpdateLocation(ctx, scope, missing, domain.ObjectClassPublic, "x", "y"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("UpdateLocation missing = %v, want ErrNoRows", err)
 	}
 }

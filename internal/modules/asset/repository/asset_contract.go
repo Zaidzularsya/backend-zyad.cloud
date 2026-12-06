@@ -25,9 +25,11 @@ type AssetRepository interface {
 	ListPage(context.Context, coretenant.Scope, ListFilter) ([]domain.AssetObject, int64, error)
 	// MimeTotals merekap jumlah dan ukuran object aktif per mime_type.
 	MimeTotals(context.Context, coretenant.Scope) ([]MimeTotal, error)
-	// UpdateLocation mengganti class + storage_key setelah object dipindah;
-	// pgx.ErrNoRows bila object tidak ada.
-	UpdateLocation(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass, storageKey string) error
+	// UpdateLocation mengganti class + storage_key setelah object dipindah,
+	// hanya bila storage_key saat ini = expectedOldKey (compare-and-swap supaya
+	// dua pemindahan bersamaan tidak meninggalkan object yatim);
+	// pgx.ErrNoRows bila object tidak ada atau key sudah berubah.
+	UpdateLocation(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass, storageKey, expectedOldKey string) error
 	Delete(context.Context, coretenant.Scope, string) error
 	// SumSizeBytes menjumlahkan size_bytes semua object aktif (belum dihapus)
 	// milik organization — dipakai untuk hitung total pemakaian storage tenant.

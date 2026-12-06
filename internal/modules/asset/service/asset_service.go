@@ -26,7 +26,11 @@ var (
 	ErrQuotaExceeded   = errors.New("tenant storage quota exceeded")
 	// ErrStorageReadUnsupported: provider storage tidak bisa membaca object privat.
 	ErrStorageReadUnsupported = errors.New("storage provider cannot read objects")
-	ErrInvalidObjectClass     = errors.New("invalid object class")
+	// ErrInvalidObjectClass: class tujuan ubah akses bukan public/private.
+	ErrInvalidObjectClass = errors.New("invalid object class")
+	// ErrStorageDeleteFailed: object public lama gagal dihapus sehingga
+	// pemindahan ke private dibatalkan (file tidak boleh tetap terbuka).
+	ErrStorageDeleteFailed = errors.New("storage object delete failed")
 	// ErrAccessChangeNotAllowed: hanya file unggahan manual yang boleh dibuat
 	// publik; file otomatis (quotation, invoice, email, CRM) tetap privat.
 	ErrAccessChangeNotAllowed = errors.New("access change not allowed for this file")
@@ -509,27 +513,68 @@ func (s *assetService) ChangeAccess(ctx context.Context, scope coretenant.Scope,
 	putErr := s.objectStorage.Put(ctx, newKey, rc, object.MimeType, object.SizeBytes)
 	_ = rc.Close()
 	if putErr != nil {
+		// Put bisa gagal setelah sebagian tertulis; buang salinan baru.
+		s.cleanupDelete(ctx, id, newKey)
 		return domain.AssetObject{}, putErr
 	}
 
-	if err := s.assetRepo.UpdateLocation(ctx, scope, id, class, newKey); err != nil {
-		// Row masih menunjuk key lama; salinan baru dibuang agar tidak yatim.
-		if delErr := s.objectStorage.Delete(ctx, newKey); delErr != nil {
-			s.logger.Warn("asset: gagal hapus salinan object setelah update lokasi gagal",
-				"object_id", id, "storage_key", newKey, "error", delErr)
-		}
+	oldKey, oldClass := object.StorageKey, object.Class
+	if err := s.assetRepo.UpdateLocation(ctx, scope, id, class, newKey, oldKey); err != nil {
+		// Row masih menunjuk key lama (atau sudah dipindah request lain: CAS
+		// miss); salinan baru dibuang agar tidak yatim.
+		s.cleanupDelete(ctx, id, newKey)
 		return domain.AssetObject{}, err
 	}
-	if err := s.objectStorage.Delete(ctx, object.StorageKey); err != nil {
-		// Best effort: row sudah pindah; key lama yatim tidak fatal, tapi object
-		// public lama masih bisa diakses, jadi dicatat untuk dibersihkan.
-		s.logger.Warn("asset: gagal hapus object lama setelah ubah akses",
-			"object_id", id, "storage_key", object.StorageKey, "error", err)
-	}
 
+	if delErr := s.deleteDetached(ctx, oldKey); delErr != nil {
+		if oldClass != domain.ObjectClassPublic {
+			// Object private lama yang yatim tidak terekspos; cukup dicatat.
+			s.logger.Warn("asset: gagal hapus object lama setelah ubah akses",
+				"object_id", id, "storage_key", oldKey, "error", delErr)
+		} else {
+			// Object public lama masih bisa diakses lewat URL publik: jangan
+			// laporkan private. Kembalikan row ke key lama (object-nya masih ada).
+			return domain.AssetObject{}, s.revertLocation(ctx, scope, id, oldClass, oldKey, newKey, delErr)
+		}
+	}
 	object.Class = class
 	object.StorageKey = newKey
 	object.PublicURL = ""
 	object.UpdatedAt = time.Now().UTC()
 	return s.decorate(object), nil
+}
+
+// changeAccessCleanupTimeout membatasi pembersihan storage yang dijalankan
+// lepas dari request (klien putus tidak boleh membatalkan pembersihan).
+const changeAccessCleanupTimeout = 10 * time.Second
+
+func (s *assetService) deleteDetached(ctx context.Context, key string) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeAccessCleanupTimeout)
+	defer cancel()
+	return s.objectStorage.Delete(dctx, key)
+}
+
+// cleanupDelete menghapus salinan baru secara best effort.
+func (s *assetService) cleanupDelete(ctx context.Context, id, key string) {
+	if err := s.deleteDetached(ctx, key); err != nil {
+		s.logger.Warn("asset: gagal hapus salinan object saat membatalkan ubah akses",
+			"object_id", id, "storage_key", key, "error", err)
+	}
+}
+
+// revertLocation mengembalikan row ke key/class lama setelah object public lama
+// gagal dihapus, lalu membuang salinan baru. Selalu mengembalikan error.
+func (s *assetService) revertLocation(ctx context.Context, scope coretenant.Scope, id string, oldClass domain.ObjectClass, oldKey, newKey string, delErr error) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeAccessCleanupTimeout)
+	defer cancel()
+	if err := s.assetRepo.UpdateLocation(rctx, scope, id, oldClass, oldKey, newKey); err != nil {
+		// Row kini private di key baru sementara object public lama masih ada:
+		// butuh pembersihan manual.
+		s.logger.Error("asset: gagal revert lokasi setelah object public lama gagal dihapus",
+			"object_id", id, "old_storage_key", oldKey, "new_storage_key", newKey,
+			"delete_error", delErr, "error", err)
+		return errors.Join(ErrStorageDeleteFailed, delErr, err)
+	}
+	s.cleanupDelete(ctx, id, newKey)
+	return errors.Join(ErrStorageDeleteFailed, delErr)
 }

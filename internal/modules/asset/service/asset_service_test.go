@@ -52,12 +52,16 @@ type assetRepoStub struct {
 
 	updateLocationCalls []updateLocationCall
 	updateLocationErr   error
+	// updateLocationErrs, bila diisi, dipakai per panggilan (urut) menggantikan updateLocationErr.
+	updateLocationErrs []error
+	onUpdateLocation   func()
 }
 
 type updateLocationCall struct {
-	ID         string
-	Class      domain.ObjectClass
-	StorageKey string
+	ID          string
+	Class       domain.ObjectClass
+	StorageKey  string
+	ExpectedOld string
 }
 
 func (s *assetRepoStub) ListPage(_ context.Context, _ coretenant.Scope, f repository.ListFilter) ([]domain.AssetObject, int64, error) {
@@ -69,8 +73,14 @@ func (s *assetRepoStub) MimeTotals(context.Context, coretenant.Scope) ([]reposit
 	return s.mimeTotals, s.mimeTotalsErr
 }
 
-func (s *assetRepoStub) UpdateLocation(_ context.Context, _ coretenant.Scope, id string, class domain.ObjectClass, storageKey string) error {
-	s.updateLocationCalls = append(s.updateLocationCalls, updateLocationCall{ID: id, Class: class, StorageKey: storageKey})
+func (s *assetRepoStub) UpdateLocation(_ context.Context, _ coretenant.Scope, id string, class domain.ObjectClass, storageKey, expectedOldKey string) error {
+	s.updateLocationCalls = append(s.updateLocationCalls, updateLocationCall{ID: id, Class: class, StorageKey: storageKey, ExpectedOld: expectedOldKey})
+	if s.onUpdateLocation != nil {
+		s.onUpdateLocation()
+	}
+	if n := len(s.updateLocationCalls); n <= len(s.updateLocationErrs) {
+		return s.updateLocationErrs[n-1]
+	}
 	return s.updateLocationErr
 }
 
@@ -617,6 +627,10 @@ type objectStorageMoveStub struct {
 	putSizes   []int64
 	putErr     error
 	deleteKeys []string
+	// deleteErrs memetakan key -> error untuk Delete.
+	deleteErrs map[string]error
+	// deleteCtxErrs mencatat ctx.Err() saat Delete dipanggil.
+	deleteCtxErrs []error
 }
 
 func (s *objectStorageMoveStub) Open(_ context.Context, key string) (io.ReadCloser, string, error) {
@@ -633,9 +647,10 @@ func (s *objectStorageMoveStub) Put(_ context.Context, key string, r io.Reader, 
 	return s.putErr
 }
 
-func (s *objectStorageMoveStub) Delete(_ context.Context, key string) error {
+func (s *objectStorageMoveStub) Delete(ctx context.Context, key string) error {
 	s.deleteKeys = append(s.deleteKeys, key)
-	return nil
+	s.deleteCtxErrs = append(s.deleteCtxErrs, ctx.Err())
+	return s.deleteErrs[key]
 }
 
 func (s *objectStorageMoveStub) storageCalls() int {
@@ -682,7 +697,7 @@ func TestChangeAccess_MovesObjectAndUpdatesRow(t *testing.T) {
 		t.Fatalf("UpdateLocation calls = %d, want 1", len(repo.updateLocationCalls))
 	}
 	call := repo.updateLocationCalls[0]
-	if call.ID != "a1" || call.Class != domain.ObjectClassPublic || call.StorageKey != newKey {
+	if call.ID != "a1" || call.Class != domain.ObjectClassPublic || call.StorageKey != newKey || call.ExpectedOld != old.StorageKey {
 		t.Fatalf("UpdateLocation call = %+v", call)
 	}
 	if !reflect.DeepEqual(store.deleteKeys, []string{old.StorageKey}) {
@@ -774,10 +789,9 @@ func TestChangeAccess_PutFailureLeavesRowAndOldObject(t *testing.T) {
 	if len(repo.updateLocationCalls) != 0 {
 		t.Fatal("UpdateLocation must not be called when Put fails")
 	}
-	for _, k := range store.deleteKeys {
-		if strings.Contains(k, "old.pdf") {
-			t.Fatalf("old key must not be deleted, deletes = %v", store.deleteKeys)
-		}
+	// Hanya salinan baru (yang mungkin tertulis sebagian) yang dibuang.
+	if !reflect.DeepEqual(store.deleteKeys, []string{store.putKeys[0]}) {
+		t.Fatalf("delete keys = %v, want only new key %q", store.deleteKeys, store.putKeys[0])
 	}
 }
 
@@ -811,5 +825,80 @@ func TestChangeAccess_RejectsForeignKeyAndUnreadableStorage(t *testing.T) {
 	svc2 := NewAssetService(repo2, &landingMediaSumStub{}, WithAssetObjectStorage(&objectStoragePutStub{}))
 	if _, err := svc2.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic); !errors.Is(err, ErrStorageReadUnsupported) {
 		t.Fatalf("err = %v, want ErrStorageReadUnsupported", err)
+	}
+}
+
+func TestChangeAccess_RevertsWhenOldPublicKeyDeleteFails(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPublic, "")
+	delErr := errors.New("s3 delete failed")
+	store.deleteErrs = map[string]error{old.StorageKey: delErr}
+	_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPrivate)
+	if !errors.Is(err, ErrStorageDeleteFailed) || !errors.Is(err, delErr) {
+		t.Fatalf("err = %v, want ErrStorageDeleteFailed wrapping %v", err, delErr)
+	}
+	newKey := store.putKeys[0]
+	if len(repo.updateLocationCalls) != 2 {
+		t.Fatalf("UpdateLocation calls = %+v, want 2 (move + revert)", repo.updateLocationCalls)
+	}
+	revert := repo.updateLocationCalls[1]
+	if revert.Class != domain.ObjectClassPublic || revert.StorageKey != old.StorageKey || revert.ExpectedOld != newKey {
+		t.Fatalf("revert call = %+v, want back to old key/class with expected new key", revert)
+	}
+	if !reflect.DeepEqual(store.deleteKeys, []string{old.StorageKey, newKey}) {
+		t.Fatalf("delete keys = %v, want [old, new]", store.deleteKeys)
+	}
+}
+
+func TestChangeAccess_OldPrivateKeyDeleteFailureIsLogOnly(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPrivate, "")
+	store.deleteErrs = map[string]error{old.StorageKey: errors.New("s3 delete failed")}
+	got, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
+	if err != nil {
+		t.Fatalf("ChangeAccess() error = %v, want nil (private orphan not exposed)", err)
+	}
+	if len(repo.updateLocationCalls) != 1 || got.StorageKey != store.putKeys[0] {
+		t.Fatalf("updates=%+v got=%+v", repo.updateLocationCalls, got)
+	}
+}
+
+func TestChangeAccess_CASMissDeletesNewKeyOnly(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPrivate, "")
+	repo.updateLocationErr = pgx.ErrNoRows
+	_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("err = %v, want pgx.ErrNoRows", err)
+	}
+	if repo.updateLocationCalls[0].ExpectedOld != old.StorageKey {
+		t.Fatalf("expected old key = %q, want %q", repo.updateLocationCalls[0].ExpectedOld, old.StorageKey)
+	}
+	if !reflect.DeepEqual(store.deleteKeys, []string{store.putKeys[0]}) {
+		t.Fatalf("delete keys = %v, want only new key", store.deleteKeys)
+	}
+}
+
+func TestChangeAccess_CleanupSurvivesCanceledRequest(t *testing.T) {
+	repo, store, svc, _ := changeAccessFixture(domain.ObjectClassPrivate, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	// Klien putus tepat saat update DB gagal: rollback hapus key baru tetap harus jalan.
+	repo.updateLocationErr = errors.New("db down")
+	repo.onUpdateLocation = cancel
+	_, _ = svc.ChangeAccess(ctx, mustAssetScope(t), "a1", domain.ObjectClassPublic)
+	if len(store.deleteCtxErrs) != 1 || store.deleteCtxErrs[0] != nil {
+		t.Fatalf("cleanup delete ctx errs = %v, want detached (nil)", store.deleteCtxErrs)
+	}
+}
+
+func TestChangeAccess_RevertFailureKeepsNewKey(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPublic, "")
+	store.deleteErrs = map[string]error{old.StorageKey: errors.New("s3 delete failed")}
+	revertErr := errors.New("db down")
+	repo.updateLocationErrs = []error{nil, revertErr}
+	_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPrivate)
+	if !errors.Is(err, ErrStorageDeleteFailed) || !errors.Is(err, revertErr) {
+		t.Fatalf("err = %v, want ErrStorageDeleteFailed and revert error", err)
+	}
+	// Row tetap menunjuk key baru, jadi key baru tidak boleh dihapus.
+	if !reflect.DeepEqual(store.deleteKeys, []string{old.StorageKey}) {
+		t.Fatalf("delete keys = %v, want only old key attempt", store.deleteKeys)
 	}
 }
