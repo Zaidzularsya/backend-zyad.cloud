@@ -865,8 +865,8 @@ func TestChangeAccess_CASMissDeletesNewKeyOnly(t *testing.T) {
 	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPrivate, "")
 	repo.updateLocationErr = pgx.ErrNoRows
 	_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("err = %v, want pgx.ErrNoRows", err)
+	if !errors.Is(err, ErrAccessChangeConflict) || !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("err = %v, want ErrAccessChangeConflict wrapping pgx.ErrNoRows", err)
 	}
 	if repo.updateLocationCalls[0].ExpectedOld != old.StorageKey {
 		t.Fatalf("expected old key = %q, want %q", repo.updateLocationCalls[0].ExpectedOld, old.StorageKey)

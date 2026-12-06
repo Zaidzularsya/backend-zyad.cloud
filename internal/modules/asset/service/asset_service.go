@@ -34,6 +34,9 @@ var (
 	// ErrAccessChangeNotAllowed: hanya file unggahan manual yang boleh dibuat
 	// publik; file otomatis (quotation, invoice, email, CRM) tetap privat.
 	ErrAccessChangeNotAllowed = errors.New("access change not allowed for this file")
+	// ErrAccessChangeConflict: compare-and-swap UpdateLocation meleset karena
+	// request lain sudah memindahkan/menghapus object yang sama.
+	ErrAccessChangeConflict = errors.New("access change conflicts with a concurrent change")
 )
 
 // MaxObjectSizeBytes: batas per-file. Sama seperti landing media untuk saat
@@ -523,6 +526,10 @@ func (s *assetService) ChangeAccess(ctx context.Context, scope coretenant.Scope,
 		// Row masih menunjuk key lama (atau sudah dipindah request lain: CAS
 		// miss); salinan baru dibuang agar tidak yatim.
 		s.cleanupDelete(ctx, id, newKey)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Object sudah dipastikan ada lewat Get di atas, jadi miss = perubahan bersamaan.
+			return domain.AssetObject{}, errors.Join(ErrAccessChangeConflict, err)
+		}
 		return domain.AssetObject{}, err
 	}
 
