@@ -33,7 +33,11 @@ type AssetObject struct {
 	Class          ObjectClass `json:"class"`
 	Label          string      `json:"label,omitempty"`
 	// PublicURL / DownloadURL diturunkan oleh service, tidak disimpan di DB.
-	PublicURL string     `json:"public_url,omitempty"`
+	PublicURL string `json:"public_url,omitempty"`
+	// OwnerName, Category, dan Origin juga diturunkan (bukan kolom DB).
+	OwnerName string     `json:"owner_name,omitempty"`
+	Category  Category   `json:"category"`
+	Origin    Origin     `json:"origin"`
 	CreatedBy string     `json:"created_by"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
