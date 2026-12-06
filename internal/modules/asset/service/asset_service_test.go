@@ -606,3 +606,210 @@ func TestDownloadURL_FallsBackToPlainPresign(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// objectStorageMoveStub mencatat semua panggilan Open/Put/Delete untuk tes ChangeAccess.
+type objectStorageMoveStub struct {
+	content    string
+	openKeys   []string
+	putKeys    []string
+	putBodies  []string
+	putMimes   []string
+	putSizes   []int64
+	putErr     error
+	deleteKeys []string
+}
+
+func (s *objectStorageMoveStub) Open(_ context.Context, key string) (io.ReadCloser, string, error) {
+	s.openKeys = append(s.openKeys, key)
+	return io.NopCloser(strings.NewReader(s.content)), "application/octet-stream", nil
+}
+
+func (s *objectStorageMoveStub) Put(_ context.Context, key string, r io.Reader, mime string, size int64) error {
+	s.putKeys = append(s.putKeys, key)
+	b, _ := io.ReadAll(r)
+	s.putBodies = append(s.putBodies, string(b))
+	s.putMimes = append(s.putMimes, mime)
+	s.putSizes = append(s.putSizes, size)
+	return s.putErr
+}
+
+func (s *objectStorageMoveStub) Delete(_ context.Context, key string) error {
+	s.deleteKeys = append(s.deleteKeys, key)
+	return nil
+}
+
+func (s *objectStorageMoveStub) storageCalls() int {
+	return len(s.openKeys) + len(s.putKeys) + len(s.deleteKeys)
+}
+
+func changeAccessFixture(class domain.ObjectClass, label string) (*assetRepoStub, *objectStorageMoveStub, AssetService, domain.AssetObject) {
+	oldKey := "organizations/" + assetServiceOrganizationID + "/" + string(class) + "/tenant-storage/old.pdf"
+	obj := domain.AssetObject{
+		ID: "a1", StorageKey: oldKey, Filename: "laporan.pdf", MimeType: "application/pdf",
+		SizeBytes: 4, Class: class, Label: label,
+	}
+	repo := &assetRepoStub{getResult: obj}
+	store := &objectStorageMoveStub{content: "%PDF"}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(store),
+		WithAssetPublicBaseURL("https://api.example.test"))
+	return repo, store, svc, obj
+}
+
+func TestChangeAccess_MovesObjectAndUpdatesRow(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPrivate, "")
+	got, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
+	if err != nil {
+		t.Fatalf("ChangeAccess() error = %v", err)
+	}
+	if len(store.openKeys) != 1 || store.openKeys[0] != old.StorageKey {
+		t.Fatalf("open keys = %v, want [%s]", store.openKeys, old.StorageKey)
+	}
+	if len(store.putKeys) != 1 {
+		t.Fatalf("put calls = %d, want 1", len(store.putKeys))
+	}
+	newKey := store.putKeys[0]
+	wantPrefix := "organizations/" + assetServiceOrganizationID + "/public/tenant-storage/"
+	if !strings.HasPrefix(newKey, wantPrefix) || !strings.Contains(newKey, "/public/") || newKey == old.StorageKey {
+		t.Fatalf("new key = %q, want prefix %q", newKey, wantPrefix)
+	}
+	if !strings.HasSuffix(newKey, ".pdf") {
+		t.Fatalf("new key = %q, want .pdf extension", newKey)
+	}
+	if store.putBodies[0] != "%PDF" || store.putMimes[0] != old.MimeType || store.putSizes[0] != old.SizeBytes {
+		t.Fatalf("put body=%q mime=%q size=%d", store.putBodies[0], store.putMimes[0], store.putSizes[0])
+	}
+	if len(repo.updateLocationCalls) != 1 {
+		t.Fatalf("UpdateLocation calls = %d, want 1", len(repo.updateLocationCalls))
+	}
+	call := repo.updateLocationCalls[0]
+	if call.ID != "a1" || call.Class != domain.ObjectClassPublic || call.StorageKey != newKey {
+		t.Fatalf("UpdateLocation call = %+v", call)
+	}
+	if !reflect.DeepEqual(store.deleteKeys, []string{old.StorageKey}) {
+		t.Fatalf("delete keys = %v, want only old key", store.deleteKeys)
+	}
+	if got.StorageKey != newKey || got.Class != domain.ObjectClassPublic {
+		t.Fatalf("returned object = %+v", got)
+	}
+	if got.PublicURL != "https://api.example.test/public/media/"+newKey {
+		t.Fatalf("PublicURL = %q", got.PublicURL)
+	}
+	if got.Origin != domain.OriginManual || got.Category == "" {
+		t.Fatalf("object not decorated: %+v", got)
+	}
+}
+
+func TestChangeAccess_PublicToPrivate(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPublic, "brosur")
+	got, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPrivate)
+	if err != nil {
+		t.Fatalf("ChangeAccess() error = %v", err)
+	}
+	newKey := store.putKeys[0]
+	if !strings.Contains(newKey, "/private/tenant-storage/") {
+		t.Fatalf("new key = %q, want private segment", newKey)
+	}
+	if repo.updateLocationCalls[0].Class != domain.ObjectClassPrivate || repo.updateLocationCalls[0].StorageKey != newKey {
+		t.Fatalf("UpdateLocation call = %+v", repo.updateLocationCalls[0])
+	}
+	if !reflect.DeepEqual(store.deleteKeys, []string{old.StorageKey}) {
+		t.Fatalf("delete keys = %v", store.deleteKeys)
+	}
+	if got.PublicURL != "" || got.Class != domain.ObjectClassPrivate || got.StorageKey != newKey {
+		t.Fatalf("returned object = %+v", got)
+	}
+}
+
+func TestChangeAccess_NoopWhenSameClass(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPublic, "")
+	got, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
+	if err != nil {
+		t.Fatalf("ChangeAccess() error = %v", err)
+	}
+	if store.storageCalls() != 0 || len(repo.updateLocationCalls) != 0 {
+		t.Fatalf("no-op expected: storage calls=%d updates=%d", store.storageCalls(), len(repo.updateLocationCalls))
+	}
+	if got.StorageKey != old.StorageKey || got.PublicURL == "" {
+		t.Fatalf("returned object = %+v", got)
+	}
+}
+
+func TestChangeAccess_RejectsNonManualOrigin(t *testing.T) {
+	for _, label := range []string{"invoice", "mail_message:x", "crm_lead:abc", "quotation"} {
+		repo, store, svc, _ := changeAccessFixture(domain.ObjectClassPrivate, label)
+		_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
+		if !errors.Is(err, ErrAccessChangeNotAllowed) {
+			t.Fatalf("label %q: err = %v, want ErrAccessChangeNotAllowed", label, err)
+		}
+		if store.storageCalls() != 0 || len(repo.updateLocationCalls) != 0 {
+			t.Fatalf("label %q: storage/repo must not be touched", label)
+		}
+	}
+}
+
+func TestChangeAccess_RollsBackNewKeyWhenUpdateFails(t *testing.T) {
+	repo, store, svc, old := changeAccessFixture(domain.ObjectClassPrivate, "")
+	updateErr := errors.New("db down")
+	repo.updateLocationErr = updateErr
+	_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
+	if !errors.Is(err, updateErr) {
+		t.Fatalf("err = %v, want %v", err, updateErr)
+	}
+	if len(store.putKeys) != 1 {
+		t.Fatalf("put calls = %d", len(store.putKeys))
+	}
+	if !reflect.DeepEqual(store.deleteKeys, []string{store.putKeys[0]}) {
+		t.Fatalf("delete keys = %v, want only new key %q (old %q must stay)", store.deleteKeys, store.putKeys[0], old.StorageKey)
+	}
+}
+
+func TestChangeAccess_PutFailureLeavesRowAndOldObject(t *testing.T) {
+	repo, store, svc, _ := changeAccessFixture(domain.ObjectClassPrivate, "")
+	putErr := errors.New("s3 down")
+	store.putErr = putErr
+	_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic)
+	if !errors.Is(err, putErr) {
+		t.Fatalf("err = %v, want %v", err, putErr)
+	}
+	if len(repo.updateLocationCalls) != 0 {
+		t.Fatal("UpdateLocation must not be called when Put fails")
+	}
+	for _, k := range store.deleteKeys {
+		if strings.Contains(k, "old.pdf") {
+			t.Fatalf("old key must not be deleted, deletes = %v", store.deleteKeys)
+		}
+	}
+}
+
+func TestChangeAccess_InvalidClass(t *testing.T) {
+	for _, class := range []domain.ObjectClass{"", "temp", "secret"} {
+		repo, store, svc, _ := changeAccessFixture(domain.ObjectClassPrivate, "")
+		_, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", class)
+		if !errors.Is(err, ErrInvalidObjectClass) {
+			t.Fatalf("class %q: err = %v, want ErrInvalidObjectClass", class, err)
+		}
+		if store.storageCalls() != 0 || len(repo.updateLocationCalls) != 0 {
+			t.Fatalf("class %q: nothing must be touched", class)
+		}
+	}
+}
+
+func TestChangeAccess_RejectsForeignKeyAndUnreadableStorage(t *testing.T) {
+	foreign := "organizations/22222222-2222-2222-2222-222222222222/private/tenant-storage/q.pdf"
+	repo := &assetRepoStub{getResult: domain.AssetObject{ID: "a1", StorageKey: foreign, Filename: "q.pdf",
+		MimeType: "application/pdf", SizeBytes: 4, Class: domain.ObjectClassPrivate}}
+	store := &objectStorageMoveStub{content: "%PDF"}
+	svc := NewAssetService(repo, &landingMediaSumStub{}, WithAssetObjectStorage(store))
+	if _, err := svc.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic); err == nil {
+		t.Fatal("foreign object key must be rejected")
+	}
+	if store.storageCalls() != 0 || len(repo.updateLocationCalls) != 0 {
+		t.Fatal("foreign key: nothing must be touched")
+	}
+
+	repo2, _, _, _ := changeAccessFixture(domain.ObjectClassPrivate, "")
+	svc2 := NewAssetService(repo2, &landingMediaSumStub{}, WithAssetObjectStorage(&objectStoragePutStub{}))
+	if _, err := svc2.ChangeAccess(context.Background(), mustAssetScope(t), "a1", domain.ObjectClassPublic); !errors.Is(err, ErrStorageReadUnsupported) {
+		t.Fatalf("err = %v, want ErrStorageReadUnsupported", err)
+	}
+}

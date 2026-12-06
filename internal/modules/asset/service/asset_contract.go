@@ -93,6 +93,9 @@ type AssetService interface {
 	GetSummary(ctx context.Context, scope coretenant.Scope) (Summary, error)
 	// OpenObject membaca isi object privat setelah kepemilikan tenant divalidasi.
 	OpenObject(ctx context.Context, scope coretenant.Scope, id string) (io.ReadCloser, domain.AssetObject, error)
+	// ChangeAccess memindahkan object manual antara class public dan private.
+	// Idempoten bila class sudah sama.
+	ChangeAccess(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass) (domain.AssetObject, error)
 }
 
 // LandingMediaSumRepository adalah subset kecil dari

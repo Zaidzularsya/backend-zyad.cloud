@@ -26,6 +26,10 @@ var (
 	ErrQuotaExceeded   = errors.New("tenant storage quota exceeded")
 	// ErrStorageReadUnsupported: provider storage tidak bisa membaca object privat.
 	ErrStorageReadUnsupported = errors.New("storage provider cannot read objects")
+	ErrInvalidObjectClass     = errors.New("invalid object class")
+	// ErrAccessChangeNotAllowed: hanya file unggahan manual yang boleh dibuat
+	// publik; file otomatis (quotation, invoice, email, CRM) tetap privat.
+	ErrAccessChangeNotAllowed = errors.New("access change not allowed for this file")
 )
 
 // MaxObjectSizeBytes: batas per-file. Sama seperti landing media untuk saat
@@ -459,4 +463,73 @@ func (s *assetService) OpenObject(ctx context.Context, scope coretenant.Scope, i
 		return nil, domain.AssetObject{}, err
 	}
 	return rc, object, nil
+}
+
+// ChangeAccess memindahkan object ke key space class baru (segmen class ada di
+// key, jadi ubah akses = salin ke key baru). Urutan dijaga supaya kegagalan di
+// tengah tidak pernah membuat row menunjuk ke object yang tidak ada.
+func (s *assetService) ChangeAccess(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass) (domain.AssetObject, error) {
+	if !class.IsValid() {
+		return domain.AssetObject{}, ErrInvalidObjectClass
+	}
+	object, err := s.assetRepo.Get(ctx, scope, id)
+	if err != nil {
+		return domain.AssetObject{}, err
+	}
+	if object.Class == class {
+		return s.decorate(object), nil
+	}
+	if domain.OriginFromLabel(object.Label) != domain.OriginManual {
+		return domain.AssetObject{}, ErrAccessChangeNotAllowed
+	}
+	// Row yang dimanipulasi tidak boleh membuat object tenant lain ikut tersalin ke public.
+	if err := storage.ValidateObjectOwnership(scope, object.StorageKey); err != nil {
+		return domain.AssetObject{}, err
+	}
+	reader, ok := s.objectStorage.(storage.PrivateObjectReader)
+	if !ok {
+		return domain.AssetObject{}, ErrStorageReadUnsupported
+	}
+
+	newKey, err := storage.NewRandomObjectKey(storage.ObjectKeyInput{
+		Scope:     scope,
+		Class:     storage.ObjectClass(class),
+		Namespace: assetStorageNamespace,
+		Filename:  object.Filename,
+		Extension: path.Ext(object.Filename),
+	})
+	if err != nil {
+		return domain.AssetObject{}, err
+	}
+
+	rc, _, err := reader.Open(ctx, object.StorageKey)
+	if err != nil {
+		return domain.AssetObject{}, err
+	}
+	putErr := s.objectStorage.Put(ctx, newKey, rc, object.MimeType, object.SizeBytes)
+	_ = rc.Close()
+	if putErr != nil {
+		return domain.AssetObject{}, putErr
+	}
+
+	if err := s.assetRepo.UpdateLocation(ctx, scope, id, class, newKey); err != nil {
+		// Row masih menunjuk key lama; salinan baru dibuang agar tidak yatim.
+		if delErr := s.objectStorage.Delete(ctx, newKey); delErr != nil {
+			s.logger.Warn("asset: gagal hapus salinan object setelah update lokasi gagal",
+				"object_id", id, "storage_key", newKey, "error", delErr)
+		}
+		return domain.AssetObject{}, err
+	}
+	if err := s.objectStorage.Delete(ctx, object.StorageKey); err != nil {
+		// Best effort: row sudah pindah; key lama yatim tidak fatal, tapi object
+		// public lama masih bisa diakses, jadi dicatat untuk dibersihkan.
+		s.logger.Warn("asset: gagal hapus object lama setelah ubah akses",
+			"object_id", id, "storage_key", object.StorageKey, "error", err)
+	}
+
+	object.Class = class
+	object.StorageKey = newKey
+	object.PublicURL = ""
+	object.UpdatedAt = time.Now().UTC()
+	return s.decorate(object), nil
 }
