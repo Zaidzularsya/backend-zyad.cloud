@@ -86,3 +86,20 @@ func TestLoadSocialAppLinks(t *testing.T) {
 		t.Fatalf("social = %+v", s)
 	}
 }
+
+func TestLoadSocialVideoConfig(t *testing.T) {
+	for _, k := range []string{"SOCIAL_VIDEO_ENABLED", "SOCIAL_FFMPEG_BIN", "SOCIAL_FFPROBE_BIN"} {
+		t.Setenv(k, "")
+	}
+	f := LoadSocial("http://f", "jwt").Feed
+	if f.VideoEnabled || f.FfmpegBin != "ffmpeg" || f.FfprobeBin != "ffprobe" {
+		t.Fatalf("defaults: enabled=%v ffmpeg=%q ffprobe=%q", f.VideoEnabled, f.FfmpegBin, f.FfprobeBin)
+	}
+	t.Setenv("SOCIAL_VIDEO_ENABLED", "true")
+	t.Setenv("SOCIAL_FFMPEG_BIN", "/opt/ff/ffmpeg")
+	t.Setenv("SOCIAL_FFPROBE_BIN", "/opt/ff/ffprobe")
+	f = LoadSocial("http://f", "jwt").Feed
+	if !f.VideoEnabled || f.FfmpegBin != "/opt/ff/ffmpeg" || f.FfprobeBin != "/opt/ff/ffprobe" {
+		t.Fatalf("set: %+v", f)
+	}
+}

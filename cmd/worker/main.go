@@ -109,6 +109,9 @@ func main() {
 		runSocialPartitions(ctx, log, socialPartitions)
 		if socialFeed != nil {
 			runSocialMediaProcessor(ctx, log, socialFeed.Processor)
+			if socialFeed.VideoProcessor != nil {
+				runSocialMediaProcessor(ctx, log, socialFeed.VideoProcessor)
+			}
 			runSocialMediaJanitor(ctx, log, socialFeed.Janitor)
 			runSocialMediaQuarantine(ctx, log, socialFeed.Quarantiner)
 			runSocialStorageAlert(ctx, log, socialStorageAlerter)
@@ -191,6 +194,11 @@ func main() {
 	if socialFeed != nil {
 		log.Info("starting social media processor", "interval", socialMediaProcessorInterval.String())
 		go runEvery(ctx, socialMediaProcessorInterval, func() { runSocialMediaProcessor(ctx, log, socialFeed.Processor) })
+		if socialFeed.VideoProcessor != nil {
+			// Own goroutine: one transcode can take minutes and must not hold photos back.
+			log.Info("starting social video processor", "interval", socialMediaProcessorInterval.String())
+			go runEvery(ctx, socialMediaProcessorInterval, func() { runSocialMediaProcessor(ctx, log, socialFeed.VideoProcessor) })
+		}
 		log.Info("starting social media janitor", "interval", socialMediaJanitorInterval.String())
 		go runEvery(ctx, socialMediaJanitorInterval, func() { runSocialMediaJanitor(ctx, log, socialFeed.Janitor) })
 		log.Info("starting social media quarantine", "interval", socialMediaProcessorInterval.String())
@@ -400,7 +408,7 @@ const (
 	socialStorageAlertInterval = 15 * time.Minute
 )
 
-// runSocialMediaProcessor drains up to socialMediaDrainMax photos per tick.
+// runSocialMediaProcessor drains up to socialMediaDrainMax media objects per tick.
 func runSocialMediaProcessor(ctx context.Context, log *slog.Logger, processor *socialservice.MediaProcessor) {
 	for i := 0; i < socialMediaDrainMax; i++ {
 		processed, err := processor.RunOnce(ctx)

@@ -63,7 +63,7 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 		counter = redisClient
 	}
 	userStates := socialrepo.NewUserStateRepository(db)
-	limits := socialservice.FeedLimits{UserQuotaBytes: cfg.UserQuotaBytes, TotalCapBytes: cfg.TotalCapBytes}
+	limits := socialservice.FeedLimits{UserQuotaBytes: cfg.UserQuotaBytes, TotalCapBytes: cfg.TotalCapBytes, VideoEnabled: cfg.VideoEnabled}
 	posts := socialrepo.NewPostRepository(db)
 	settings := socialservice.NewPlatformSettingsService(socialrepo.NewPlatformSettingsRepository(db), time.Now)
 	svc := socialservice.NewFeedService(
@@ -87,6 +87,9 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 // SocialFeedWorker holds the worker jobs of the social feed (spec §6.3, §6.13).
 type SocialFeedWorker struct {
 	Processor *socialservice.MediaProcessor
+	// VideoProcessor transcodes videos with ffmpeg on its own ticker; nil while
+	// SOCIAL_VIDEO_ENABLED=false.
+	VideoProcessor *socialservice.MediaProcessor
 	Janitor   *socialservice.MediaJanitor
 	// Quarantiner moves media of deleted posts to quarantine/ (and back/purge).
 	Quarantiner *socialservice.MediaQuarantiner
@@ -106,7 +109,12 @@ func NewSocialFeedWorker(db *database.Pool, cfg config.SocialFeedConfig, log *sl
 		return nil, fmt.Errorf("social feed storage: %w", err)
 	}
 	media := socialrepo.NewMediaRepository(db)
+	var video *socialservice.MediaProcessor
+	if cfg.VideoEnabled {
+		video = socialservice.NewVideoProcessor(media, provider, socialservice.NewFfmpegTranscoder(cfg.FfmpegBin, cfg.FfprobeBin), time.Now, log)
+	}
 	return &SocialFeedWorker{
+		VideoProcessor: video,
 		Processor:   socialservice.NewMediaProcessor(media, provider, socialservice.NewVipsConverter(cfg.VipsBin), time.Now, log),
 		Janitor:     socialservice.NewMediaJanitor(media, provider, time.Now, log),
 		Quarantiner: socialservice.NewMediaQuarantiner(media, provider, time.Now, log),

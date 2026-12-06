@@ -42,18 +42,22 @@ type failCall struct {
 }
 
 type fakeQueue struct {
-	items     []domain.MediaObject
-	claimErr  error
-	readyErr  error
-	retryErr  error
-	failErr   error
-	published bool
-	ready     []readyCall
-	retries   []retryCall
-	fails     []failCall
+	claimKinds []string
+	leases     []time.Duration
+	items      []domain.MediaObject
+	claimErr   error
+	readyErr   error
+	retryErr   error
+	failErr    error
+	published  bool
+	ready      []readyCall
+	retries    []retryCall
+	fails      []failCall
 }
 
-func (q *fakeQueue) ClaimNext(context.Context, time.Time, time.Duration) (domain.MediaObject, bool, error) {
+func (q *fakeQueue) ClaimNextKind(_ context.Context, kind string, _ time.Time, lease time.Duration) (domain.MediaObject, bool, error) {
+	q.claimKinds = append(q.claimKinds, kind)
+	q.leases = append(q.leases, lease)
 	if q.claimErr != nil {
 		return domain.MediaObject{}, false, q.claimErr
 	}

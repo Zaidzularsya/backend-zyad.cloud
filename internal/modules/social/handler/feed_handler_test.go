@@ -223,7 +223,7 @@ func TestCreatePostResponseContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(keysOf(env.Data), ",")
-	want := "author,body,comment_count,created_at,edited_at,failure_reason,id,is_mine,like_count,liked_by_me,page,photos,published_at,saved_by_me,status"
+	want := "author,body,comment_count,created_at,edited_at,failure_reason,id,is_mine,like_count,liked_by_me,page,photos,published_at,saved_by_me,status,video"
 	if got != want {
 		t.Fatalf("post keys = %s\nwant      %s", got, want)
 	}
