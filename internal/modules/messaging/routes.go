@@ -12,6 +12,8 @@ import (
 type Handlers struct {
 	// DM is nil when SOCIAL_FEED_ENABLED=false.
 	DM *handler.DMHandler
+	// WS is GET /me/ws; nil when SOCIAL_FEED_ENABLED=false.
+	WS *handler.WSHandler
 }
 
 // RegisterRoutes mounts on the authenticated group without tenant middleware
@@ -19,5 +21,8 @@ type Handlers struct {
 func RegisterRoutes(protected *gin.RouterGroup, h Handlers) {
 	if h.DM != nil {
 		h.DM.RegisterRoutes(protected)
+	}
+	if h.WS != nil {
+		h.WS.RegisterRoutes(protected)
 	}
 }

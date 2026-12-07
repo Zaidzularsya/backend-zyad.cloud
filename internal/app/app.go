@@ -299,7 +299,8 @@ func New(ctx context.Context) (*App, error) {
 	}
 	socialMod.Handlers.PageTenant = buildSocialPageTenant(db, cfg.Social.Feed.Enabled, socialPages)
 	socialMod.Handlers.PagePost = buildSocialPagePost(db, socialMod.FeedCore, socialPages).WithShareLinks(socialMod.ShareLinks)
-	messagingMod, err := buildMessaging(db, redisClient, cfg.Social.Feed, socialMod.FeedCore, log)
+	messagingMod, err := buildMessaging(db, redisClient, cfg.Social.Feed, socialMod.FeedCore,
+		wsOriginPatterns(cfg.App.FrontendURL, cfg.MultiTenant.PlatformPrimaryDomain), log)
 	if err != nil {
 		return nil, fmt.Errorf("build messaging module: %w", err)
 	}

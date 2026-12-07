@@ -11192,6 +11192,51 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/ws:
+    get:
+      summary: Realtime WebSocket for direct messages and notifications
+      operationId: openUserWebSocket
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        Upgrades to a WebSocket that carries my realtime events (one socket per device). Authentication runs
+        before the upgrade with the usual `Authorization: Bearer` header, so a missing or invalid token gets a
+        plain HTTP 401. Browser requests must come from the same origin or a configured web app origin
+        (otherwise 403); native clients send no `Origin` and are accepted. No tenant context. Returns plain
+        404 when `SOCIAL_FEED_ENABLED=false`.
+
+
+        Server → client: text frames shaped as `UserRealtimeEvent`. The first frame is always `unread` with
+        `dm_unread` and `notification_unread`. Then `dm.message` (`conversation_id`, `message_id`, `message`,
+        and `dm_unread` for the recipient), `dm.read` (`conversation_id`, `user_id` = reader, `message_id`),
+        `dm.typing` (`conversation_id`, `user_id`), `notification.new` (`notification_unread`), `unread`
+        (updated counters) and `pong`. Delivery is at-most-once: refetch state after every (re)connect.
+
+
+        Client → server: text frames shaped as `UserRealtimeClientFrame`: `{"type":"typing","conversation_id":"…"}`
+        and `{"type":"ping"}` (answered with `{"type":"pong"}`). Typing is forwarded to the other participant as
+        `dm.typing` at most once per 3 seconds per conversation; typing in a conversation I am not part of, or
+        while either side has blocked the other, is dropped silently. Unknown frames are ignored.
+
+
+        The server sends a WebSocket ping every 25 seconds and closes the socket when a ping fails or nothing
+        (frame, ping or pong) arrives from the client for 60 seconds (close code 1008). A client frame larger
+        than 4 KB closes the socket with 1009. At most 5 sockets per user per API process: the next one is
+        accepted and closed at once with code 4429. Code 1013 means the realtime bus is unavailable; reconnect
+        with backoff.
+      responses:
+        "101":
+          description: "Switching protocols; frames as described above"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "Origin not allowed"
   /api/v1/social/posts:
     post:
       summary: Create a post (text and/or uploaded photos)
@@ -23168,6 +23213,44 @@ components:
           type: string
         data:
           $ref: "#/components/schemas/DMMediaStatus"
+    UserRealtimeEvent:
+      type: object
+      description: Server → client frame on `GET /me/ws`.
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [unread, dm.message, dm.read, dm.typing, notification.new, pong]
+        conversation_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: "`dm.read`: who read; `dm.typing`: who is typing."
+        message_id:
+          type: string
+          format: uuid
+        message:
+          $ref: "#/components/schemas/DMMessage"
+        dm_unread:
+          type: integer
+          description: Present on `unread` and on `dm.message` for the recipient.
+        notification_unread:
+          type: integer
+          description: Present on `unread` and `notification.new`.
+    UserRealtimeClientFrame:
+      type: object
+      description: Client → server frame on `GET /me/ws` (max 4 KB).
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [typing, ping]
+        conversation_id:
+          type: string
+          format: uuid
+          description: Required for `typing`.
     SocialUploadTicketEnvelope:
       type: object
       required: [success, message, data]

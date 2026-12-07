@@ -25,6 +25,7 @@ const (
 	EventMessage = "dm.message"
 	EventRead    = "dm.read"
 	EventUnread  = "unread"
+	EventTyping  = "dm.typing"
 )
 
 // BlockChecker reports a block in either direction between two users.

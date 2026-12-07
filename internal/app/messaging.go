@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 	"time"
 
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/realtime/userbus"
+	inboxrepo "zyad.cloud/internal/modules/inbox/repository"
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	"zyad.cloud/internal/modules/messaging"
 	messagingdomain "zyad.cloud/internal/modules/messaging/domain"
 	messaginghandler "zyad.cloud/internal/modules/messaging/handler"
@@ -37,6 +41,9 @@ type messagingModule struct {
 	// Bus is always set (Redis pub/sub, or in-process without Redis) so later
 	// consumers (WebSocket, inbox) share one instance.
 	Bus userEventBus
+	// Inbox is the notification inbox service (nil when the feed is off),
+	// shared by its routes and the notification sink.
+	Inbox *inboxservice.InboxService
 }
 
 // newUserEventBus uses Redis when available so events reach connections on
@@ -48,9 +55,11 @@ func newUserEventBus(redisClient *redis.Client, log *slog.Logger) userEventBus {
 	return userbus.NewBus(redisClient, log)
 }
 
-// buildMessaging wires DMs. The handler is nil when SOCIAL_FEED_ENABLED=false
-// (routes absent, 404): DMs reuse the social media bucket, blocks and suspensions.
-func buildMessaging(db *database.Pool, redisClient *redis.Client, feed config.SocialFeedConfig, core *socialFeedCore, log *slog.Logger) (messagingModule, error) {
+// buildMessaging wires DMs, the notification inbox and the user WebSocket.
+// Handlers are nil when SOCIAL_FEED_ENABLED=false (routes absent, 404): DMs
+// reuse the social media bucket, blocks and suspensions. wsOrigins are the
+// browser origins the WebSocket accepts besides same-origin.
+func buildMessaging(db *database.Pool, redisClient *redis.Client, feed config.SocialFeedConfig, core *socialFeedCore, wsOrigins []string, log *slog.Logger) (messagingModule, error) {
 	mod := messagingModule{Bus: newUserEventBus(redisClient, log)}
 	if core == nil {
 		return mod, nil
@@ -61,8 +70,10 @@ func buildMessaging(db *database.Pool, redisClient *redis.Client, feed config.So
 	if err != nil {
 		return messagingModule{}, fmt.Errorf("dm photo storage: %w", err)
 	}
-	svc := messagingservice.NewDMService(messagingrepo.NewDMRepo(db), messagingservice.Deps{
-		Blocks:     socialrepo.NewRelationRepository(db),
+	dmRepo := messagingrepo.NewDMRepo(db)
+	blocks := socialrepo.NewRelationRepository(db)
+	svc := messagingservice.NewDMService(dmRepo, messagingservice.Deps{
+		Blocks:     blocks,
 		Users:      dmUserDirectory{db: db},
 		Suspension: socialrepo.NewUserStateRepository(db),
 		Media:      dmMediaStore{media: socialrepo.NewMediaRepository(db)},
@@ -72,7 +83,29 @@ func buildMessaging(db *database.Pool, redisClient *redis.Client, feed config.So
 		Log:        log,
 	})
 	mod.Handlers.DM = messaginghandler.NewDMHandler(svc, core.counter)
+	mod.Inbox = inboxservice.NewInboxService(inboxrepo.NewNotificationRepository(db), mod.Bus, time.Now)
+	mod.Handlers.WS = messaginghandler.NewWSHandler(messaginghandler.WSDeps{
+		Bus:            mod.Bus,
+		Conversations:  dmRepo,
+		Blocks:         blocks,
+		Notifications:  mod.Inbox,
+		OriginPatterns: wsOrigins,
+		Log:            log,
+	})
 	return mod, nil
+}
+
+// wsOriginPatterns lists the web app hosts (coder/websocket host patterns,
+// without scheme) allowed to open /me/ws from a browser.
+func wsOriginPatterns(frontendURL, primaryDomain string) []string {
+	var patterns []string
+	if u, err := url.Parse(strings.TrimSpace(frontendURL)); err == nil && u.Host != "" {
+		patterns = append(patterns, strings.ToLower(u.Host))
+	}
+	if primaryDomain != "" && (len(patterns) == 0 || patterns[0] != primaryDomain) {
+		patterns = append(patterns, primaryDomain)
+	}
+	return patterns
 }
 
 // dmUserDirectory: a DM can only be started with an active account.
