@@ -10778,7 +10778,9 @@ paths:
       description: >
         Returns the single 1:1 conversation with `user_id`, creating it when needed (201) or returning the
         existing one (200). The target must be an active account and neither user may have blocked the other.
-        Does not require a verified email (sending does). No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+        A new conversation only appears in the other user's list once a message is sent in it. Requires a
+        verified email and a caller not suspended from social features. Rate limit: 30 per minute per user.
+        No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
       requestBody:
         required: true
         content:
@@ -10805,7 +10807,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: "`DM_BLOCKED`"
+          description: "`DM_BLOCKED`, `SOCIAL_SUSPENDED` or `EMAIL_NOT_VERIFIED`"
           content:
             application/json:
               schema:
@@ -10818,6 +10820,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: "`DM_INVALID` (yourself, malformed id or body)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: "Rate limited (`RATE_LIMITED`)"
           content:
             application/json:
               schema:
@@ -11023,7 +11031,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: "`DM_INVALID` (client_id not a UUID or used in another conversation, empty or too long body, unusable media, malformed body)"
+          description: "`DM_INVALID` (client_id not a UUID or used in another conversation, empty or too long body, unusable media or a photo already attached to another message, malformed body)"
           content:
             application/json:
               schema:
@@ -23382,8 +23390,6 @@ components:
         post_id:
           type: string
           format: uuid
-        thumb_url:
-          type: string
     NotificationCommentData:
       type: object
       description: "`type` = `social.comment` or `social.reply`."
@@ -23396,8 +23402,6 @@ components:
           type: string
           format: uuid
         excerpt:
-          type: string
-        thumb_url:
           type: string
     NotificationFollowData:
       type: object

@@ -1,5 +1,6 @@
 DROP TABLE IF EXISTS user_notification_actors;
 DROP TABLE IF EXISTS user_notifications;
+DROP INDEX IF EXISTS uq_dm_messages_media;
 DROP TABLE IF EXISTS dm_messages;
 DROP TABLE IF EXISTS dm_participants;
 DROP TABLE IF EXISTS dm_conversations;

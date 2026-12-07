@@ -186,7 +186,7 @@ func TestClear_HidesHistoryOnlyForMe(t *testing.T) {
 	conv := f.conv(t)
 	f.send(t, conv, f.a, "satu")
 	f.send(t, conv, f.b, "dua")
-	if err := f.repo.Clear(f.ctx, conv, f.a, time.Now()); err != nil {
+	if err := f.repo.Clear(f.ctx, conv, f.a); err != nil {
 		t.Fatal(err)
 	}
 	mine, err := f.repo.ListMessages(f.ctx, conv, f.a, nil, nil, 50)
@@ -211,7 +211,7 @@ func TestSend_UnhidesAfterClear(t *testing.T) {
 	f := newDMFixture(t)
 	conv := f.conv(t)
 	f.send(t, conv, f.a, "lama")
-	if err := f.repo.Clear(f.ctx, conv, f.a, time.Now()); err != nil {
+	if err := f.repo.Clear(f.ctx, conv, f.a); err != nil {
 		t.Fatal(err)
 	}
 	f.send(t, conv, f.b, "baru")
@@ -233,7 +233,7 @@ func TestListConversations_LastMessageHiddenWhenClearedAndNoNew(t *testing.T) {
 	conv := f.conv(t)
 	f.send(t, conv, f.a, "x")
 	// Clear hides, then GetOrCreate does not unhide; simulate unhide to inspect LastMessage.
-	if err := f.repo.Clear(f.ctx, conv, f.a, time.Now()); err != nil {
+	if err := f.repo.Clear(f.ctx, conv, f.a); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = f.db.Exec(f.ctx, `UPDATE dm_participants SET hidden = false WHERE conversation_id = $1::uuid`, conv)
@@ -385,7 +385,7 @@ func TestGetConversation_ReturnsPeerAndHidden(t *testing.T) {
 		t.Fatalf("get: %+v err=%v", cv, err)
 	}
 	// Hidden (cleared) conversations are still returned by id.
-	if err := f.repo.Clear(f.ctx, conv, f.b, time.Now()); err != nil {
+	if err := f.repo.Clear(f.ctx, conv, f.b); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.repo.GetConversation(f.ctx, conv, f.b); err != nil {
@@ -435,7 +435,7 @@ func TestCanAccessMedia(t *testing.T) {
 		t.Fatalf("outsider: %v", err)
 	}
 	// After clearing, the message is gone from b's history and so is the photo.
-	if err := f.repo.Clear(f.ctx, conv, f.b, time.Now()); err != nil {
+	if err := f.repo.Clear(f.ctx, conv, f.b); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.repo.CanAccessMedia(f.ctx, media, f.b); !errors.Is(err, domain.ErrNotFound) {
@@ -443,5 +443,96 @@ func TestCanAccessMedia(t *testing.T) {
 	}
 	if err := f.repo.CanAccessMedia(f.ctx, "nope", f.a); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
+	}
+}
+
+func TestGetOrCreate_PeerSeesConversationOnlyAfterFirstMessage(t *testing.T) {
+	f := newDMFixture(t)
+	conv := f.conv(t) // a starts with b
+	mine, err := f.repo.ListConversations(f.ctx, f.a, nil, 20)
+	if err != nil || len(mine) != 1 || mine[0].ID != conv {
+		t.Fatalf("starter list=%+v err=%v", mine, err)
+	}
+	theirs, err := f.repo.ListConversations(f.ctx, f.b, nil, 20)
+	if err != nil || len(theirs) != 0 {
+		t.Fatalf("peer sees an empty conversation: %+v err=%v", theirs, err)
+	}
+	// Starting again from b's side must not reveal it either.
+	if _, _, err := f.repo.GetOrCreate(f.ctx, f.b, f.a); err != nil {
+		t.Fatal(err)
+	}
+	if theirs, _ = f.repo.ListConversations(f.ctx, f.b, nil, 20); len(theirs) != 0 {
+		t.Fatalf("re-start revealed the conversation: %+v", theirs)
+	}
+	f.send(t, conv, f.a, "halo")
+	theirs, err = f.repo.ListConversations(f.ctx, f.b, nil, 20)
+	if err != nil || len(theirs) != 1 || theirs[0].UnreadCount != 1 {
+		t.Fatalf("after first message: %+v err=%v", theirs, err)
+	}
+}
+
+func TestSend_MediaAlreadyAttached_ErrMediaInUse(t *testing.T) {
+	f := newDMFixture(t)
+	conv := f.conv(t)
+	media := f.dmPhoto(t, f.a)
+	client := newUUID(t, f.db)
+	first, created, err := f.repo.Send(f.ctx, conv, f.a, domain.Message{ClientID: client, MediaID: &media})
+	if err != nil || !created {
+		t.Fatalf("first: created=%v err=%v", created, err)
+	}
+	// Retry with the same client_id still returns the stored message.
+	again, created, err := f.repo.Send(f.ctx, conv, f.a, domain.Message{ClientID: client, MediaID: &media})
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("retry: created=%v err=%v id=%s", created, err, again.ID)
+	}
+	// Another message with the same photo is rejected by the unique index.
+	if _, _, err := f.repo.Send(f.ctx, conv, f.a, domain.Message{ClientID: newUUID(t, f.db), MediaID: &media}); !errors.Is(err, domain.ErrMediaInUse) {
+		t.Fatalf("reuse: %v", err)
+	}
+	var n int
+	if err := f.db.QueryRow(f.ctx, `SELECT count(*) FROM dm_messages WHERE media_id = $1::uuid`, media).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("messages with media=%d err=%v", n, err)
+	}
+}
+
+func TestSend_LastMessageDoesNotMoveBackwards(t *testing.T) {
+	f := newDMFixture(t)
+	conv := f.conv(t)
+	newer := f.send(t, conv, f.b, "newer")
+	// Simulate a concurrent send whose message sorts after the one below but
+	// whose conversation update committed first: push last_message_at ahead.
+	ahead := newer.CreatedAt.Add(time.Hour)
+	if _, err := f.db.Exec(f.ctx, `UPDATE dm_conversations SET last_message_at = $2 WHERE id = $1::uuid`, conv, ahead); err != nil {
+		t.Fatal(err)
+	}
+	f.send(t, conv, f.a, "late")
+	var lastID string
+	var lastAt time.Time
+	if err := f.db.QueryRow(f.ctx, `SELECT last_message_id::text, last_message_at FROM dm_conversations WHERE id = $1::uuid`, conv).Scan(&lastID, &lastAt); err != nil {
+		t.Fatal(err)
+	}
+	if lastID != newer.ID || !lastAt.Equal(ahead) {
+		t.Fatalf("last message moved backwards: id=%s at=%s", lastID, lastAt)
+	}
+}
+
+func TestClear_UsesDatabaseClock(t *testing.T) {
+	f := newDMFixture(t)
+	conv := f.conv(t)
+	f.send(t, conv, f.a, "before")
+	if err := f.repo.Clear(f.ctx, conv, f.a); err != nil {
+		t.Fatal(err)
+	}
+	var clearedAfterLast bool
+	if err := f.db.QueryRow(f.ctx, `
+		SELECT p.cleared_before >= c.last_message_at FROM dm_participants p
+		JOIN dm_conversations c ON c.id = p.conversation_id
+		WHERE p.conversation_id = $1::uuid AND p.user_id = $2::uuid`, conv, f.a).Scan(&clearedAfterLast); err != nil || !clearedAfterLast {
+		t.Fatalf("cleared_before not after last message: %v err=%v", clearedAfterLast, err)
+	}
+	f.send(t, conv, f.b, "after")
+	msgs, err := f.repo.ListMessages(f.ctx, conv, f.a, nil, nil, 50)
+	if err != nil || len(msgs) != 1 || msgs[0].Body != "after" {
+		t.Fatalf("msgs=%+v err=%v", msgs, err)
 	}
 }

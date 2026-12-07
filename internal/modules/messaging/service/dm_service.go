@@ -225,6 +225,9 @@ func (s *DMService) Start(ctx context.Context, userID, otherID string) (Conversa
 	if !active {
 		return ConversationDTO{}, false, domain.ErrNotFound
 	}
+	if err := s.requireNotSuspended(ctx, userID); err != nil {
+		return ConversationDTO{}, false, err
+	}
 	if err := s.requireNotBlocked(ctx, userID, otherID); err != nil {
 		return ConversationDTO{}, false, err
 	}
@@ -310,14 +313,8 @@ func (s *DMService) Send(ctx context.Context, userID, convID string, in SendInpu
 	if err != nil {
 		return MessageDTO{}, false, err
 	}
-	if s.suspension != nil {
-		suspended, err := s.suspension.IsSuspended(ctx, userID, s.clock().UTC())
-		if err != nil {
-			return MessageDTO{}, false, err
-		}
-		if suspended {
-			return MessageDTO{}, false, domain.ErrSuspended
-		}
+	if err := s.requireNotSuspended(ctx, userID); err != nil {
+		return MessageDTO{}, false, err
 	}
 	if err := s.requireNotBlocked(ctx, userID, peerID); err != nil {
 		return MessageDTO{}, false, err
@@ -332,7 +329,7 @@ func (s *DMService) Send(ctx context.Context, userID, convID string, in SendInpu
 	}
 
 	msg, created, err := s.repo.Send(ctx, convID, userID, domain.Message{Body: body, ClientID: in.ClientID, MediaID: mediaID})
-	if errors.Is(err, domain.ErrClientIDConflict) {
+	if errors.Is(err, domain.ErrClientIDConflict) || errors.Is(err, domain.ErrMediaInUse) {
 		return MessageDTO{}, false, domain.ErrInvalid
 	}
 	if err != nil {
@@ -387,7 +384,8 @@ func (s *DMService) publishMessage(ctx context.Context, senderID, recipientID st
 }
 
 // MarkRead marks the conversation read up to messageID and returns the
-// caller's DM unread total. The peer gets dm.read, the caller's devices unread.
+// caller's DM unread total. The peer gets dm.read (unless either user blocked
+// the other), the caller's devices unread.
 func (s *DMService) MarkRead(ctx context.Context, userID, convID, messageID string) (int, error) {
 	if !domain.IsUUID(messageID) {
 		return 0, domain.ErrInvalid
@@ -400,7 +398,14 @@ func (s *DMService) MarkRead(ctx context.Context, userID, convID, messageID stri
 	if err != nil {
 		return 0, err
 	}
-	s.bus.PublishUser(ctx, peerID, userbus.Event{Type: EventRead, ConversationID: convID, UserID: userID, MessageID: messageID})
+	// A blocked peer (either direction) does not learn read receipts.
+	blocked, err := s.blocks.IsBlockedEitherWay(ctx, userID, peerID)
+	if err != nil {
+		s.log.WarnContext(ctx, "dm: check block before read receipt", "error", err)
+	}
+	if err == nil && !blocked {
+		s.bus.PublishUser(ctx, peerID, userbus.Event{Type: EventRead, ConversationID: convID, UserID: userID, MessageID: messageID})
+	}
 	s.bus.PublishUser(ctx, userID, userbus.Event{Type: EventUnread, DMUnread: &total})
 	return total, nil
 }
@@ -408,7 +413,7 @@ func (s *DMService) MarkRead(ctx context.Context, userID, convID, messageID stri
 // Delete clears the conversation for the caller only; the caller's devices get
 // the new DM unread total.
 func (s *DMService) Delete(ctx context.Context, userID, convID string) error {
-	if err := s.repo.Clear(ctx, convID, userID, s.clock().UTC()); err != nil {
+	if err := s.repo.Clear(ctx, convID, userID); err != nil {
 		return err
 	}
 	total, err := s.repo.UnreadTotal(ctx, userID)
@@ -461,6 +466,20 @@ func (s *DMService) CompleteMedia(ctx context.Context, userID, mediaID string) (
 		out.Width, out.Height = &w, &h
 	}
 	return out, nil
+}
+
+func (s *DMService) requireNotSuspended(ctx context.Context, userID string) error {
+	if s.suspension == nil {
+		return nil
+	}
+	suspended, err := s.suspension.IsSuspended(ctx, userID, s.clock().UTC())
+	if err != nil {
+		return err
+	}
+	if suspended {
+		return domain.ErrSuspended
+	}
+	return nil
 }
 
 func (s *DMService) requireNotBlocked(ctx context.Context, a, b string) error {

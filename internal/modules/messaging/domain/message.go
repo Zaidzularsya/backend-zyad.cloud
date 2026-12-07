@@ -15,6 +15,8 @@ var (
 	ErrCursorInvalid    = errors.New("messaging: invalid cursor")
 	ErrClientIDConflict = errors.New("messaging: client_id already used in another conversation")
 	ErrSelfConversation = errors.New("messaging: cannot start a conversation with yourself")
+	// ErrMediaInUse: the photo is already attached to another message.
+	ErrMediaInUse = errors.New("messaging: media already attached to another message")
 )
 
 type Peer struct {
@@ -41,7 +43,8 @@ type Conversation struct {
 // reported as ErrNotFound.
 type DMRepository interface {
 	// GetOrCreate returns the pair's conversation; created is true only for the
-	// call that inserted it.
+	// call that inserted it. A new conversation stays hidden for userB until the
+	// first message, so starting one cannot push entries into userB's list.
 	GetOrCreate(ctx context.Context, userA, userB string) (convID string, created bool, err error)
 	// IsParticipant returns the other participant's id, or ErrNotFound.
 	IsParticipant(ctx context.Context, convID, userID string) (peerID string, err error)
@@ -50,9 +53,11 @@ type DMRepository interface {
 	GetConversation(ctx context.Context, convID, userID string) (Conversation, error)
 	ListMessages(ctx context.Context, convID, userID string, before, after *Cursor, limit int) ([]Message, error)
 	// Send is idempotent per (sender, client_id): created=false returns the existing message.
+	// ErrMediaInUse when the media is attached to another message.
 	Send(ctx context.Context, convID, senderID string, m Message) (msg Message, created bool, err error)
 	MarkRead(ctx context.Context, convID, userID, messageID string) (unreadTotal int, err error)
-	Clear(ctx context.Context, convID, userID string, now time.Time) error
+	// Clear hides the history up to now (database clock) and the conversation for userID.
+	Clear(ctx context.Context, convID, userID string) error
 	UnreadTotal(ctx context.Context, userID string) (int, error)
 	// MediaUsedByOtherMessage is true when mediaID is attached to a message other
 	// than the sender's (senderID, clientID) message, so a retry is not a reuse.

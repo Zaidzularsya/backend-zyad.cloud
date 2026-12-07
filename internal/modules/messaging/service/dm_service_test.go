@@ -30,6 +30,7 @@ type fakeRepo struct {
 	unread    map[string]int
 	mediaUsed bool
 	access    error
+	sendErr   error
 }
 
 func (f *fakeRepo) IsParticipant(_ context.Context, convID, userID string) (string, error) {
@@ -51,6 +52,9 @@ func (f *fakeRepo) GetConversation(_ context.Context, convID, userID string) (do
 }
 
 func (f *fakeRepo) Send(_ context.Context, convID, senderID string, m domain.Message) (domain.Message, bool, error) {
+	if f.sendErr != nil {
+		return domain.Message{}, false, f.sendErr
+	}
 	m.ID, m.ConversationID, m.SenderUserID, m.CreatedAt = "66666666-6666-4666-8666-666666666666", convID, senderID, testNow
 	f.sent = append(f.sent, m)
 	return m, f.created, nil
@@ -333,4 +337,41 @@ type markReadRepo struct {
 
 func (m *markReadRepo) MarkRead(context.Context, string, string, string) (int, error) {
 	return m.total, nil
+}
+
+func TestStart_Suspended(t *testing.T) {
+	f := newFixture()
+	f.svc.suspension = fakeSuspension{suspended: true}
+	if _, _, err := f.svc.Start(context.Background(), me, peer); !errors.Is(err, domain.ErrSuspended) {
+		t.Fatalf("err = %v, want ErrSuspended", err)
+	}
+}
+
+func TestSend_MediaInUseRace_Invalid(t *testing.T) {
+	f := newFixture()
+	f.repo.sendErr = domain.ErrMediaInUse
+	m := media
+	if _, _, err := f.svc.Send(context.Background(), me, conv, SendInput{ClientID: client, MediaID: &m}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("err = %v, want ErrInvalid", err)
+	}
+	if len(f.bus.events) != 0 {
+		t.Fatalf("published: %+v", f.bus.events)
+	}
+}
+
+func TestMarkRead_BlockedPeerGetsNoReadReceipt(t *testing.T) {
+	for _, pair := range [][2]string{{me, peer}, {peer, me}} {
+		f := newFixture()
+		f.block.blocked[pair] = true
+		f.svc.repo = &markReadRepo{fakeRepo: f.repo, total: 1}
+		if _, err := f.svc.MarkRead(context.Background(), me, conv, "66666666-6666-4666-8666-666666666666"); err != nil {
+			t.Fatal(err)
+		}
+		if evs := f.bus.events[peer]; len(evs) != 0 {
+			t.Fatalf("%v: blocked peer got %+v", pair, evs)
+		}
+		if evs := f.bus.events[me]; len(evs) != 1 || evs[0].Type != "unread" || evs[0].DMUnread == nil || *evs[0].DMUnread != 1 {
+			t.Fatalf("%v: self events = %+v", pair, evs)
+		}
+	}
 }

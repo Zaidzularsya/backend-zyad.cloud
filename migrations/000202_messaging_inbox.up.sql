@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS dm_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_dm_messages_conversation
 	ON dm_messages (conversation_id, created_at DESC, id DESC);
+-- A DM photo belongs to exactly one message.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dm_messages_media
+	ON dm_messages (media_id) WHERE media_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS user_notifications (
 	id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

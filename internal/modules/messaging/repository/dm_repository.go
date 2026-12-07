@@ -84,10 +84,11 @@ func (r *DMRepo) GetOrCreate(ctx context.Context, userA, userB string) (string, 
 		}
 		return "", false, fmt.Errorf("upsert conversation: %w", err)
 	}
+	// The peer (userB) stays hidden until the first message (Send unhides both).
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO dm_participants (conversation_id, user_id)
-		VALUES ($1::uuid, $2::uuid), ($1::uuid, $3::uuid)
-		ON CONFLICT DO NOTHING`, id, low, high); err != nil {
+		INSERT INTO dm_participants (conversation_id, user_id, hidden)
+		VALUES ($1::uuid, $2::uuid, false), ($1::uuid, $3::uuid, true)
+		ON CONFLICT DO NOTHING`, id, userA, userB); err != nil {
 		return "", false, fmt.Errorf("insert participants: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -308,11 +309,21 @@ func (r *DMRepo) Send(ctx context.Context, convID, senderID string, m domain.Mes
 		return existing, false, nil
 	}
 	if err != nil {
+		// A retry with the same client_id never gets here: the (sender, client_id)
+		// arbiter is checked first and returns the stored row above.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_dm_messages_media" {
+			return domain.Message{}, false, domain.ErrMediaInUse
+		}
 		return domain.Message{}, false, fmt.Errorf("insert message: %w", err)
 	}
 
+	// Guarded so a concurrent, older send committing later cannot move the
+	// last message backwards.
 	if _, err := tx.Exec(ctx, `
-		UPDATE dm_conversations SET last_message_id = $2::uuid, last_message_at = $3 WHERE id = $1::uuid`,
+		UPDATE dm_conversations SET last_message_id = $2::uuid, last_message_at = $3
+		WHERE id = $1::uuid
+		  AND (last_message_at IS NULL OR (last_message_at, last_message_id) < ($3, $2::uuid))`,
 		convID, msg.ID, msg.CreatedAt); err != nil {
 		return domain.Message{}, false, fmt.Errorf("update conversation: %w", err)
 	}
@@ -348,13 +359,15 @@ func (r *DMRepo) MarkRead(ctx context.Context, convID, userID, messageID string)
 	return r.UnreadTotal(ctx, userID)
 }
 
-func (r *DMRepo) Clear(ctx context.Context, convID, userID string, now time.Time) error {
+// Clear uses clock_timestamp(), the same clock as dm_messages.created_at, so
+// app/database clock skew cannot hide a newer message or keep an older one.
+func (r *DMRepo) Clear(ctx context.Context, convID, userID string) error {
 	if !normIDs(&convID, &userID) {
 		return domain.ErrNotFound
 	}
 	tag, err := r.db.Exec(ctx, `
-		UPDATE dm_participants SET cleared_before = $3, hidden = true, unread_count = 0
-		WHERE conversation_id = $1::uuid AND user_id = $2::uuid`, convID, userID, now)
+		UPDATE dm_participants SET cleared_before = clock_timestamp(), hidden = true, unread_count = 0
+		WHERE conversation_id = $1::uuid AND user_id = $2::uuid`, convID, userID)
 	if err != nil {
 		return fmt.Errorf("clear conversation: %w", err)
 	}

@@ -25,6 +25,8 @@ const (
 	sendUserLimit = 60
 	sendWindow    = time.Minute
 	sendIPFactor  = 3
+	// startUserLimit caps new conversations per user per minute (sendWindow).
+	startUserLimit = 30
 )
 
 // DMAPI is the direct-message use case (service.DMService).
@@ -64,9 +66,10 @@ func (h *DMHandler) RegisterRoutes(protected *gin.RouterGroup) {
 	perIP := middleware.RateLimit(h.counter, "rl:dm:send:ip:", sendIPFactor*sendUserLimit, sendWindow,
 		func(c *gin.Context) string { return c.ClientIP() })
 	perUser := middleware.RateLimit(h.counter, "rl:dm:send:user:", sendUserLimit, sendWindow, userKey)
+	startPerUser := middleware.RateLimit(h.counter, "rl:dm:start:user:", startUserLimit, sendWindow, userKey)
 
 	protected.GET("/me/conversations", h.List)
-	protected.POST("/me/conversations", h.Start)
+	protected.POST("/me/conversations", verified, startPerUser, h.Start)
 	protected.GET("/me/conversations/unread-count", h.UnreadCount)
 	protected.GET("/me/conversations/:id/messages", h.Messages)
 	protected.POST("/me/conversations/:id/messages", verified, perIP, perUser, h.Send)

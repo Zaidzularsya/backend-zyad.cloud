@@ -175,11 +175,11 @@ func TestStartConversation_StatusAndErrorMapping(t *testing.T) {
 	api := &fakeDM{created: true}
 	engine := newEngine(handler.NewDMHandler(api, nil))
 	body := `{"user_id":"` + hClient + `"}`
-	if w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "u1"); w.Code != http.StatusCreated {
+	if w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "v1"); w.Code != http.StatusCreated {
 		t.Fatalf("new = %d %s", w.Code, w.Body.String())
 	}
 	api.created = false
-	if w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "u1"); w.Code != http.StatusOK {
+	if w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "v1"); w.Code != http.StatusOK {
 		t.Fatalf("existing = %d", w.Code)
 	}
 	for _, tc := range []struct {
@@ -196,7 +196,7 @@ func TestStartConversation_StatusAndErrorMapping(t *testing.T) {
 		{domain.ErrSuspended, http.StatusForbidden, "SOCIAL_SUSPENDED"},
 	} {
 		api.err = tc.err
-		w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "u1")
+		w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "v1")
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.code) {
 			t.Fatalf("%v = %d %s", tc.err, w.Code, w.Body.String())
 		}
@@ -213,5 +213,37 @@ func TestUnreadCountAndMalformedBody(t *testing.T) {
 	w = do(engine, http.MethodPost, sendPath, `{"client_id":`, "v1")
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "DM_INVALID") {
 		t.Fatalf("malformed = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStartConversation_RequiresVerifiedEmail(t *testing.T) {
+	api := &fakeDM{created: true}
+	engine := newEngine(handler.NewDMHandler(api, nil))
+	body := `{"user_id":"` + hClient + `"}`
+	w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "u1")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "EMAIL_NOT_VERIFIED") || len(api.calls) != 0 {
+		t.Fatalf("unverified = %d %s calls=%v", w.Code, w.Body.String(), api.calls)
+	}
+	if w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "v1"); w.Code != http.StatusCreated {
+		t.Fatalf("verified = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStartConversation_RateLimited(t *testing.T) {
+	api := &fakeDM{created: true}
+	engine := newEngine(handler.NewDMHandler(api, &fakeCounter{counts: map[string]int64{}}))
+	body := `{"user_id":"` + hClient + `"}`
+	for i := 1; i <= 30; i++ {
+		if w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "v1"); w.Code != http.StatusCreated {
+			t.Fatalf("call %d = %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	w := do(engine, http.MethodPost, "/api/v1/me/conversations", body, "v1")
+	if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "RATE_LIMITED") {
+		t.Fatalf("call 31 = %d %s", w.Code, w.Body.String())
+	}
+	// Sending keeps its own bucket.
+	if w := do(engine, http.MethodPost, sendPath, sendBody, "v1"); w.Code != http.StatusCreated {
+		t.Fatalf("send after start limit = %d", w.Code)
 	}
 }
