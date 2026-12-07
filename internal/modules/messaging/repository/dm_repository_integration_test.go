@@ -333,3 +333,31 @@ func TestListConversations_BlockedAndPaging(t *testing.T) {
 		t.Fatalf("second page: %+v", second)
 	}
 }
+
+func TestUppercaseIDsAreNormalized(t *testing.T) {
+	f := newDMFixture(t)
+	up := strings.ToUpper
+	if _, err := f.repo.GetOrCreate(f.ctx, f.a, up(f.a)); !errors.Is(err, domain.ErrSelfConversation) {
+		t.Fatalf("self with different case: %v", err)
+	}
+	id1, err := f.repo.GetOrCreate(f.ctx, up(f.a), f.b)
+	if err != nil {
+		t.Fatalf("upper A: %v", err)
+	}
+	id2, err := f.repo.GetOrCreate(f.ctx, f.b, up(f.a))
+	if err != nil || id1 != id2 {
+		t.Fatalf("upper B: %s vs %s err=%v", id1, id2, err)
+	}
+	clientID := newUUID(t, f.db)
+	m1, created, err := f.repo.Send(f.ctx, id1, f.a, domain.Message{Body: "hi", ClientID: clientID})
+	if err != nil || !created {
+		t.Fatalf("send: %v", err)
+	}
+	m2, created, err := f.repo.Send(f.ctx, up(id1), up(f.a), domain.Message{Body: "hi", ClientID: up(clientID)})
+	if err != nil || created || m2.ID != m1.ID {
+		t.Fatalf("retry upper: created=%v err=%v", created, err)
+	}
+	if _, err := f.repo.IsParticipant(f.ctx, up(id1), up(f.b)); err != nil {
+		t.Fatalf("IsParticipant upper: %v", err)
+	}
+}

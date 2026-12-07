@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,17 +39,21 @@ func clampLimit(n int) int {
 	return n
 }
 
-func allUUID(ids ...string) bool {
+// normIDs validates every id as a UUID and lowercases it in place, so string
+// comparisons (pair ordering, self check, conversation match) agree with
+// PostgreSQL's canonical lowercase uuid text.
+func normIDs(ids ...*string) bool {
 	for _, id := range ids {
-		if !domain.IsUUID(id) {
+		if !domain.IsUUID(*id) {
 			return false
 		}
+		*id = strings.ToLower(*id)
 	}
 	return true
 }
 
 func (r *DMRepo) GetOrCreate(ctx context.Context, userA, userB string) (string, error) {
-	if !allUUID(userA, userB) {
+	if !normIDs(&userA, &userB) {
 		return "", domain.ErrNotFound
 	}
 	if userA == userB {
@@ -98,7 +103,7 @@ type queryRower interface {
 }
 
 func peerOf(ctx context.Context, q queryRower, convID, userID string) (string, error) {
-	if !allUUID(convID, userID) {
+	if !normIDs(&convID, &userID) {
 		return "", domain.ErrNotFound
 	}
 	var peer string
@@ -117,7 +122,7 @@ func peerOf(ctx context.Context, q queryRower, convID, userID string) (string, e
 }
 
 func (r *DMRepo) ListConversations(ctx context.Context, userID string, after *domain.Cursor, limit int) ([]domain.Conversation, error) {
-	if !domain.IsUUID(userID) {
+	if !normIDs(&userID) {
 		return nil, domain.ErrNotFound
 	}
 	// Sort key is coalesce(last_message_at, created_at) so a conversation with
@@ -195,7 +200,7 @@ func scanMessage(row pgx.Row) (domain.Message, error) {
 }
 
 func (r *DMRepo) ListMessages(ctx context.Context, convID, userID string, before, after *domain.Cursor, limit int) ([]domain.Message, error) {
-	if !allUUID(convID, userID) {
+	if !normIDs(&convID, &userID) {
 		return nil, domain.ErrNotFound
 	}
 	q := `
@@ -239,7 +244,7 @@ func (r *DMRepo) ListMessages(ctx context.Context, convID, userID string, before
 }
 
 func (r *DMRepo) Send(ctx context.Context, convID, senderID string, m domain.Message) (domain.Message, bool, error) {
-	if !allUUID(convID, senderID, m.ClientID) {
+	if !normIDs(&convID, &senderID, &m.ClientID) {
 		return domain.Message{}, false, domain.ErrNotFound
 	}
 	tx, err := r.db.Begin(ctx)
@@ -298,7 +303,7 @@ func (r *DMRepo) Send(ctx context.Context, convID, senderID string, m domain.Mes
 }
 
 func (r *DMRepo) MarkRead(ctx context.Context, convID, userID, messageID string) (int, error) {
-	if !allUUID(convID, userID, messageID) {
+	if !normIDs(&convID, &userID, &messageID) {
 		return 0, domain.ErrNotFound
 	}
 	tag, err := r.db.Exec(ctx, `
@@ -317,7 +322,7 @@ func (r *DMRepo) MarkRead(ctx context.Context, convID, userID, messageID string)
 }
 
 func (r *DMRepo) Clear(ctx context.Context, convID, userID string, now time.Time) error {
-	if !allUUID(convID, userID) {
+	if !normIDs(&convID, &userID) {
 		return domain.ErrNotFound
 	}
 	tag, err := r.db.Exec(ctx, `
@@ -333,7 +338,7 @@ func (r *DMRepo) Clear(ctx context.Context, convID, userID string, now time.Time
 }
 
 func (r *DMRepo) UnreadTotal(ctx context.Context, userID string) (int, error) {
-	if !domain.IsUUID(userID) {
+	if !normIDs(&userID) {
 		return 0, domain.ErrNotFound
 	}
 	var n int
