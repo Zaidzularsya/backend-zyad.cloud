@@ -23434,13 +23434,17 @@ components:
         invoice_number:
           type: string
         total:
-          type: number
+          type: string
+          description: Invoice grand total as a decimal string (e.g. `150000.00`), like other invoice totals.
         due_date:
           type: string
+          description: "`YYYY-MM-DD`; empty when the invoice has no due date."
         days_left:
           type: integer
+          description: Days from today (Asia/Jakarta) to `due_date`; 3 for the H-3 reminder, 0 on the due date.
         url:
           type: string
+          description: Public invoice link; absent when it could not be created.
     Notification:
       type: object
       required: [id, type, actor, actor_count, organization_id, target_type, target_id, data, read, created_at, updated_at]

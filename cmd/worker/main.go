@@ -60,8 +60,10 @@ func main() {
 	// Redis only carries realtime hints to the API's SSE streams; the worker
 	// works without it (clients fall back to polling).
 	var whatsappBus *whatsapprealtime.Bus
-	if redisClient, redisErr := redisplatform.Connect(ctx, cfg.Redis, log); redisErr != nil {
+	redisClient, redisErr := redisplatform.Connect(ctx, cfg.Redis, log)
+	if redisErr != nil {
 		log.Warn("redis unavailable, whatsapp realtime disabled", "error", redisErr)
+		redisClient = nil
 	} else {
 		defer redisClient.Close()
 		whatsappBus = app.NewWhatsAppRealtimeBus(redisClient, log)
@@ -102,6 +104,9 @@ func main() {
 	if socialFeed != nil {
 		socialStorageAlerter = app.NewSocialStorageAlerter(db, cfg, log)
 	}
+	// nil when SOCIAL_FEED_ENABLED=false: the notification inbox is off. With
+	// Redis the unread count reaches the API's WebSocket clients live.
+	billingReminders := app.NewBillingReminderRunner(cfg, db, redisClient, log)
 	// Always registered (spec §6.13): keeps social_events partitions ahead.
 	socialPartitions := app.NewSocialPartitionMaintainer(db)
 
@@ -115,6 +120,9 @@ func main() {
 			runSocialMediaJanitor(ctx, log, socialFeed.Janitor)
 			runSocialMediaQuarantine(ctx, log, socialFeed.Quarantiner)
 			runSocialStorageAlert(ctx, log, socialStorageAlerter)
+		}
+		if billingReminders != nil {
+			runBillingReminders(ctx, log, billingReminders)
 		}
 		if err := runBatch(ctx, log, worker, notificationService, batchSize); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("worker batch failed", "error", err)
@@ -208,6 +216,11 @@ func main() {
 			log.Info("starting social storage alert", "interval", socialStorageAlertInterval.String())
 			go runEvery(ctx, socialStorageAlertInterval, func() { runSocialStorageAlert(ctx, log, socialStorageAlerter) })
 		}
+	}
+
+	if billingReminders != nil {
+		log.Info("starting billing reminders", "interval", billingRemindersInterval.String())
+		go runEvery(ctx, billingRemindersInterval, func() { runBillingReminders(ctx, log, billingReminders) })
 	}
 
 	interval := time.Duration(cfg.Notification.WorkerIntervalSeconds) * time.Second
@@ -463,6 +476,15 @@ func runSocialPartitions(ctx context.Context, log *slog.Logger, events *socialse
 	}
 	if len(created) > 0 || len(dropped) > 0 {
 		log.Info("social partition maintenance", "created", created, "dropped", dropped)
+	}
+}
+
+// billingRemindersInterval: reminders are per WIB day and deduped per user and invoice.
+const billingRemindersInterval = 15 * time.Minute
+
+func runBillingReminders(ctx context.Context, log *slog.Logger, reminders *app.BillingReminderRunner) {
+	if err := reminders.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("billing reminders failed", "error", err)
 	}
 }
 
