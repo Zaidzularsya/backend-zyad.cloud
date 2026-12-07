@@ -11224,8 +11224,10 @@ paths:
         The server sends a WebSocket ping every 25 seconds and closes the socket when a ping fails or nothing
         (frame, ping or pong) arrives from the client for 60 seconds (close code 1008). A client frame larger
         than 4 KB closes the socket with 1009. At most 5 sockets per user per API process: the next one is
-        accepted and closed at once with code 4429. Code 1013 means the realtime bus is unavailable; reconnect
-        with backoff.
+        accepted and closed at once with code 4429. The token is only checked when the socket opens, so the
+        server closes every socket after 30 minutes with code 1013; reconnect at once with a fresh access
+        token (refresh it first when needed; a 401 on reconnect means the session is gone). Code 1013 is
+        also sent when the realtime bus is unavailable; reconnect with backoff.
       responses:
         "101":
           description: "Switching protocols; frames as described above"

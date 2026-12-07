@@ -33,6 +33,7 @@ const (
 
 	defaultWSPingInterval = 25 * time.Second
 	defaultWSIdleTimeout  = 60 * time.Second
+	defaultWSMaxLifetime  = 30 * time.Minute
 )
 
 // WSBus delivers this user's events and carries typing events to peers.
@@ -76,6 +77,10 @@ type WSHandler struct {
 	PingInterval time.Duration
 	// IdleTimeout closes a socket with no client frame, ping or pong for this long.
 	IdleTimeout time.Duration
+	// MaxLifetime closes every socket after this long (1013, client reconnects):
+	// the token, session and suspension are only checked at connect, and DM
+	// events carry message content.
+	MaxLifetime time.Duration
 
 	deps  WSDeps
 	clock func() time.Time
@@ -104,6 +109,7 @@ func NewWSHandler(deps WSDeps) *WSHandler {
 	return &WSHandler{
 		PingInterval: defaultWSPingInterval,
 		IdleTimeout:  defaultWSIdleTimeout,
+		MaxLifetime:  defaultWSMaxLifetime,
 		deps:         deps,
 		clock:        clock,
 		log:          log,
@@ -174,6 +180,8 @@ func (h *WSHandler) Serve(c *gin.Context) {
 
 	idleCheck := time.NewTicker(h.IdleTimeout / 4)
 	defer idleCheck.Stop()
+	lifetime := time.NewTimer(h.MaxLifetime)
+	defer lifetime.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -186,6 +194,9 @@ func (h *WSHandler) Serve(c *gin.Context) {
 			if err := out.write(ctx, ev); err != nil {
 				return
 			}
+		case <-lifetime.C:
+			_ = conn.Close(websocket.StatusTryAgainLater, "reconnect required")
+			return
 		case <-idleCheck.C:
 			if time.Since(time.Unix(0, lastActivity.Load())) > h.IdleTimeout {
 				_ = conn.Close(websocket.StatusPolicyViolation, "idle timeout")

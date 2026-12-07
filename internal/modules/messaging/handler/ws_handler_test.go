@@ -363,6 +363,33 @@ func TestWS_IdleConnectionClosed(t *testing.T) {
 	}
 }
 
+func TestWS_ClosedAfterMaxLifetime(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ws := handler.NewWSHandler(handler.WSDeps{
+		Bus:           userbus.NewMemoryBus(),
+		Conversations: wsConversations{},
+		Blocks:        wsBlocks{},
+		Notifications: wsNotifications{},
+	})
+	ws.MaxLifetime = 150 * time.Millisecond
+	router := gin.New()
+	protected := router.Group("/api/v1")
+	protected.Use(middleware.Authenticate(wsAuth{}))
+	messaging.RegisterRoutes(protected, messaging.Handlers{WS: ws})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	env := &wsEnv{server: server}
+
+	conn := env.dial(t, wsAlice)
+	roundTrip(t, conn) // an active socket is still closed at the cap
+	ctx, cancel := context.WithTimeout(context.Background(), wsWaitTime)
+	defer cancel()
+	_, _, err := conn.Read(ctx)
+	if got := websocket.CloseStatus(err); got != websocket.StatusTryAgainLater {
+		t.Fatalf("close status = %d (err %v), want %d", got, err, websocket.StatusTryAgainLater)
+	}
+}
+
 func TestWS_Unauthenticated401(t *testing.T) {
 	env := newWSEnv(t, false)
 	ctx, cancel := context.WithTimeout(context.Background(), wsWaitTime)
