@@ -80,7 +80,7 @@ func (s *RelationService) Follow(ctx context.Context, userID, targetID string) (
 	s.emit(ctx, userID, domain.EventFollow)
 	if s.notify.enabled() {
 		// DedupeKey: following again after an unfollow does not notify twice.
-		s.notify.send(ctx, inboxdomain.Entry{
+		s.notify.send(context.WithoutCancel(ctx), inboxdomain.Entry{
 			UserID: targetID, ActorUserID: userID, Type: inboxdomain.TypeFollow,
 			TargetType: "user", TargetID: userID, DedupeKey: "follow:" + userID,
 		})

@@ -109,7 +109,7 @@ func (s *InteractionService) Like(ctx context.Context, userID, postID string) (L
 		return LikeResult{}, err
 	}
 	s.emit(ctx, userID, postID, EventLike)
-	s.notifyLike(ctx, userID, postID)
+	s.notifyLike(context.WithoutCancel(ctx), userID, postID)
 	return LikeResult{LikeCount: n, LikedByMe: true}, nil
 }
 
@@ -141,7 +141,7 @@ func (s *InteractionService) CreateComment(ctx context.Context, userID, postID, 
 		return CommentDTO{}, err
 	}
 	s.emit(ctx, userID, postID, EventComment)
-	s.notifyComment(ctx, userID, postID, c.ID, body, parentID)
+	s.notifyComment(context.WithoutCancel(ctx), userID, postID, c.ID, body, parentID)
 	view, err := s.store.GetComment(ctx, c.ID, userID)
 	if err != nil {
 		return CommentDTO{}, err
