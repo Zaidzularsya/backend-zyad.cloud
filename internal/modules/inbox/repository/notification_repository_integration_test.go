@@ -213,3 +213,16 @@ func TestList_IsolatedPerUser(t *testing.T) {
 		t.Fatalf("invalid id MarkRead = %d, %v", n, err)
 	}
 }
+
+func TestFollowedBack_BatchSubset(t *testing.T) {
+	f := newInboxFixture(t, 3)
+	owner := f.users[0]
+	if _, err := f.db.Exec(f.ctx, `INSERT INTO social_follows (follower_user_id, followee_user_id) VALUES ($1::uuid, $2::uuid)`,
+		owner, f.users[1]); err != nil {
+		t.Fatalf("insert follow: %v", err)
+	}
+	got, err := f.repo.FollowedBack(f.ctx, owner, []string{f.users[1], f.users[2], "not-a-uuid"})
+	if err != nil || len(got) != 1 || !got[f.users[1]] {
+		t.Fatalf("FollowedBack = %v, %v", got, err)
+	}
+}

@@ -17,6 +17,9 @@ type fakeRepo struct {
 	unread    int
 	items     []domain.Notification
 	gotLimit  int
+	following map[string]bool
+	fbCalls   int
+	marked    []string
 }
 
 func (f *fakeRepo) Insert(_ context.Context, e domain.Entry) (bool, error) {
@@ -30,8 +33,15 @@ func (f *fakeRepo) List(_ context.Context, _ string, _ *domain.Cursor, limit int
 	f.gotLimit = limit
 	return f.items, nil
 }
-func (f *fakeRepo) UnreadCount(context.Context, string) (int, error)        { return f.unread, nil }
-func (f *fakeRepo) MarkRead(context.Context, string, []string) (int, error) { return 0, nil }
+func (f *fakeRepo) UnreadCount(context.Context, string) (int, error) { return f.unread, nil }
+func (f *fakeRepo) MarkRead(_ context.Context, _ string, ids []string) (int, error) {
+	f.marked = ids
+	return 0, nil
+}
+func (f *fakeRepo) FollowedBack(context.Context, string, []string) (map[string]bool, error) {
+	f.fbCalls++
+	return f.following, nil
+}
 
 type fakePub struct {
 	user   string
@@ -101,5 +111,39 @@ func TestList_PagesWithCursor(t *testing.T) {
 	_, _ = newSvc(r, &fakePub{}).List(context.Background(), "u1", "", 500)
 	if r.gotLimit != maxLimit+1 {
 		t.Fatalf("limit not capped: %d", r.gotLimit)
+	}
+}
+
+func TestList_ComputesFollowedBackInOneBatch(t *testing.T) {
+	at := time.Now().UTC()
+	r := &fakeRepo{
+		following: map[string]bool{"a1": true},
+		items: []domain.Notification{
+			{ID: "n1", Type: domain.TypeFollow, Actor: &domain.Actor{ID: "a1"}, Data: map[string]any{}, UpdatedAt: at},
+			{ID: "n2", Type: domain.TypeFollow, Actor: &domain.Actor{ID: "a2"}, UpdatedAt: at},
+			{ID: "n3", Type: domain.TypeLike, Actor: &domain.Actor{ID: "a1"}, UpdatedAt: at},
+		},
+	}
+	page, err := newSvc(r, &fakePub{}).List(context.Background(), "u1", "", 10)
+	if err != nil || r.fbCalls != 1 {
+		t.Fatalf("err=%v batch calls=%d", err, r.fbCalls)
+	}
+	if page.Items[0].Data["followed_back"] != true || page.Items[1].Data["followed_back"] != false {
+		t.Fatalf("follow data = %v / %v", page.Items[0].Data, page.Items[1].Data)
+	}
+	if _, ok := page.Items[2].Data["followed_back"]; ok {
+		t.Fatalf("like got followed_back: %v", page.Items[2].Data)
+	}
+}
+
+func TestMarkRead_PublishesUnreadAndReturnsCount(t *testing.T) {
+	r, p := &fakeRepo{unread: 3}, &fakePub{}
+	n, err := newSvc(r, p).MarkRead(context.Background(), "u1", nil)
+	if err != nil || n != 3 {
+		t.Fatalf("MarkRead = %d, %v", n, err)
+	}
+	if p.user != "u1" || len(p.events) != 1 || p.events[0].Type != "unread" ||
+		p.events[0].NotificationUnread == nil || *p.events[0].NotificationUnread != 3 {
+		t.Fatalf("published %q %+v", p.user, p.events)
 	}
 }

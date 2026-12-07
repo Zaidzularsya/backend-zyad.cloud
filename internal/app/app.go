@@ -835,6 +835,7 @@ func New(ctx context.Context) (*App, error) {
 		PublicHostResolver:               publicHostResolver,
 		SocialHandlers:                   socialMod.Handlers,
 		MessagingHandlers:                messagingMod.Handlers,
+		InboxHandlers:                    messagingMod.InboxHandlers,
 		RegionHandlers:                   regionMod.Handlers,
 	})
 	if err != nil {

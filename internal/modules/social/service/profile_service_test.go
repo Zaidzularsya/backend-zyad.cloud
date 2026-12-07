@@ -32,6 +32,12 @@ func (f *fakeProfileStore) ListUserPosts(_ context.Context, _, _ string, after *
 	return f.views, f.err
 }
 
+func (f *fakeProfileStore) SearchUsers(_ context.Context, _, q string, limit int) ([]domain.UserSummary, error) {
+	f.gotLimit = limit
+	f.resolved = q
+	return nil, f.err
+}
+
 type fakeRegionNamer struct {
 	dto *RegionNameDTO
 	err error

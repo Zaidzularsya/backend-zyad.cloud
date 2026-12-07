@@ -185,3 +185,32 @@ func (r *NotificationRepository) MarkRead(ctx context.Context, userID string, id
 	}
 	return int(tag.RowsAffected()), nil
 }
+
+// FollowedBack returns the subset of actorIDs that userID follows.
+func (r *NotificationRepository) FollowedBack(ctx context.Context, userID string, actorIDs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	valid := make([]string, 0, len(actorIDs))
+	for _, id := range actorIDs {
+		if domain.IsUUID(id) {
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT followee_user_id::text FROM social_follows
+		WHERE follower_user_id = $1::uuid AND followee_user_id = ANY($2::uuid[])`, userID, valid)
+	if err != nil {
+		return nil, fmt.Errorf("followed back: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}

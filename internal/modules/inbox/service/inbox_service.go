@@ -29,6 +29,8 @@ type Repository interface {
 	List(ctx context.Context, userID string, after *domain.Cursor, limit int) ([]domain.Notification, error)
 	UnreadCount(ctx context.Context, userID string) (int, error)
 	MarkRead(ctx context.Context, userID string, ids []string) (int, error)
+	// FollowedBack reports, for each actor id the user follows, true.
+	FollowedBack(ctx context.Context, userID string, actorIDs []string) (map[string]bool, error)
 }
 
 type Page struct {
@@ -98,15 +100,58 @@ func (s *InboxService) List(ctx context.Context, userID, cursor string, limit in
 		last := page.Items[limit-1]
 		page.NextCursor = domain.Cursor{At: last.UpdatedAt, ID: last.ID}.Encode()
 	}
+	if err := s.fillFollowedBack(ctx, userID, page.Items); err != nil {
+		return Page{}, err
+	}
 	return page, nil
+}
+
+// fillFollowedBack computes social.follow data.followed_back at read time with
+// one batch query: whether the recipient follows the (latest) actor.
+func (s *InboxService) fillFollowedBack(ctx context.Context, userID string, items []domain.Notification) error {
+	var actorIDs []string
+	for _, n := range items {
+		if n.Type == domain.TypeFollow && n.Actor != nil {
+			actorIDs = append(actorIDs, n.Actor.ID)
+		}
+	}
+	if len(actorIDs) == 0 {
+		return nil
+	}
+	following, err := s.repo.FollowedBack(ctx, userID, actorIDs)
+	if err != nil {
+		return err
+	}
+	for i, n := range items {
+		if n.Type != domain.TypeFollow {
+			continue
+		}
+		data := make(map[string]any, len(n.Data)+1)
+		for k, v := range n.Data {
+			data[k] = v
+		}
+		data["followed_back"] = n.Actor != nil && following[n.Actor.ID]
+		items[i].Data = data
+	}
+	return nil
 }
 
 func (s *InboxService) UnreadCount(ctx context.Context, userID string) (int, error) {
 	return s.repo.UnreadCount(ctx, userID)
 }
 
-// MarkRead marks the given notifications read (all when ids is empty) and
-// returns how many rows changed.
+// MarkRead marks the given notifications read (all when ids is empty), pushes
+// the new unread count to the user's other devices and returns that count.
 func (s *InboxService) MarkRead(ctx context.Context, userID string, ids []string) (int, error) {
-	return s.repo.MarkRead(ctx, userID, ids)
+	if _, err := s.repo.MarkRead(ctx, userID, ids); err != nil {
+		return 0, err
+	}
+	unread, err := s.repo.UnreadCount(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	if s.pub != nil {
+		s.pub.PublishUser(ctx, userID, userbus.Event{Type: "unread", NotificationUnread: &unread})
+	}
+	return unread, nil
 }

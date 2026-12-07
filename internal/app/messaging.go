@@ -11,6 +11,8 @@ import (
 
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/realtime/userbus"
+	"zyad.cloud/internal/modules/inbox"
+	inboxhandler "zyad.cloud/internal/modules/inbox/handler"
 	inboxrepo "zyad.cloud/internal/modules/inbox/repository"
 	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	"zyad.cloud/internal/modules/messaging"
@@ -44,6 +46,8 @@ type messagingModule struct {
 	// Inbox is the notification inbox service (nil when the feed is off),
 	// shared by its routes and the notification sink.
 	Inbox *inboxservice.InboxService
+	// InboxHandlers serves /me/notifications/* (empty when the feed is off).
+	InboxHandlers inbox.Handlers
 }
 
 // newUserEventBus uses Redis when available so events reach connections on
@@ -84,6 +88,7 @@ func buildMessaging(db *database.Pool, redisClient *redis.Client, feed config.So
 	})
 	mod.Handlers.DM = messaginghandler.NewDMHandler(svc, core.counter)
 	mod.Inbox = inboxservice.NewInboxService(inboxrepo.NewNotificationRepository(db), mod.Bus, time.Now)
+	mod.InboxHandlers.Inbox = inboxhandler.NewInboxHandler(mod.Inbox)
 	mod.Handlers.WS = messaginghandler.NewWSHandler(messaginghandler.WSDeps{
 		Bus:            mod.Bus,
 		Conversations:  dmRepo,

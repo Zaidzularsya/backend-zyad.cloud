@@ -89,3 +89,36 @@ func (r *ProfileRepository) ListUserPosts(ctx context.Context, targetID, viewerI
 	q += fmt.Sprintf(` ORDER BY p.published_at DESC, p.id DESC LIMIT %d`, limit)
 	return r.posts.listViews(ctx, viewerID, q, args)
 }
+
+// likeEscaper escapes LIKE wildcards (and the escape char itself) in user input.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// SearchUsers finds active users by name or username (never email) whose name
+// or username starts with q, or whose name has a word starting with q. Self,
+// two-way blocked and suspended users are excluded.
+func (r *ProfileRepository) SearchUsers(ctx context.Context, viewerID, q string, limit int) ([]domain.UserSummary, error) {
+	esc := likeEscaper.Replace(q)
+	rows, err := r.db.Query(ctx, `
+		SELECT u.id::text, u.name, u.username, up.avatar_url,
+		       EXISTS (SELECT 1 FROM social_follows f WHERE f.follower_user_id = $1::uuid AND f.followee_user_id = u.id)
+		FROM users u
+		LEFT JOIN user_profiles up ON up.user_id = u.id
+		WHERE u.id <> $1::uuid AND u.status = 'active' AND u.deleted_at IS NULL
+		  AND NOT `+suspendedUserSQL("u.id")+` AND `+blockedPairSQL("$1::uuid", "u.id")+`
+		  AND (u.name ILIKE $2 OR u.name ILIKE $3 OR u.username ILIKE $2)
+		ORDER BY lower(u.name), u.id
+		LIMIT $4`, viewerID, esc+"%", "% "+esc+"%", limit)
+	if err != nil {
+		return nil, fmt.Errorf("search users: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.UserSummary{}
+	for rows.Next() {
+		var s domain.UserSummary
+		if err := rows.Scan(&s.ID, &s.Name, &s.Username, &s.AvatarURL, &s.FollowedByMe); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

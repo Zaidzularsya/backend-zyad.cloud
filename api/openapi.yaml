@@ -11096,6 +11096,138 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/notifications:
+    get:
+      summary: List my notifications
+      operationId: listMyNotifications
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      description: >
+        My notification inbox, newest activity first (`updated_at`, then id). Grouped notifications (likes,
+        comments on one target) are a single row whose `actor` is the latest actor and `actor_count` the
+        number of distinct actors. `actor` is null when the actor account is gone; `organization_id` and
+        `target_id` are null when not set. Rows of an organization I am no longer an active member of are
+        hidden. `data` depends on `type` (see `Notification`). No tenant context. Every notification route
+        returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+          description: "`next_cursor` of the previous page."
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: "Notification page"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPageEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`CURSOR_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/notifications/unread-count:
+    get:
+      summary: Unread notification count
+      operationId: getMyNotificationUnreadCount
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      description: "Number of my visible unread notifications. No tenant context. Returns plain 404 when `SOCIAL_FEED_ENABLED=false`."
+      responses:
+        "200":
+          description: "Unread count"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMCountEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/notifications/read:
+    post:
+      summary: Mark notifications as read
+      operationId: markMyNotificationsRead
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      description: >
+        Marks the listed notifications of mine read; an empty or missing `ids` (or an empty body) marks all
+        of them. Ids that are not mine or not valid UUIDs are ignored. At most 200 ids. Returns the unread
+        count after the change and pushes an `unread` event (`notification_unread`) over `GET /me/ws` to
+        my connections. Returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        "200":
+          description: "Unread count after marking"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMUnreadCountEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`VALIDATION_ERROR` (malformed body or more than 200 ids)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/me/dm/media/{id}:
     get:
       summary: Presigned download of a DM photo
@@ -12469,6 +12601,60 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/social/users/search:
+    get:
+      summary: Search users by name or username
+      operationId: searchSocialUsers
+      tags:
+        - Social
+      security:
+        - BearerAuth: []
+      description: >
+        Backs the "new message" user picker. `q` is trimmed and must be 2 to 100 characters. Matches active
+        users whose name or username starts with `q` (case-insensitive), or whose name has a word starting
+        with `q`; `%`, `_` and `\` in `q` are literals. Email is never matched. Excludes myself, users in
+        either direction of a block and suspended users. At most 20 results, ordered by name. Rate limit 30
+        requests per minute per user (429 `RATE_LIMITED`). Does not require a verified email. Returns plain
+        404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 100
+      responses:
+        "200":
+          description: "Matching users"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialUserSearchEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`VALIDATION_ERROR` (q shorter than 2 or longer than 100 characters after trimming)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: "`RATE_LIMITED`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
           content:
             application/json:
               schema:
@@ -23174,6 +23360,169 @@ components:
           properties:
             unread_count:
               type: integer
+    NotificationActor:
+      type: object
+      required: [id, name, username, avatar_url]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        username:
+          type: string
+        avatar_url:
+          type: string
+          nullable: true
+    NotificationLikeData:
+      type: object
+      description: "`type` = `social.like`."
+      required: [post_id]
+      properties:
+        post_id:
+          type: string
+          format: uuid
+        thumb_url:
+          type: string
+    NotificationCommentData:
+      type: object
+      description: "`type` = `social.comment` or `social.reply`."
+      required: [post_id, comment_id, excerpt]
+      properties:
+        post_id:
+          type: string
+          format: uuid
+        comment_id:
+          type: string
+          format: uuid
+        excerpt:
+          type: string
+        thumb_url:
+          type: string
+    NotificationFollowData:
+      type: object
+      description: "`type` = `social.follow`. `followed_back` is computed when the list is read (do I follow the actor)."
+      required: [followed_back]
+      properties:
+        followed_back:
+          type: boolean
+    NotificationPostHiddenData:
+      type: object
+      description: "`type` = `social.post_hidden`."
+      required: [post_id]
+      properties:
+        post_id:
+          type: string
+          format: uuid
+    NotificationLeadAssignedData:
+      type: object
+      description: "`type` = `crm.lead_assigned`."
+      required: [lead_id, lead_name, organization_name]
+      properties:
+        lead_id:
+          type: string
+          format: uuid
+        lead_name:
+          type: string
+        organization_name:
+          type: string
+    NotificationInvoiceData:
+      type: object
+      description: "`type` = `billing.invoice_issued` or `billing.invoice_due`."
+      required: [invoice_number, total, due_date, days_left]
+      properties:
+        invoice_number:
+          type: string
+        total:
+          type: number
+        due_date:
+          type: string
+        days_left:
+          type: integer
+        url:
+          type: string
+    Notification:
+      type: object
+      required: [id, type, actor, actor_count, organization_id, target_type, target_id, data, read, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [social.like, social.comment, social.reply, social.follow, social.post_hidden, crm.lead_assigned, billing.invoice_issued, billing.invoice_due]
+        actor:
+          allOf:
+            - $ref: "#/components/schemas/NotificationActor"
+          nullable: true
+          description: Latest actor; null when the actor account is gone or the type has no actor.
+        actor_count:
+          type: integer
+        organization_id:
+          type: string
+          format: uuid
+          nullable: true
+        target_type:
+          type: string
+        target_id:
+          type: string
+          format: uuid
+          nullable: true
+        data:
+          description: Shape depends on `type`; `{}` when the producer stored nothing.
+          oneOf:
+            - $ref: "#/components/schemas/NotificationLikeData"
+            - $ref: "#/components/schemas/NotificationCommentData"
+            - $ref: "#/components/schemas/NotificationFollowData"
+            - $ref: "#/components/schemas/NotificationPostHiddenData"
+            - $ref: "#/components/schemas/NotificationLeadAssignedData"
+            - $ref: "#/components/schemas/NotificationInvoiceData"
+        read:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    NotificationPageEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [items, next_cursor]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Notification"
+            next_cursor:
+              type: string
+              nullable: true
+              description: Opaque; null on the last page.
+    SocialUserSearchEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/SocialUserSummary"
     DMEmptyEnvelope:
       type: object
       required: [success, message, data]

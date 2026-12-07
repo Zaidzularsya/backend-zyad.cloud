@@ -26,6 +26,7 @@ type ProfileStore interface {
 	GetProfile(ctx context.Context, targetID, viewerID string) (domain.Profile, error)
 	ResolveUsername(ctx context.Context, username string) (string, error)
 	ListUserPosts(ctx context.Context, targetID, viewerID string, after *domain.Cursor, limit int) ([]domain.PostView, error)
+	SearchUsers(ctx context.Context, viewerID, q string, limit int) ([]domain.UserSummary, error)
 }
 
 // PostPager renders post views into a signed page (FeedService).
@@ -64,6 +65,15 @@ func (s *ProfileService) GetByUsername(ctx context.Context, viewerID, username s
 		return ProfileDTO{}, err
 	}
 	return s.Get(ctx, viewerID, id)
+}
+
+// SearchLimit is the maximum number of users one search returns.
+const SearchLimit = 20
+
+// SearchUsers returns users whose name or username matches q (already trimmed
+// and length-checked by the caller), excluding the viewer, blocks and suspended users.
+func (s *ProfileService) SearchUsers(ctx context.Context, viewerID, q string) ([]domain.UserSummary, error) {
+	return s.store.SearchUsers(ctx, viewerID, q, SearchLimit)
 }
 
 // withRegion never fails the profile because of a region lookup: on error or
