@@ -331,3 +331,42 @@ func TestBillingReminders_ReceivableOfTenantCustomersIgnored(t *testing.T) {
 		}
 	}
 }
+
+func TestBillingReminders_TwoTenantsIsolated(t *testing.T) {
+	f := newBillingReminderFixture(t)
+	invA := f.invoice("INV-A", "issued", billingDay(0), billingDay(14), false)
+
+	// Tenant B is a second workspace subscribed to the same platform.
+	tenantB := f.newOrg("tenant-b")
+	ownerB := f.newMember(tenantB, "owner-b", true)
+	companyB := f.scoped(f.platform, `INSERT INTO crm_companies (organization_id, name, tenant_organization_id)
+		VALUES ($1, 'Tenant B Co', $2) RETURNING id::text`, f.platform, tenantB)
+	quotationB := f.scoped(f.platform, `INSERT INTO crm_quotations (organization_id, quotation_number) VALUES ($1, $2) RETURNING id::text`,
+		f.platform, "QB-"+f.suffix)
+	orderB := f.scoped(f.platform, `INSERT INTO crm_sales_orders (organization_id, so_number, quotation_id, company_id, status)
+		VALUES ($1, $2, $3, $4, 'confirmed') RETURNING id::text`, f.platform, "SOB-"+f.suffix, quotationB, companyB)
+	invB := f.scoped(f.platform, `INSERT INTO receivable_invoices
+			(organization_id, account_id, invoice_number, status, source_type, source_id, issue_date, due_date, grand_total)
+		VALUES ($1, $2, $3, 'issued', 'sales_order', $4, $5, $6, 150000) RETURNING id::text`,
+		f.platform, f.account, "INV-B-"+f.suffix, orderB, billingDay(0), billingDay(14))
+
+	f.run()
+
+	if got := f.sent(ownerB, invA); len(got) != 0 {
+		t.Fatalf("tenant B owner got tenant A's invoice: %+v", got)
+	}
+	if got := f.sent(f.owner, invB); len(got) != 0 {
+		t.Fatalf("tenant A owner got tenant B's invoice: %+v", got)
+	}
+	if got := f.sent(ownerB, invB); len(got) != 1 || got[0].Org != tenantB {
+		t.Fatalf("tenant B owner notifications = %+v, want one for tenant B", got)
+	}
+	if got := f.sent(f.owner, invA); len(got) != 1 || got[0].Org != f.tenant {
+		t.Fatalf("tenant A owner notifications = %+v, want one for tenant A", got)
+	}
+	var foreign int
+	if err := f.db.QueryRow(f.ctx, `SELECT count(*) FROM user_notifications
+		WHERE user_id = $1::uuid AND target_type = 'invoice' AND organization_id IS DISTINCT FROM $2::uuid`, ownerB, tenantB).Scan(&foreign); err != nil || foreign != 0 {
+		t.Fatalf("tenant B owner has %d invoice notifications of other organizations (err=%v)", foreign, err)
+	}
+}
