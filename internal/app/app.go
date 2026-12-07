@@ -299,6 +299,10 @@ func New(ctx context.Context) (*App, error) {
 	}
 	socialMod.Handlers.PageTenant = buildSocialPageTenant(db, cfg.Social.Feed.Enabled, socialPages)
 	socialMod.Handlers.PagePost = buildSocialPagePost(db, socialMod.FeedCore, socialPages).WithShareLinks(socialMod.ShareLinks)
+	messagingMod, err := buildMessaging(db, redisClient, cfg.Social.Feed, socialMod.FeedCore, log)
+	if err != nil {
+		return nil, fmt.Errorf("build messaging module: %w", err)
+	}
 	landingDocumentRepo := landingrepo.NewDocumentRepository(db)
 	landingPageTemplateRepo := landingrepo.NewPageTemplateRepository(db)
 	landingPlatformRepo := landingrepo.NewPlatformPageRepository(db)
@@ -829,6 +833,7 @@ func New(ctx context.Context) (*App, error) {
 		OrganizationResolver:             organizationResolver,
 		PublicHostResolver:               publicHostResolver,
 		SocialHandlers:                   socialMod.Handlers,
+		MessagingHandlers:                messagingMod.Handlers,
 		RegionHandlers:                   regionMod.Handlers,
 	})
 	if err != nil {

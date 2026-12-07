@@ -10695,7 +10695,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: "`UNSUPPORTED_MEDIA_TYPE`, `MEDIA_TOO_LARGE` (photo size outside 1..10 MiB), `VIDEO_TOO_LARGE` (video size outside 1..300 MiB), `MEDIA_QUOTA_EXCEEDED` or `VALIDATION_ERROR` (malformed body)"
+          description: "`UNSUPPORTED_MEDIA_TYPE`, `MEDIA_TOO_LARGE` (photo size outside 1..10 MiB), `VIDEO_TOO_LARGE` (video size outside 1..300 MiB), `MEDIA_QUOTA_EXCEEDED`, `UPLOAD_PURPOSE_INVALID` or `VALIDATION_ERROR` (malformed body)"
           content:
             application/json:
               schema:
@@ -10714,6 +10714,480 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: Environment storage cap reached (`MEDIA_STORAGE_FULL`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/conversations:
+    get:
+      summary: List my direct-message conversations
+      operationId: listDMConversations
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        Conversations I take part in and have not deleted, newest activity first (last message time, or
+        creation time when empty). `last_message` is null when there is none after my last delete.
+        `blocked` is true when either user blocked the other. No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+          description: "`next_cursor` of the previous page."
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: "Conversation page"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMConversationPageEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`DM_INVALID` (bad cursor)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      summary: Start (or reopen) a conversation with a user
+      operationId: startDMConversation
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        Returns the single 1:1 conversation with `user_id`, creating it when needed (201) or returning the
+        existing one (200). The target must be an active account and neither user may have blocked the other.
+        Does not require a verified email (sending does). No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DMStartConversationRequest"
+      responses:
+        "201":
+          description: "Conversation created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMConversationEnvelope"
+        "200":
+          description: "Existing conversation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMConversationEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "`DM_BLOCKED`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`DM_NOT_FOUND` (unknown or inactive user)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`DM_INVALID` (yourself, malformed id or body)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/conversations/unread-count:
+    get:
+      summary: Total unread direct messages
+      operationId: getDMUnreadCount
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: "Sum of unread messages over my visible conversations. No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`."
+      responses:
+        "200":
+          description: "Unread total"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMCountEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/conversations/{id}:
+    delete:
+      summary: Delete a conversation for me
+      operationId: deleteDMConversation
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        Hides the conversation and its history for me only (the other user keeps theirs). A later message
+        brings the conversation back with only the new messages. No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: "Deleted (`data` is an empty object)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMEmptyEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`DM_NOT_FOUND`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/conversations/{id}/messages:
+    get:
+      summary: List messages of a conversation
+      operationId: listDMMessages
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        Without a cursor or with `before`: newest first, older pages via `next_cursor` as `before`. With
+        `after`: oldest first, for catching up after a reconnect (pass `next_cursor` as `after`). `before` and
+        `after` together are `DM_INVALID`. Messages before my last delete are not returned. No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: before
+          in: query
+          schema:
+            type: string
+        - name: after
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: "Message page"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMMessagePageEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`DM_NOT_FOUND` (not a participant)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`DM_INVALID` (bad cursor, or both cursors)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      summary: Send a message
+      operationId: sendDMMessage
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        `body` is trimmed and may be 0..4000 characters; a message needs a `body` or a `media_id`. `client_id`
+        (a UUID generated by the client) makes the call idempotent: repeating it returns the stored message
+        with 200 instead of 201 and publishes nothing. `media_id` must be my own DM photo (uploaded with
+        `purpose: dm`, completed with `POST /me/dm/media/{id}/complete`) whose status is `ready`, not used by
+        another message. A new message is pushed as a `dm.message` event to both participants. Requires a
+        verified email. Rate limit: 60 per minute per user (per IP 180). No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DMSendMessageRequest"
+      responses:
+        "201":
+          description: "Message sent"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMMessageEnvelope"
+        "200":
+          description: "Retry of an earlier `client_id`; the stored message"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMMessageEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "`DM_BLOCKED`, `SOCIAL_SUSPENDED` or `EMAIL_NOT_VERIFIED`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`DM_NOT_FOUND` (not a participant)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`DM_INVALID` (client_id not a UUID or used in another conversation, empty or too long body, unusable media, malformed body)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: "Rate limited (`RATE_LIMITED`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/conversations/{id}/read:
+    post:
+      summary: Mark a conversation read
+      operationId: markDMConversationRead
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        Marks the conversation read up to `message_id` (a message of this conversation) and resets its unread
+        count. Returns my new unread total. The other user gets a `dm.read` event, my devices an `unread`
+        event. No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DMMarkReadRequest"
+      responses:
+        "200":
+          description: "Unread total after marking"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMUnreadCountEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`DM_NOT_FOUND` (not a participant or unknown message)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`DM_INVALID`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/dm/media/{id}:
+    get:
+      summary: Presigned download of a DM photo
+      operationId: getDMMediaURL
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        DM photos are private and never have a public URL. For a participant of a conversation holding a
+        message with this photo (and still in my history), returns a presigned GET of the 1080 px WebP
+        variant valid for 5 minutes. Do not cache the URL; cache the image by media id. No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: "Presigned URL"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMMediaURLEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`DM_NOT_FOUND`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/dm/media/{id}/complete:
+    post:
+      summary: Finish a DM photo upload and read its processing state
+      operationId: completeDMMedia
+      tags:
+        - Messaging
+      security:
+        - BearerAuth: []
+      description: >
+        Call after the presigned PUT of an upload made with `POST /social/media/uploads` and `purpose: dm`.
+        The first call queues the photo for processing (resize to 1080/320 WebP, metadata stripped); later
+        calls only return the state, so poll this until `status` is `ready` (then send it) or `failed`. Only
+        the uploader may call it. A DM photo that is never sent is deleted after 24 hours. Requires a verified
+        email. No tenant context. Every DM route returns plain 404 when `SOCIAL_FEED_ENABLED=false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: "Processing state"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DMMediaStatusEnvelope"
+        "401":
+          description: "Unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "`EMAIL_NOT_VERIFIED`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`DM_NOT_FOUND` (not my DM photo)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: "Internal server error"
           content:
             application/json:
               schema:
@@ -22440,6 +22914,260 @@ components:
           type: boolean
           default: false
           description: Keep the calling session alive.
+    DMStartConversationRequest:
+      type: object
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+    DMSendMessageRequest:
+      type: object
+      required: [client_id]
+      properties:
+        client_id:
+          type: string
+          format: uuid
+          description: Generated by the client per message; the idempotency key.
+        body:
+          type: string
+          maxLength: 4000
+          description: Trimmed; required unless `media_id` is given.
+        media_id:
+          type: string
+          format: uuid
+          nullable: true
+    DMMarkReadRequest:
+      type: object
+      required: [message_id]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+    DMMedia:
+      type: object
+      required: [id, width, height]
+      properties:
+        id:
+          type: string
+          format: uuid
+        width:
+          type: integer
+        height:
+          type: integer
+    DMMessage:
+      type: object
+      required: [id, conversation_id, sender_id, body, client_id, media, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        sender_id:
+          type: string
+          format: uuid
+        body:
+          type: string
+        client_id:
+          type: string
+          format: uuid
+        media:
+          allOf:
+            - $ref: "#/components/schemas/DMMedia"
+          nullable: true
+          description: Download the image with `GET /me/dm/media/{id}`.
+        created_at:
+          type: string
+          format: date-time
+    DMPeer:
+      type: object
+      required: [id, name, username, avatar_url]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        username:
+          type: string
+          nullable: true
+        avatar_url:
+          type: string
+          nullable: true
+    DMConversation:
+      type: object
+      required: [id, peer, last_message, unread_count, updated_at, blocked]
+      properties:
+        id:
+          type: string
+          format: uuid
+        peer:
+          $ref: "#/components/schemas/DMPeer"
+        last_message:
+          allOf:
+            - $ref: "#/components/schemas/DMMessage"
+          nullable: true
+        unread_count:
+          type: integer
+        updated_at:
+          type: string
+          format: date-time
+          description: Time of the last message, or of creation when there is none.
+        blocked:
+          type: boolean
+          description: Either user blocked the other; sending is refused with `DM_BLOCKED`.
+    DMMediaStatus:
+      type: object
+      required: [id, status, width, height]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [queued, processing, ready, failed]
+        width:
+          type: integer
+          nullable: true
+          description: Set once ready.
+        height:
+          type: integer
+          nullable: true
+    DMConversationEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/DMConversation"
+    DMConversationPageEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [items, next_cursor]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/DMConversation"
+            next_cursor:
+              type: string
+              nullable: true
+    DMMessageEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/DMMessage"
+    DMMessagePageEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [items, next_cursor]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/DMMessage"
+            next_cursor:
+              type: string
+              nullable: true
+    DMCountEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [count]
+          properties:
+            count:
+              type: integer
+    DMUnreadCountEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [unread_count]
+          properties:
+            unread_count:
+              type: integer
+    DMEmptyEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+    DMMediaURLEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          required: [url, expires_at]
+          properties:
+            url:
+              type: string
+              description: Presigned storage GET, valid 5 minutes.
+            expires_at:
+              type: string
+              format: date-time
+    DMMediaStatusEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          $ref: "#/components/schemas/DMMediaStatus"
     SocialUploadTicketEnvelope:
       type: object
       required: [success, message, data]
@@ -22455,6 +23183,14 @@ components:
       type: object
       required: [content_type, size_bytes]
       properties:
+        purpose:
+          type: string
+          enum: [post, dm]
+          default: post
+          description: >
+            `post` (default) for a feed post. `dm` reserves a private direct-message photo (photo types only; a
+            video type is `UNSUPPORTED_MEDIA_TYPE`), which is finished with `POST /me/dm/media/{id}/complete`
+            and never gets a public URL.
         content_type:
           type: string
           enum: [image/jpeg, image/png, image/webp, video/mp4, video/quicktime]

@@ -52,12 +52,12 @@ func normIDs(ids ...*string) bool {
 	return true
 }
 
-func (r *DMRepo) GetOrCreate(ctx context.Context, userA, userB string) (string, error) {
+func (r *DMRepo) GetOrCreate(ctx context.Context, userA, userB string) (string, bool, error) {
 	if !normIDs(&userA, &userB) {
-		return "", domain.ErrNotFound
+		return "", false, domain.ErrNotFound
 	}
 	if userA == userB {
-		return "", domain.ErrSelfConversation
+		return "", false, domain.ErrSelfConversation
 	}
 	low, high := userA, userB
 	if low > high {
@@ -65,33 +65,35 @@ func (r *DMRepo) GetOrCreate(ctx context.Context, userA, userB string) (string, 
 	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer tx.Rollback(context.Background())
 
 	var id string
-	// DO UPDATE (no-op) so RETURNING yields the id on conflict too.
+	var created bool
+	// DO UPDATE (no-op) so RETURNING yields the id on conflict too; xmax = 0
+	// only for a freshly inserted row version.
 	err = tx.QueryRow(ctx, `
 		INSERT INTO dm_conversations (user_low_id, user_high_id) VALUES ($1::uuid, $2::uuid)
 		ON CONFLICT (user_low_id, user_high_id) DO UPDATE SET user_low_id = EXCLUDED.user_low_id
-		RETURNING id::text`, low, high).Scan(&id)
+		RETURNING id::text, (xmax = 0)`, low, high).Scan(&id, &created)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			return "", domain.ErrNotFound
+			return "", false, domain.ErrNotFound
 		}
-		return "", fmt.Errorf("upsert conversation: %w", err)
+		return "", false, fmt.Errorf("upsert conversation: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO dm_participants (conversation_id, user_id)
 		VALUES ($1::uuid, $2::uuid), ($1::uuid, $3::uuid)
 		ON CONFLICT DO NOTHING`, id, low, high); err != nil {
-		return "", fmt.Errorf("insert participants: %w", err)
+		return "", false, fmt.Errorf("insert participants: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return id, nil
+	return id, created, nil
 }
 
 func (r *DMRepo) IsParticipant(ctx context.Context, convID, userID string) (string, error) {
@@ -121,13 +123,10 @@ func peerOf(ctx context.Context, q queryRower, convID, userID string) (string, e
 	return peer, nil
 }
 
-func (r *DMRepo) ListConversations(ctx context.Context, userID string, after *domain.Cursor, limit int) ([]domain.Conversation, error) {
-	if !normIDs(&userID) {
-		return nil, domain.ErrNotFound
-	}
-	// Sort key is coalesce(last_message_at, created_at) so a conversation with
-	// no message yet still has a total order for keyset paging.
-	q := `
+// conversationSelect reads conversations from the viewpoint of p.user_id ($1).
+// Sort key is coalesce(last_message_at, created_at) so a conversation with
+// no message yet still has a total order for keyset paging.
+const conversationSelect = `
 		SELECT c.id::text, u.id::text, u.name, u.username, up.avatar_url,
 		       p.unread_count, coalesce(c.last_message_at, c.created_at) AS sort_at,
 		       EXISTS (SELECT 1 FROM social_blocks b
@@ -140,7 +139,13 @@ func (r *DMRepo) ListConversations(ctx context.Context, userID string, after *do
 		LEFT JOIN user_profiles up ON up.user_id = u.id
 		LEFT JOIN dm_messages lm ON lm.id = c.last_message_id AND lm.deleted_at IS NULL
 		     AND (p.cleared_before IS NULL OR lm.created_at > p.cleared_before)
-		WHERE p.user_id = $1::uuid AND NOT p.hidden`
+		WHERE p.user_id = $1::uuid`
+
+func (r *DMRepo) ListConversations(ctx context.Context, userID string, after *domain.Cursor, limit int) ([]domain.Conversation, error) {
+	if !normIDs(&userID) {
+		return nil, domain.ErrNotFound
+	}
+	q := conversationSelect + ` AND NOT p.hidden`
 	args := []any{userID}
 	if after != nil {
 		q += ` AND (coalesce(c.last_message_at, c.created_at), c.id) < ($2, $3::uuid)`
@@ -155,40 +160,62 @@ func (r *DMRepo) ListConversations(ctx context.Context, userID string, after *do
 	defer rows.Close()
 	out := []domain.Conversation{}
 	for rows.Next() {
-		var cv domain.Conversation
-		var name, username *string
-		var mID, mSender, mBody, mMedia, mClient *string
-		var mAt *time.Time
-		if err := rows.Scan(&cv.ID, &cv.Peer.ID, &name, &username, &cv.Peer.AvatarURL,
-			&cv.UnreadCount, &cv.UpdatedAt, &cv.Blocked,
-			&mID, &mSender, &mBody, &mMedia, &mClient, &mAt); err != nil {
+		cv, err := scanConversation(rows)
+		if err != nil {
 			return nil, err
-		}
-		if name != nil {
-			cv.Peer.Name = *name
-		}
-		if username != nil {
-			cv.Peer.Username = *username
-		}
-		if mID != nil {
-			m := &domain.Message{ID: *mID, ConversationID: cv.ID, MediaID: mMedia}
-			if mSender != nil {
-				m.SenderUserID = *mSender
-			}
-			if mBody != nil {
-				m.Body = *mBody
-			}
-			if mClient != nil {
-				m.ClientID = *mClient
-			}
-			if mAt != nil {
-				m.CreatedAt = *mAt
-			}
-			cv.LastMessage = m
 		}
 		out = append(out, cv)
 	}
 	return out, rows.Err()
+}
+
+func (r *DMRepo) GetConversation(ctx context.Context, convID, userID string) (domain.Conversation, error) {
+	if !normIDs(&convID, &userID) {
+		return domain.Conversation{}, domain.ErrNotFound
+	}
+	cv, err := scanConversation(r.db.QueryRow(ctx, conversationSelect+` AND c.id = $2::uuid`, userID, convID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Conversation{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Conversation{}, fmt.Errorf("get conversation: %w", err)
+	}
+	return cv, nil
+}
+
+func scanConversation(row pgx.Row) (domain.Conversation, error) {
+	var cv domain.Conversation
+	var name, username *string
+	var mID, mSender, mBody, mMedia, mClient *string
+	var mAt *time.Time
+	if err := row.Scan(&cv.ID, &cv.Peer.ID, &name, &username, &cv.Peer.AvatarURL,
+		&cv.UnreadCount, &cv.UpdatedAt, &cv.Blocked,
+		&mID, &mSender, &mBody, &mMedia, &mClient, &mAt); err != nil {
+		return domain.Conversation{}, err
+	}
+	if name != nil {
+		cv.Peer.Name = *name
+	}
+	if username != nil {
+		cv.Peer.Username = *username
+	}
+	if mID != nil {
+		m := &domain.Message{ID: *mID, ConversationID: cv.ID, MediaID: mMedia}
+		if mSender != nil {
+			m.SenderUserID = *mSender
+		}
+		if mBody != nil {
+			m.Body = *mBody
+		}
+		if mClient != nil {
+			m.ClientID = *mClient
+		}
+		if mAt != nil {
+			m.CreatedAt = *mAt
+		}
+		cv.LastMessage = m
+	}
+	return cv, nil
 }
 
 const messageCols = `m.id::text, m.conversation_id::text, m.sender_user_id::text, m.body, m.media_id::text, m.client_id::text, m.created_at`
@@ -349,4 +376,39 @@ func (r *DMRepo) UnreadTotal(ctx context.Context, userID string) (int, error) {
 		return 0, fmt.Errorf("unread total: %w", err)
 	}
 	return n, nil
+}
+
+func (r *DMRepo) MediaUsedByOtherMessage(ctx context.Context, mediaID, senderID, clientID string) (bool, error) {
+	if !normIDs(&mediaID, &senderID, &clientID) {
+		return false, domain.ErrNotFound
+	}
+	var used bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM dm_messages
+		               WHERE media_id = $1::uuid AND NOT (sender_user_id = $2::uuid AND client_id = $3::uuid))`,
+		mediaID, senderID, clientID).Scan(&used)
+	if err != nil {
+		return false, fmt.Errorf("check media use: %w", err)
+	}
+	return used, nil
+}
+
+func (r *DMRepo) CanAccessMedia(ctx context.Context, mediaID, userID string) error {
+	if !normIDs(&mediaID, &userID) {
+		return domain.ErrNotFound
+	}
+	var ok bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM dm_messages m
+			JOIN dm_participants p ON p.conversation_id = m.conversation_id AND p.user_id = $2::uuid
+			WHERE m.media_id = $1::uuid AND m.deleted_at IS NULL
+			  AND (p.cleared_before IS NULL OR m.created_at > p.cleared_before))`, mediaID, userID).Scan(&ok)
+	if err != nil {
+		return fmt.Errorf("check media access: %w", err)
+	}
+	if !ok {
+		return domain.ErrNotFound
+	}
+	return nil
 }

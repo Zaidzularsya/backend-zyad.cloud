@@ -40,16 +40,26 @@ type Conversation struct {
 // DMRepository persists conversations and messages. Invalid UUID arguments are
 // reported as ErrNotFound.
 type DMRepository interface {
-	GetOrCreate(ctx context.Context, userA, userB string) (convID string, err error)
+	// GetOrCreate returns the pair's conversation; created is true only for the
+	// call that inserted it.
+	GetOrCreate(ctx context.Context, userA, userB string) (convID string, created bool, err error)
 	// IsParticipant returns the other participant's id, or ErrNotFound.
 	IsParticipant(ctx context.Context, convID, userID string) (peerID string, err error)
 	ListConversations(ctx context.Context, userID string, after *Cursor, limit int) ([]Conversation, error)
+	// GetConversation is one conversation as seen by userID, hidden or not.
+	GetConversation(ctx context.Context, convID, userID string) (Conversation, error)
 	ListMessages(ctx context.Context, convID, userID string, before, after *Cursor, limit int) ([]Message, error)
 	// Send is idempotent per (sender, client_id): created=false returns the existing message.
 	Send(ctx context.Context, convID, senderID string, m Message) (msg Message, created bool, err error)
 	MarkRead(ctx context.Context, convID, userID, messageID string) (unreadTotal int, err error)
 	Clear(ctx context.Context, convID, userID string, now time.Time) error
 	UnreadTotal(ctx context.Context, userID string) (int, error)
+	// MediaUsedByOtherMessage is true when mediaID is attached to a message other
+	// than the sender's (senderID, clientID) message, so a retry is not a reuse.
+	MediaUsedByOtherMessage(ctx context.Context, mediaID, senderID, clientID string) (bool, error)
+	// CanAccessMedia is nil when userID takes part in a conversation holding a
+	// live message with mediaID that is still in the user's history; ErrNotFound otherwise.
+	CanAccessMedia(ctx context.Context, mediaID, userID string) error
 }
 
 // Cursor is a keyset position (created_at or last_message_at, id).

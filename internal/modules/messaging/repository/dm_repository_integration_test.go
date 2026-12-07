@@ -66,7 +66,7 @@ func (f dmFixture) send(t *testing.T, conv, from, body string) domain.Message {
 
 func (f dmFixture) conv(t *testing.T) string {
 	t.Helper()
-	id, err := f.repo.GetOrCreate(f.ctx, f.a, f.b)
+	id, _, err := f.repo.GetOrCreate(f.ctx, f.a, f.b)
 	if err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
 	}
@@ -75,13 +75,16 @@ func (f dmFixture) conv(t *testing.T) string {
 
 func TestGetOrCreate_SamePairBothDirections(t *testing.T) {
 	f := newDMFixture(t)
-	id1, err := f.repo.GetOrCreate(f.ctx, f.a, f.b)
+	id1, created1, err := f.repo.GetOrCreate(f.ctx, f.a, f.b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id2, err := f.repo.GetOrCreate(f.ctx, f.b, f.a)
+	id2, created2, err := f.repo.GetOrCreate(f.ctx, f.b, f.a)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !created1 || created2 {
+		t.Fatalf("created flags = %v, %v; want true, false", created1, created2)
 	}
 	if id1 != id2 {
 		t.Fatalf("ids differ: %s vs %s", id1, id2)
@@ -90,10 +93,10 @@ func TestGetOrCreate_SamePairBothDirections(t *testing.T) {
 	if err != nil || peer != f.b {
 		t.Fatalf("IsParticipant a: peer=%s err=%v", peer, err)
 	}
-	if _, err := f.repo.GetOrCreate(f.ctx, f.a, f.a); !errors.Is(err, domain.ErrSelfConversation) {
+	if _, _, err := f.repo.GetOrCreate(f.ctx, f.a, f.a); !errors.Is(err, domain.ErrSelfConversation) {
 		t.Fatalf("self: %v", err)
 	}
-	if _, err := f.repo.GetOrCreate(f.ctx, f.a, newUUID(t, f.db)); !errors.Is(err, domain.ErrNotFound) {
+	if _, _, err := f.repo.GetOrCreate(f.ctx, f.a, newUUID(t, f.db)); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("unknown user: %v", err)
 	}
 	if _, err := f.repo.IsParticipant(f.ctx, "not-a-uuid", f.a); !errors.Is(err, domain.ErrNotFound) {
@@ -114,7 +117,7 @@ func TestGetOrCreate_ConcurrentSamePair(t *testing.T) {
 			if i%2 == 1 {
 				x, y = y, x
 			}
-			ids[i], errs[i] = f.repo.GetOrCreate(f.ctx, x, y)
+			ids[i], _, errs[i] = f.repo.GetOrCreate(f.ctx, x, y)
 		}(i)
 	}
 	wg.Wait()
@@ -161,7 +164,7 @@ func TestSend_IdempotentClientID(t *testing.T) {
 	var c string
 	_ = f.db.QueryRow(f.ctx, `INSERT INTO users (name, email, status) VALUES ('DM C', $1, 'active') RETURNING id`, "dmc-"+clientID+"@x.test").Scan(&c)
 	t.Cleanup(func() { _, _ = f.db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, c) })
-	other, err := f.repo.GetOrCreate(f.ctx, f.a, c)
+	other, _, err := f.repo.GetOrCreate(f.ctx, f.a, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +325,7 @@ func TestListConversations_BlockedAndPaging(t *testing.T) {
 	var c string
 	_ = f.db.QueryRow(f.ctx, `INSERT INTO users (name, email, status) VALUES ('DM C', $1, 'active') RETURNING id`, "dmp-"+newUUID(t, f.db)+"@x.test").Scan(&c)
 	t.Cleanup(func() { _, _ = f.db.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, c) })
-	conv2, _ := f.repo.GetOrCreate(f.ctx, f.b, c)
+	conv2, _, _ := f.repo.GetOrCreate(f.ctx, f.b, c)
 	f.send(t, conv2, c, "newer")
 	first, _ := f.repo.ListConversations(f.ctx, f.b, nil, 1)
 	if len(first) != 1 || first[0].ID != conv2 {
@@ -337,14 +340,14 @@ func TestListConversations_BlockedAndPaging(t *testing.T) {
 func TestUppercaseIDsAreNormalized(t *testing.T) {
 	f := newDMFixture(t)
 	up := strings.ToUpper
-	if _, err := f.repo.GetOrCreate(f.ctx, f.a, up(f.a)); !errors.Is(err, domain.ErrSelfConversation) {
+	if _, _, err := f.repo.GetOrCreate(f.ctx, f.a, up(f.a)); !errors.Is(err, domain.ErrSelfConversation) {
 		t.Fatalf("self with different case: %v", err)
 	}
-	id1, err := f.repo.GetOrCreate(f.ctx, up(f.a), f.b)
+	id1, _, err := f.repo.GetOrCreate(f.ctx, up(f.a), f.b)
 	if err != nil {
 		t.Fatalf("upper A: %v", err)
 	}
-	id2, err := f.repo.GetOrCreate(f.ctx, f.b, up(f.a))
+	id2, _, err := f.repo.GetOrCreate(f.ctx, f.b, up(f.a))
 	if err != nil || id1 != id2 {
 		t.Fatalf("upper B: %s vs %s err=%v", id1, id2, err)
 	}
@@ -359,5 +362,86 @@ func TestUppercaseIDsAreNormalized(t *testing.T) {
 	}
 	if _, err := f.repo.IsParticipant(f.ctx, up(id1), up(f.b)); err != nil {
 		t.Fatalf("IsParticipant upper: %v", err)
+	}
+}
+
+func (f dmFixture) dmPhoto(t *testing.T, owner string) string {
+	t.Helper()
+	var id string
+	if err := f.db.QueryRow(f.ctx, `
+		INSERT INTO social_media_objects (owner_user_id, kind, status, key_1080, key_320, width, height)
+		VALUES ($1::uuid, 'dm_photo', 'ready', 'photo/x_1080.webp', 'photo/x_320.webp', 800, 600) RETURNING id::text`, owner).Scan(&id); err != nil {
+		t.Fatalf("insert dm photo: %v", err)
+	}
+	return id
+}
+
+func TestGetConversation_ReturnsPeerAndHidden(t *testing.T) {
+	f := newDMFixture(t)
+	conv := f.conv(t)
+	f.send(t, conv, f.a, "hello")
+	cv, err := f.repo.GetConversation(f.ctx, conv, f.b)
+	if err != nil || cv.ID != conv || cv.Peer.ID != f.a || cv.LastMessage == nil || cv.LastMessage.Body != "hello" || cv.UnreadCount != 1 {
+		t.Fatalf("get: %+v err=%v", cv, err)
+	}
+	// Hidden (cleared) conversations are still returned by id.
+	if err := f.repo.Clear(f.ctx, conv, f.b, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.GetConversation(f.ctx, conv, f.b); err != nil {
+		t.Fatalf("hidden: %v", err)
+	}
+	if _, err := f.repo.GetConversation(f.ctx, conv, newUUID(t, f.db)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("non participant: %v", err)
+	}
+}
+
+func TestMediaUsedByOtherMessage(t *testing.T) {
+	f := newDMFixture(t)
+	conv := f.conv(t)
+	media := f.dmPhoto(t, f.a)
+	used, err := f.repo.MediaUsedByOtherMessage(f.ctx, media, f.a, newUUID(t, f.db))
+	if err != nil || used {
+		t.Fatalf("fresh: used=%v err=%v", used, err)
+	}
+	client := newUUID(t, f.db)
+	if _, _, err := f.repo.Send(f.ctx, conv, f.a, domain.Message{ClientID: client, MediaID: &media}); err != nil {
+		t.Fatal(err)
+	}
+	if used, _ := f.repo.MediaUsedByOtherMessage(f.ctx, media, f.a, client); used {
+		t.Fatalf("retry of the same message must not count as another message")
+	}
+	if used, _ := f.repo.MediaUsedByOtherMessage(f.ctx, media, f.a, newUUID(t, f.db)); !used {
+		t.Fatalf("expected used by another message")
+	}
+}
+
+func TestCanAccessMedia(t *testing.T) {
+	f := newDMFixture(t)
+	conv := f.conv(t)
+	media := f.dmPhoto(t, f.a)
+	if err := f.repo.CanAccessMedia(f.ctx, media, f.b); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unsent media: %v", err)
+	}
+	if _, _, err := f.repo.Send(f.ctx, conv, f.a, domain.Message{ClientID: newUUID(t, f.db), MediaID: &media}); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{f.a, f.b} {
+		if err := f.repo.CanAccessMedia(f.ctx, media, u); err != nil {
+			t.Fatalf("participant %s: %v", u, err)
+		}
+	}
+	if err := f.repo.CanAccessMedia(f.ctx, media, newUUID(t, f.db)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("outsider: %v", err)
+	}
+	// After clearing, the message is gone from b's history and so is the photo.
+	if err := f.repo.Clear(f.ctx, conv, f.b, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.CanAccessMedia(f.ctx, media, f.b); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cleared: %v", err)
+	}
+	if err := f.repo.CanAccessMedia(f.ctx, "nope", f.a); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("bad id: %v", err)
 	}
 }
