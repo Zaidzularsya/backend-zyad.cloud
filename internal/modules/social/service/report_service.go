@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	"zyad.cloud/internal/modules/social/domain"
 )
 
@@ -39,6 +40,7 @@ type ReportService struct {
 	notifier   ModerationNotifier
 	suspension SuspensionChecker
 	clock      func() time.Time
+	notify     notifier
 }
 
 func NewReportService(store ReportStore, notifier ModerationNotifier, clock func() time.Time) *ReportService {
@@ -51,6 +53,12 @@ func NewReportService(store ReportStore, notifier ModerationNotifier, clock func
 // WithSuspension makes suspended users unable to report.
 func (s *ReportService) WithSuspension(g SuspensionChecker) *ReportService {
 	s.suspension = g
+	return s
+}
+
+// WithNotifications tells the post author when their post is hidden automatically.
+func (s *ReportService) WithNotifications(sink inboxservice.Sink, lookup NotifyLookup) *ReportService {
+	s.notify = notifier{sink: sink, lookup: lookup}
 	return s
 }
 
@@ -73,6 +81,9 @@ func (s *ReportService) Report(ctx context.Context, reporterID string, in domain
 	r, created, autoHidden, err := s.store.Create(ctx, in, now)
 	if err != nil {
 		return ReportDTO{}, false, err
+	}
+	if autoHidden {
+		s.notify.postHidden(context.WithoutCancel(ctx), r.TargetID)
 	}
 	if autoHidden && s.notifier != nil {
 		if err := s.notifier.PostAutoHidden(context.WithoutCancel(ctx), r.TargetID, excerpt(r.TargetExcerpt), r.EligibleCount); err != nil {

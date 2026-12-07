@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	"zyad.cloud/internal/modules/social/domain"
 	"zyad.cloud/internal/platform/storage"
 )
@@ -57,6 +58,7 @@ type ModerationService struct {
 	clock   func() time.Time
 	limits  FeedLimits
 	usage   UserUsage
+	notify  notifier
 }
 
 func NewModerationService(store ModerationStore, objects ModerationObjects, clock func() time.Time) *ModerationService {
@@ -70,6 +72,12 @@ func NewModerationService(store ModerationStore, objects ModerationObjects, cloc
 // per-user usage reader used by the storage and quota endpoints.
 func (s *ModerationService) WithStorage(limits FeedLimits, usage UserUsage) *ModerationService {
 	s.limits, s.usage = limits, usage
+	return s
+}
+
+// WithNotifications tells a post author when a moderator removes their post.
+func (s *ModerationService) WithNotifications(sink inboxservice.Sink, lookup NotifyLookup) *ModerationService {
+	s.notify = notifier{sink: sink, lookup: lookup}
 	return s
 }
 
@@ -146,7 +154,13 @@ func (s *ModerationService) postState(ctx context.Context, actorID, postID, reas
 	if !feedUUIDPattern.MatchString(postID) {
 		return domain.ErrPostNotFound
 	}
-	return s.store.SetPostState(ctx, postID, actorID, reason, remove, s.clock().UTC())
+	if err := s.store.SetPostState(ctx, postID, actorID, reason, remove, s.clock().UTC()); err != nil {
+		return err
+	}
+	if remove {
+		s.notify.postHidden(context.WithoutCancel(ctx), postID)
+	}
+	return nil
 }
 
 func (s *ModerationService) RemoveComment(ctx context.Context, actorID, commentID, reason string) error {

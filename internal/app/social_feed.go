@@ -48,7 +48,7 @@ type socialFeedCore struct {
 // buildSocialFeed returns nil when SOCIAL_FEED_ENABLED=false: no feed routes
 // and no social S3 provider (SOCIAL_STORAGE_* may be empty). The social
 // storage is its own S3Provider, separate from the tenant asset storage.
-func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig, regions socialservice.RegionNamer) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, *socialhandler.RelationHandler, *socialhandler.ProfileHandler, *socialhandler.SaveHandler, *socialFeedCore, error) {
+func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.SocialFeedConfig, regions socialservice.RegionNamer, notify *lateNotifySink) (*socialhandler.FeedHandler, *socialhandler.InteractionHandler, *socialhandler.EventHandler, *socialhandler.RelationHandler, *socialhandler.ProfileHandler, *socialhandler.SaveHandler, *socialFeedCore, error) {
 	if !cfg.Enabled {
 		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
@@ -76,8 +76,14 @@ func buildSocialFeed(db *database.Pool, redisClient *redis.Client, cfg config.So
 		time.Now,
 	).WithSuspension(userStates).WithEditWindow(settings)
 	events := socialservice.NewEventService(socialrepo.NewEventRepository(db), time.Now)
-	interactions := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now).WithSuspension(userStates)
+	interactionSvc := socialservice.NewInteractionService(socialrepo.NewInteractionRepository(db), events, time.Now).WithSuspension(userStates)
 	relations := socialservice.NewRelationService(socialrepo.NewRelationRepository(db), events, time.Now).WithSuspension(userStates)
+	if notify != nil {
+		lookup := socialrepo.NewNotifyRepository(db)
+		interactionSvc.WithNotifications(notify, lookup)
+		relations.WithNotifications(notify, lookup)
+	}
+	interactions := interactionSvc
 	profiles := socialservice.NewProfileService(socialrepo.NewProfileRepository(db), regions, svc)
 	saves := socialservice.NewSaveService(socialrepo.NewSaveRepository(db), svc, events, time.Now)
 	ages := socialAccountAges{db: db}
@@ -336,22 +342,28 @@ func buildSocialSharePages(db *database.Pool, core *socialFeedCore, regions soci
 }
 
 // buildSocialReport returns nil when the feed is disabled (route absent, 404).
-func buildSocialReport(db *database.Pool, core *socialFeedCore, notifier socialservice.ModerationNotifier) *socialhandler.ReportHandler {
+func buildSocialReport(db *database.Pool, core *socialFeedCore, notifier socialservice.ModerationNotifier, notify *lateNotifySink) *socialhandler.ReportHandler {
 	if core == nil {
 		return nil
 	}
 	svc := socialservice.NewReportService(socialrepo.NewReportRepository(db), notifier, time.Now).WithSuspension(socialrepo.NewUserStateRepository(db))
+	if notify != nil {
+		svc.WithNotifications(notify, socialrepo.NewNotifyRepository(db))
+	}
 	return socialhandler.NewReportHandler(svc, core.counter, core.ages)
 }
 
 // buildSocialModeration returns the super admin moderation handler and the
 // tenant page-comment handler; both nil when the feed is disabled (routes absent, 404).
-func buildSocialModeration(db *database.Pool, core *socialFeedCore) (*socialhandler.ModerationHandler, *socialhandler.PageCommentHandler) {
+func buildSocialModeration(db *database.Pool, core *socialFeedCore, notify *lateNotifySink) (*socialhandler.ModerationHandler, *socialhandler.PageCommentHandler) {
 	if core == nil {
 		return nil, nil
 	}
 	svc := socialservice.NewModerationService(socialrepo.NewModerationRepository(db), core.objects, time.Now).
 		WithStorage(core.limits, socialrepo.NewMediaRepository(db))
+	if notify != nil {
+		svc.WithNotifications(notify, socialrepo.NewNotifyRepository(db))
+	}
 	edits := socialservice.NewPostEditAdmin(core.settings, core.posts)
 	return socialhandler.NewModerationHandler(svc).WithPostEdits(edits), socialhandler.NewPageCommentHandler(svc)
 }

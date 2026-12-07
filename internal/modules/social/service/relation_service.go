@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	inboxdomain "zyad.cloud/internal/modules/inbox/domain"
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	"zyad.cloud/internal/modules/social/domain"
 )
 
@@ -39,6 +41,7 @@ type RelationService struct {
 	events     EventSink
 	clock      func() time.Time
 	suspension SuspensionChecker
+	notify     notifier
 }
 
 func NewRelationService(store RelationStore, events EventSink, clock func() time.Time) *RelationService {
@@ -57,6 +60,12 @@ func (s *RelationService) WithSuspension(g SuspensionChecker) *RelationService {
 	return s
 }
 
+// WithNotifications emits a follow notification. A nil sink or lookup leaves it off.
+func (s *RelationService) WithNotifications(sink inboxservice.Sink, lookup NotifyLookup) *RelationService {
+	s.notify = notifier{sink: sink, lookup: lookup}
+	return s
+}
+
 func (s *RelationService) Follow(ctx context.Context, userID, targetID string) (FollowResult, error) {
 	if userID == targetID {
 		return FollowResult{}, domain.ErrCannotFollowSelf
@@ -69,6 +78,13 @@ func (s *RelationService) Follow(ctx context.Context, userID, targetID string) (
 		return FollowResult{}, err
 	}
 	s.emit(ctx, userID, domain.EventFollow)
+	if s.notify.enabled() {
+		// DedupeKey: following again after an unfollow does not notify twice.
+		s.notify.send(ctx, inboxdomain.Entry{
+			UserID: targetID, ActorUserID: userID, Type: inboxdomain.TypeFollow,
+			TargetType: "user", TargetID: userID, DedupeKey: "follow:" + userID,
+		})
+	}
 	return FollowResult{Following: true, FollowerCount: n}, nil
 }
 

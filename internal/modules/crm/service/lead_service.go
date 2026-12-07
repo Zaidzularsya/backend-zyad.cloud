@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"regexp"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 	crmmodule "zyad.cloud/internal/modules/crm"
 	"zyad.cloud/internal/modules/crm/domain"
 	"zyad.cloud/internal/modules/crm/repository"
+	inboxdomain "zyad.cloud/internal/modules/inbox/domain"
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 )
 
 type leadService struct {
@@ -20,6 +23,8 @@ type leadService struct {
 	onConvert    LeadConvertedHook
 	pipelineRepo repository.PipelineRepository
 	quota        QuotaRoomRequirer
+	notifier     inboxservice.Sink
+	orgNames     LeadOrganizationNamer
 }
 
 // annualRevenuePattern mengikuti batas kolom numeric(18,2): maks 16 digit
@@ -78,6 +83,21 @@ func WithLeadDealPipelines(repo repository.PipelineRepository) LeadServiceOption
 	}
 }
 
+// LeadOrganizationNamer resolves the display name of the organization a lead
+// belongs to (used in the lead-assigned notification).
+type LeadOrganizationNamer interface {
+	OrganizationName(ctx context.Context, organizationID string) (string, error)
+}
+
+// WithLeadNotifications emits a lead-assigned notification to a new owner other
+// than the actor. A nil sink leaves notifications off.
+func WithLeadNotifications(sink inboxservice.Sink, orgNames LeadOrganizationNamer) LeadServiceOption {
+	return func(service *leadService) {
+		service.notifier = sink
+		service.orgNames = orgNames
+	}
+}
+
 func NewLeadService(
 	repo repository.LeadRepository,
 	contactRepo repository.ContactRepository,
@@ -105,7 +125,12 @@ func (s *leadService) Create(ctx context.Context, scope coretenant.Scope, params
 	if err := s.requireRoom(ctx, scope, domain.FeatureCRMMaxLeads); err != nil {
 		return domain.Lead{}, err
 	}
-	return s.repo.Create(ctx, scope, params)
+	lead, err := s.repo.Create(ctx, scope, params)
+	if err != nil {
+		return domain.Lead{}, err
+	}
+	s.notifyAssigned(ctx, scope, lead, params.OwnerUserID, params.CreatedBy, params.ContactName, params.CompanyName)
+	return lead, nil
 }
 
 func (s *leadService) Get(ctx context.Context, scope coretenant.Scope, id string) (domain.Lead, error) {
@@ -210,7 +235,33 @@ func (s *leadService) Assign(ctx context.Context, scope coretenant.Scope, id str
 	if err != nil {
 		return domain.Lead{}, crmmodule.MapNotFound(err, "LEAD_NOT_FOUND", "lead not found or already deleted")
 	}
+	s.notifyAssigned(ctx, scope, lead, ownerUserID, updatedBy, lead.ContactName, lead.CompanyName)
 	return lead, nil
+}
+
+// notifyAssigned is a best-effort side effect after the lead was stored: it
+// never fails the caller and skips self-assignment and unassigned leads.
+func (s *leadService) notifyAssigned(ctx context.Context, scope coretenant.Scope, lead domain.Lead, ownerID, actorID, contactName, companyName string) {
+	if s.notifier == nil || ownerID == "" || ownerID == actorID {
+		return
+	}
+	name := contactName
+	if name == "" {
+		name = companyName
+	}
+	orgName := ""
+	if s.orgNames != nil {
+		n, err := s.orgNames.OrganizationName(ctx, scope.OrganizationID())
+		if err != nil {
+			slog.WarnContext(ctx, "lead notification: organization name lookup failed", "error", err)
+		}
+		orgName = n
+	}
+	s.notifier.Notify(ctx, inboxdomain.Entry{
+		UserID: ownerID, ActorUserID: actorID, OrganizationID: scope.OrganizationID(),
+		Type: inboxdomain.TypeLeadAssigned, TargetType: "lead", TargetID: lead.ID,
+		Data: map[string]any{"lead_id": lead.ID, "lead_name": name, "organization_name": orgName},
+	})
 }
 
 // requireOwnerMember: string kosong berarti "tanpa owner" dan selalu lolos.
