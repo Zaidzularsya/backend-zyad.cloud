@@ -12,6 +12,8 @@ import (
 type createUploadRequest struct {
 	ContentType string `json:"content_type"`
 	SizeBytes   int64  `json:"size_bytes"`
+	// Purpose is "post" (default) or "dm" (private DM photo).
+	Purpose string `json:"purpose"`
 }
 
 type uploadTarget struct {

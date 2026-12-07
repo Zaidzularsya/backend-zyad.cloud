@@ -174,8 +174,32 @@ func (s *FeedService) WithSuspension(g SuspensionChecker) *FeedService {
 }
 
 // CreateUpload reserves quota for one photo or video and presigns its PUT.
+// Upload purposes: a feed post (photo or video) or a direct message (photo only).
+const (
+	UploadPurposePost = "post"
+	UploadPurposeDM   = "dm"
+)
+
+// CreateUpload is CreateUploadFor with purpose post.
 func (s *FeedService) CreateUpload(ctx context.Context, userID, contentType string, size int64) (UploadTicket, error) {
-	kind, ext, err := domain.UploadSpec(contentType, size, s.limits.VideoEnabled)
+	return s.CreateUploadFor(ctx, userID, UploadPurposePost, contentType, size)
+}
+
+// CreateUploadFor presigns an upload. Purpose "" or post makes a feed photo or
+// video; dm makes a private DM photo (videos are rejected). Both share the
+// user quota and the bucket cap.
+func (s *FeedService) CreateUploadFor(ctx context.Context, userID, purpose, contentType string, size int64) (UploadTicket, error) {
+	var kind, ext string
+	var err error
+	switch purpose {
+	case "", UploadPurposePost:
+		kind, ext, err = domain.UploadSpec(contentType, size, s.limits.VideoEnabled)
+	case UploadPurposeDM:
+		kind = domain.MediaKindDMPhoto
+		ext, err = domain.PhotoExtension(contentType, size)
+	default:
+		err = domain.ErrUploadPurposeInvalid
+	}
 	if err != nil {
 		return UploadTicket{}, err
 	}

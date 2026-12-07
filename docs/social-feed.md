@@ -95,6 +95,16 @@ goroutine worker terpisah (lease 15 menit): H.264 High + AAC, sisi terpanjang 12
 juga muncul di `GET /social/reels`. Reverse proxy media harus menerima body upload hingga 300 MB.
 Worker juga perlu akses S3 bertanda tangan ke bucket sosial (GET/HEAD/DELETE `upload/`, PUT/DELETE `photo/`).
 
+## Foto DM (privat)
+
+`POST /social/media/uploads` dengan `purpose: "dm"` membuat objek `kind = 'dm_photo'` (hanya foto; video
+ditolak `UNSUPPORTED_MEDIA_TYPE`). Setelah PUT, klien memanggil `POST /me/dm/media/{id}/complete` (antre ke
+worker foto yang sama, tanpa postingan) dan mem-poll endpoint itu sampai `ready`, lalu mengirim pesan dengan
+`media_id`. Foto DM tidak pernah ditempel ke postingan dan tidak pernah diberi URL media publik; unduhan
+hanya lewat `GET /me/dm/media/{id}` (presigned GET varian 1080, 5 menit, setelah cek peserta percakapan).
+Janitor tidak pernah menghapus foto DM yang dirujuk `dm_messages.media_id`; foto DM yang tidak pernah dikirim
+dihapus setelah 24 jam seperti upload yatim.
+
 ## Aturan object key
 
 - Karakter hanya `[A-Za-z0-9/._-]` (batas nginx host media).

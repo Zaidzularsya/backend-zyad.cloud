@@ -113,6 +113,15 @@ func userExists(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	return ok, err
 }
 
+// IsBlockedEitherWay reports whether a blocked b or b blocked a.
+func (r *RelationRepository) IsBlockedEitherWay(ctx context.Context, a, b string) (bool, error) {
+	var notBlocked bool
+	if err := r.db.QueryRow(ctx, `SELECT `+blockedPairSQL("$1::uuid", "$2::uuid"), a, b).Scan(&notBlocked); err != nil {
+		return false, fmt.Errorf("check block: %w", err)
+	}
+	return !notBlocked, nil
+}
+
 // Block is idempotent and, in the same transaction, removes follows in both
 // directions. Unblocking later does not restore them.
 func (r *RelationRepository) Block(ctx context.Context, blocker, blocked string, now time.Time) error {

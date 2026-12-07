@@ -9,6 +9,8 @@ import (
 
 	corehttp "zyad.cloud/internal/core/http"
 	"zyad.cloud/internal/core/middleware"
+	"zyad.cloud/internal/modules/inbox"
+	"zyad.cloud/internal/modules/messaging"
 	"zyad.cloud/internal/modules/region"
 	"zyad.cloud/internal/modules/social"
 	"zyad.cloud/internal/platform/storage"
@@ -168,6 +170,10 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	// Social: public referral endpoints on the plain api group (no auth, no tenant host);
 	// /social/me/* on protected without tenant middleware (data is keyed by user).
 	social.RegisterRoutes(api, protected, deps.SocialHandlers)
+	// Direct messages: keyed by user like /social/me/*, no tenant middleware.
+	messaging.RegisterRoutes(protected, deps.MessagingHandlers)
+	// Notification inbox: keyed by user, no tenant middleware.
+	inbox.RegisterRoutes(protected, deps.InboxHandlers)
 	// Share pages: server-rendered /p /u /t /r on the engine root (path exactly as
 	// in the browser), no auth, no tenant host. Nil when SOCIAL_FEED_ENABLED=false.
 	if h := deps.SocialHandlers.SharePage; h != nil {

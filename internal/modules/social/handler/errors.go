@@ -34,6 +34,7 @@ var domainErrors = []struct {
 	{domain.ErrPostBodyTooLong, "POST_BODY_TOO_LONG", "Teks postingan maksimal 2000 karakter.", http.StatusUnprocessableEntity},
 	{domain.ErrTooManyPhotos, "TOO_MANY_PHOTOS", "Maksimal 4 foto per postingan.", http.StatusUnprocessableEntity},
 	{domain.ErrUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Format tidak didukung. Foto: JPEG, PNG, WebP. Video: MP4, MOV.", http.StatusUnprocessableEntity},
+	{domain.ErrUploadPurposeInvalid, "UPLOAD_PURPOSE_INVALID", "Tujuan upload harus post atau dm.", http.StatusUnprocessableEntity},
 	{domain.ErrVideoTooLarge, "VIDEO_TOO_LARGE", "Ukuran video maksimal 300 MB.", http.StatusUnprocessableEntity},
 	{domain.ErrMediaMixNotAllowed, "MEDIA_MIX_NOT_ALLOWED", "Postingan berisi 1-4 foto atau 1 video, tidak bisa dicampur.", http.StatusUnprocessableEntity},
 	{domain.ErrMediaTooLarge, "MEDIA_TOO_LARGE", "Ukuran foto maksimal 10 MB.", http.StatusUnprocessableEntity},

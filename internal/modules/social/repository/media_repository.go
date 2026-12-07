@@ -131,16 +131,19 @@ func (r *MediaRepository) ClaimNext(ctx context.Context, now time.Time, lease ti
 // processing with an expired lease; due; and attached to a post that is not
 // deleted. Concurrent workers skip rows locked by each other. Photos and videos
 // are claimed by separate workers so a long transcode never delays photos.
+// The photo worker also claims DM photos, which have no post (queued by
+// QueueDMPhoto) and are converted the same way.
 func (r *MediaRepository) ClaimNextKind(ctx context.Context, kind string, now time.Time, lease time.Duration) (domain.MediaObject, bool, error) {
 	rows, err := r.db.Query(ctx, `
 		WITH next AS (
 			SELECT m.id
 			FROM social_media_objects m
-			JOIN social_posts p ON p.id = m.post_id
-			WHERE m.kind = $3
+			LEFT JOIN social_posts p ON p.id = m.post_id
+			WHERE (m.kind = $3 OR ($3 = 'photo' AND m.kind = 'dm_photo'))
 			  AND (m.status = 'queued' OR (m.status = 'processing' AND m.lease_until < $1))
 			  AND (m.next_attempt_at IS NULL OR m.next_attempt_at <= $1)
-			  AND p.deleted_at IS NULL
+			  AND CASE WHEN m.kind = 'dm_photo' THEN m.post_id IS NULL
+			           ELSE p.id IS NOT NULL AND p.deleted_at IS NULL END
 			ORDER BY m.created_at, m.id
 			LIMIT 1
 			FOR UPDATE OF m SKIP LOCKED
@@ -293,11 +296,21 @@ func (r *MediaRepository) MarkFailed(ctx context.Context, id string, attempt int
 	return nil
 }
 
-// ListStaleUploads returns uploads never attached to a post and older than the cut-off.
+// dmUnreferencedSQL is true unless the row is a DM photo attached to a message;
+// such a photo belongs to the conversation and is never purged by the janitor.
+const dmUnreferencedSQL = `(kind <> 'dm_photo' OR NOT EXISTS (
+	SELECT 1 FROM dm_messages d WHERE d.media_id = social_media_objects.id))`
+
+// staleUploadSQL selects abandoned uploads: still uploading, or a DM photo that
+// was processed but never sent.
+const staleUploadSQL = `(status = 'uploading' OR (kind = 'dm_photo' AND status = 'ready')) AND ` + dmUnreferencedSQL
+
+// ListStaleUploads returns uploads never attached to a post or message and
+// older than the cut-off.
 func (r *MediaRepository) ListStaleUploads(ctx context.Context, olderThan time.Time, limit int) ([]domain.MediaObject, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT `+mediaColumns+` FROM social_media_objects
-		WHERE status = 'uploading' AND post_id IS NULL AND created_at < $1
+		WHERE post_id IS NULL AND created_at < $1 AND `+staleUploadSQL+`
 		ORDER BY created_at, id LIMIT $2`, olderThan, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list stale uploads: %w", err)
@@ -313,7 +326,7 @@ func (r *MediaRepository) ListPurgeable(ctx context.Context, now time.Time, limi
 	rows, err := r.db.Query(ctx, `
 		SELECT `+mediaColumns+` FROM social_media_objects
 		WHERE purge_after IS NOT NULL AND purge_after <= $1 AND status <> 'deleted'
-		  AND quarantine_state = 'none'
+		  AND quarantine_state = 'none' AND `+dmUnreferencedSQL+`
 		  AND (post_id IS NULL OR EXISTS (
 		        SELECT 1 FROM social_posts p WHERE p.id = social_media_objects.post_id
 		          AND p.deleted_at IS NULL AND p.moderation_state <> 'removed'))
@@ -331,7 +344,7 @@ func (r *MediaRepository) ListPurgeable(ctx context.Context, now time.Time, limi
 func (r *MediaRepository) MarkStaleDeleted(ctx context.Context, id string) error {
 	return r.markDeleted(ctx, `
 		UPDATE social_media_objects SET status = 'deleted', deleted_at = now()
-		WHERE id = $1::uuid AND status = 'uploading' AND post_id IS NULL`, id)
+		WHERE id = $1::uuid AND post_id IS NULL AND `+staleUploadSQL, id)
 }
 
 // MarkPurged marks media whose retention window has passed as deleted; it
@@ -340,7 +353,7 @@ func (r *MediaRepository) MarkPurged(ctx context.Context, id string, now time.Ti
 	return r.markDeleted(ctx, `
 		UPDATE social_media_objects SET status = 'deleted', deleted_at = now()
 		WHERE id = $1::uuid AND status <> 'deleted' AND purge_after IS NOT NULL AND purge_after <= $2
-		  AND quarantine_state = 'none'
+		  AND quarantine_state = 'none' AND `+dmUnreferencedSQL+`
 		  AND (post_id IS NULL OR EXISTS (
 		        SELECT 1 FROM social_posts p WHERE p.id = social_media_objects.post_id
 		          AND p.deleted_at IS NULL AND p.moderation_state <> 'removed'))`, id, now)
@@ -355,4 +368,42 @@ func (r *MediaRepository) markDeleted(ctx context.Context, sql string, args ...a
 		return domain.ErrMediaStateChanged
 	}
 	return nil
+}
+
+// DMPhotosByIDs returns the DM photos among ids (any status but deleted).
+func (r *MediaRepository) DMPhotosByIDs(ctx context.Context, ids []string) ([]domain.MediaObject, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT `+mediaColumns+` FROM social_media_objects
+		WHERE id = ANY($1::uuid[]) AND kind = 'dm_photo' AND status <> 'deleted'`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("list dm photos: %w", err)
+	}
+	return pgx.CollectRows(rows, scanMedia)
+}
+
+// QueueDMPhoto hands an uploaded DM photo of ownerID to the photo worker
+// (uploading -> queued) and returns the row. It is idempotent: a photo past
+// uploading is returned unchanged. ErrMediaNotFound when the id is not a DM
+// photo of ownerID.
+func (r *MediaRepository) QueueDMPhoto(ctx context.Context, id, ownerID string) (domain.MediaObject, error) {
+	if _, err := r.db.Exec(ctx, `
+		UPDATE social_media_objects SET status = 'queued'
+		WHERE id = $1::uuid AND owner_user_id = $2::uuid AND kind = 'dm_photo' AND status = 'uploading' AND post_id IS NULL`,
+		id, ownerID); err != nil {
+		return domain.MediaObject{}, fmt.Errorf("queue dm photo: %w", err)
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT `+mediaColumns+` FROM social_media_objects
+		WHERE id = $1::uuid AND owner_user_id = $2::uuid AND kind = 'dm_photo' AND status <> 'deleted'`, id, ownerID)
+	if err != nil {
+		return domain.MediaObject{}, fmt.Errorf("load dm photo: %w", err)
+	}
+	m, err := pgx.CollectExactlyOneRow(rows, scanMedia)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.MediaObject{}, domain.ErrMediaNotFound
+	}
+	if err != nil {
+		return domain.MediaObject{}, fmt.Errorf("load dm photo: %w", err)
+	}
+	return m, nil
 }

@@ -19,7 +19,7 @@ import (
 
 // FeedAPI is the feed use case (service.FeedService).
 type FeedAPI interface {
-	CreateUpload(ctx context.Context, userID, contentType string, size int64) (service.UploadTicket, error)
+	CreateUploadFor(ctx context.Context, userID, purpose, contentType string, size int64) (service.UploadTicket, error)
 	CreatePost(ctx context.Context, userID, body string, mediaIDs []string, idemKey string) (service.PostDTO, bool, error)
 	Feed(ctx context.Context, viewerID, scope, cursor string, limit int) (service.FeedPage, error)
 	Get(ctx context.Context, viewerID, postID string) (service.PostDTO, error)
@@ -158,7 +158,8 @@ func (h *FeedHandler) CreateUpload(c *gin.Context) {
 	if !bindFeedJSON(c, &req) {
 		return
 	}
-	ticket, err := h.svc.CreateUpload(c.Request.Context(), user.ID, strings.TrimSpace(req.ContentType), req.SizeBytes)
+	ticket, err := h.svc.CreateUploadFor(c.Request.Context(), user.ID, strings.TrimSpace(req.Purpose),
+		strings.TrimSpace(req.ContentType), req.SizeBytes)
 	if err != nil {
 		failSocial(c, "create social upload", err)
 		return

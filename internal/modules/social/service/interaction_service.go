@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
+	inboxdomain "zyad.cloud/internal/modules/inbox/domain"
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	"zyad.cloud/internal/modules/social/domain"
 )
 
@@ -71,6 +74,7 @@ type InteractionService struct {
 	events     EventSink
 	clock      func() time.Time
 	suspension SuspensionChecker
+	notify     notifier
 }
 
 func NewInteractionService(store InteractionStore, events EventSink, clock func() time.Time) *InteractionService {
@@ -89,6 +93,13 @@ func (s *InteractionService) WithSuspension(g SuspensionChecker) *InteractionSer
 	return s
 }
 
+// WithNotifications emits like/comment/reply notifications. A nil sink or
+// lookup leaves notifications off.
+func (s *InteractionService) WithNotifications(sink inboxservice.Sink, lookup NotifyLookup) *InteractionService {
+	s.notify = notifier{sink: sink, lookup: lookup}
+	return s
+}
+
 func (s *InteractionService) Like(ctx context.Context, userID, postID string) (LikeResult, error) {
 	if err := requireNotSuspended(ctx, s.suspension, userID, s.clock()); err != nil {
 		return LikeResult{}, err
@@ -98,6 +109,7 @@ func (s *InteractionService) Like(ctx context.Context, userID, postID string) (L
 		return LikeResult{}, err
 	}
 	s.emit(ctx, userID, postID, EventLike)
+	s.notifyLike(context.WithoutCancel(ctx), userID, postID)
 	return LikeResult{LikeCount: n, LikedByMe: true}, nil
 }
 
@@ -129,6 +141,7 @@ func (s *InteractionService) CreateComment(ctx context.Context, userID, postID, 
 		return CommentDTO{}, err
 	}
 	s.emit(ctx, userID, postID, EventComment)
+	s.notifyComment(context.WithoutCancel(ctx), userID, postID, c.ID, body, parentID)
 	view, err := s.store.GetComment(ctx, c.ID, userID)
 	if err != nil {
 		return CommentDTO{}, err
@@ -197,4 +210,46 @@ func toCommentDTO(v domain.CommentView) CommentDTO {
 		dto.Replies = append(dto.Replies, toCommentDTO(r))
 	}
 	return dto
+}
+
+func (s *InteractionService) notifyLike(ctx context.Context, actor, postID string) {
+	if !s.notify.enabled() {
+		return
+	}
+	owner := s.notify.postOwner(ctx, postID)
+	s.notify.send(ctx, inboxdomain.Entry{
+		UserID: owner, ActorUserID: actor, Type: inboxdomain.TypeLike,
+		TargetType: "post", TargetID: postID, GroupKey: "like:" + postID,
+		Data: map[string]any{"post_id": postID},
+	})
+}
+
+// notifyComment: a top-level comment notifies the post owner (comment); a reply
+// notifies the parent author (reply) and the post owner (comment) when that is
+// a different user. A user is never notified twice for one action.
+func (s *InteractionService) notifyComment(ctx context.Context, actor, postID, commentID, body string, parentID *string) {
+	if !s.notify.enabled() {
+		return
+	}
+	data := map[string]any{"post_id": postID, "comment_id": commentID, "excerpt": excerptRunes(body, notifyExcerptRunes)}
+	parentAuthor := ""
+	if parentID != nil {
+		a, err := s.notify.lookup.CommentAuthor(ctx, *parentID)
+		if err != nil {
+			slog.WarnContext(ctx, "social notification: parent author lookup failed", "comment_id", *parentID, "error", err)
+		}
+		parentAuthor = a
+		s.notify.send(ctx, inboxdomain.Entry{
+			UserID: parentAuthor, ActorUserID: actor, Type: inboxdomain.TypeReply,
+			TargetType: "post", TargetID: postID, Data: data,
+		})
+	}
+	owner := s.notify.postOwner(ctx, postID)
+	if owner == parentAuthor {
+		return
+	}
+	s.notify.send(ctx, inboxdomain.Entry{
+		UserID: owner, ActorUserID: actor, Type: inboxdomain.TypeComment,
+		TargetType: "post", TargetID: postID, Data: data,
+	})
 }

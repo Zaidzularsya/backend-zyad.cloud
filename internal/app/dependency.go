@@ -12,8 +12,10 @@ import (
 	cataloghandler "zyad.cloud/internal/modules/catalog/handler"
 	crmhandler "zyad.cloud/internal/modules/crm/handler"
 	financehandler "zyad.cloud/internal/modules/finance/handler"
+	"zyad.cloud/internal/modules/inbox"
 	landinghandler "zyad.cloud/internal/modules/landing/handler"
 	mailboxhandler "zyad.cloud/internal/modules/mailbox/handler"
+	"zyad.cloud/internal/modules/messaging"
 	mikrotikhandler "zyad.cloud/internal/modules/mikrotik/handler"
 	organizationhandler "zyad.cloud/internal/modules/organization/handler"
 	producthandler "zyad.cloud/internal/modules/product/handler"
@@ -137,6 +139,10 @@ type Dependencies struct {
 	PublicHostResolver               middleware.PublicHostResolver
 	// SocialHandlers: /public/referrals, /public/attribution/visits and /social/me/*.
 	SocialHandlers social.Handlers
+	// MessagingHandlers: /me/conversations/* and /me/dm/media/* (absent when the feed is off).
+	MessagingHandlers messaging.Handlers
+	// InboxHandlers: /me/notifications/* (absent when the feed is off).
+	InboxHandlers inbox.Handlers
 	// RegionHandlers: /public/regions (browse, search, resolve), /app/service-areas and
 	// /platform/organizations/:id/service-areas.
 	RegionHandlers region.Handlers

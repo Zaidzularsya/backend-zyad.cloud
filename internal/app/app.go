@@ -34,6 +34,7 @@ import (
 	financehandler "zyad.cloud/internal/modules/finance/handler"
 	financerepo "zyad.cloud/internal/modules/finance/repository"
 	financeservice "zyad.cloud/internal/modules/finance/service"
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	landinghandler "zyad.cloud/internal/modules/landing/handler"
 	landingrepo "zyad.cloud/internal/modules/landing/repository"
 	landingservice "zyad.cloud/internal/modules/landing/service"
@@ -158,18 +159,20 @@ func New(ctx context.Context) (*App, error) {
 	authService.SetNotificationPublisher(notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts))
 	authHandler := userhandler.NewAuthHandler(authService, redisClient, cfg.App.FrontendURL)
 	// Social: referral attribution is fed by sign-ups through SignupHooks (best-effort).
+	inboxSink := &lateNotifySink{}
 	socialMod, err := buildSocial(db, redisClient, socialConfig{
-		ShareURLBase: cfg.Social.ShareURLBase,
-		ClaimURLBase: cfg.Social.ClaimURLBase,
-		IPHashSecret: cfg.Social.IPHashSecret,
-		AppName:      cfg.App.Name,
-		Locale:       cfg.Notification.DefaultLocale,
-		MaxAttempts:  cfg.Notification.MaxAttempts,
-		Publisher:    notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts),
-		Verifier:     socialEmailVerifier{users: authRepo},
-		Feed:         cfg.Social.Feed,
-		Regions:      socialRegionNamer{svc: regionservice.NewRegionService(regionrepo.NewRegionRepository(db))},
-		FrontendURL:  cfg.App.FrontendURL,
+		Notifications: inboxSink,
+		ShareURLBase:  cfg.Social.ShareURLBase,
+		ClaimURLBase:  cfg.Social.ClaimURLBase,
+		IPHashSecret:  cfg.Social.IPHashSecret,
+		AppName:       cfg.App.Name,
+		Locale:        cfg.Notification.DefaultLocale,
+		MaxAttempts:   cfg.Notification.MaxAttempts,
+		Publisher:     notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts),
+		Verifier:      socialEmailVerifier{users: authRepo},
+		Feed:          cfg.Social.Feed,
+		Regions:       socialRegionNamer{svc: regionservice.NewRegionService(regionrepo.NewRegionRepository(db))},
+		FrontendURL:   cfg.App.FrontendURL,
 
 		AppAndroidURL: cfg.Social.AppAndroidURL,
 		AppIOSURL:     cfg.Social.AppIOSURL,
@@ -299,6 +302,16 @@ func New(ctx context.Context) (*App, error) {
 	}
 	socialMod.Handlers.PageTenant = buildSocialPageTenant(db, cfg.Social.Feed.Enabled, socialPages)
 	socialMod.Handlers.PagePost = buildSocialPagePost(db, socialMod.FeedCore, socialPages).WithShareLinks(socialMod.ShareLinks)
+	messagingMod, err := buildMessaging(db, redisClient, cfg.Social.Feed, socialMod.FeedCore,
+		wsOriginPatterns(cfg.App.FrontendURL, cfg.MultiTenant.PlatformPrimaryDomain), log)
+	if err != nil {
+		return nil, fmt.Errorf("build messaging module: %w", err)
+	}
+	inboxSink.Bind(messagingMod.Inbox)
+	var leadNotifier inboxservice.Sink
+	if messagingMod.Inbox != nil {
+		leadNotifier = messagingMod.Inbox
+	}
 	landingDocumentRepo := landingrepo.NewDocumentRepository(db)
 	landingPageTemplateRepo := landingrepo.NewPageTemplateRepository(db)
 	landingPlatformRepo := landingrepo.NewPlatformPageRepository(db)
@@ -445,6 +458,7 @@ func New(ctx context.Context) (*App, error) {
 		crmservice.WithLeadQuotaEnforcer(crmQuotaEnforcer),
 		crmservice.WithLeadOwnerValidator(crmMemberRepo),
 		crmservice.WithLeadDealPipelines(crmPipelineRepo),
+		crmservice.WithLeadNotifications(leadNotifier, orgNameLookup{db: db}),
 		crmservice.WithLeadConvertedHook(whatsappservice.NewLeadConversionRelinker(whatsapprepo.NewConversationRepository(db))),
 	)
 	crmMemberSvc := crmservice.NewMemberService(crmMemberRepo)
@@ -829,6 +843,8 @@ func New(ctx context.Context) (*App, error) {
 		OrganizationResolver:             organizationResolver,
 		PublicHostResolver:               publicHostResolver,
 		SocialHandlers:                   socialMod.Handlers,
+		MessagingHandlers:                messagingMod.Handlers,
+		InboxHandlers:                    messagingMod.InboxHandlers,
 		RegionHandlers:                   regionMod.Handlers,
 	})
 	if err != nil {

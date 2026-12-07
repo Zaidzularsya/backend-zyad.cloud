@@ -117,7 +117,8 @@ func (r *PostRepository) Create(ctx context.Context, in CreatePostInput) (domain
 	for pos, mediaID := range in.MediaIDs {
 		tag, err := tx.Exec(ctx, `
 			UPDATE social_media_objects SET post_id = $1::uuid, position = $2, status = 'queued'
-			WHERE id = $3::uuid AND owner_user_id = $4::uuid AND status = 'uploading' AND post_id IS NULL`,
+			WHERE id = $3::uuid AND owner_user_id = $4::uuid AND status = 'uploading' AND post_id IS NULL
+			  AND kind <> 'dm_photo'`,
 			p.ID, pos, mediaID, in.AuthorID)
 		if err != nil {
 			return domain.Post{}, fmt.Errorf("attach media: %w", err)

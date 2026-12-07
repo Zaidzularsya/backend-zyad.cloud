@@ -39,6 +39,7 @@ var (
 	ErrPostBodyTooLong      = errors.New("post body too long")
 	ErrTooManyPhotos        = errors.New("too many photos")
 	ErrUnsupportedMediaType = errors.New("unsupported media type")
+	ErrUploadPurposeInvalid = errors.New("upload purpose must be post or dm")
 	ErrMediaTooLarge        = errors.New("media size out of range")
 	ErrMediaInvalid         = errors.New("media invalid")
 	ErrMediaQuotaExceeded   = errors.New("media quota exceeded")

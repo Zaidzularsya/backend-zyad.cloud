@@ -58,10 +58,12 @@ type socialConfig struct {
 	// AppAndroidURL / AppIOSURL: store links for the share pages and app-links endpoint ("" = none).
 	AppAndroidURL string
 	AppIOSURL     string
+	// Notifications receives inbox entries once the messaging module binds it (nil = off).
+	Notifications *lateNotifySink
 }
 
 func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig) (socialModule, error) {
-	feed, interactions, events, relationsHandler, profileHandler, saveHandler, feedCore, err := buildSocialFeed(db, redisClient, cfg.Feed, cfg.Regions)
+	feed, interactions, events, relationsHandler, profileHandler, saveHandler, feedCore, err := buildSocialFeed(db, redisClient, cfg.Feed, cfg.Regions, cfg.Notifications)
 	if err != nil {
 		return socialModule{}, err
 	}
@@ -98,7 +100,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 		cfg.ClaimURLBase,
 	)
 	staffLinks := socialservice.NewStaffLinkService(contacts, links, socialUserDirectory{db: db}, claims)
-	moderation, pageComments := buildSocialModeration(db, feedCore)
+	moderation, pageComments := buildSocialModeration(db, feedCore, cfg.Notifications)
 	sharePage, err := buildSocialSharePages(db, feedCore, cfg.Regions, attribution, cfg)
 	if err != nil {
 		return socialModule{}, err
@@ -129,7 +131,7 @@ func buildSocial(db *database.Pool, redisClient *redis.Client, cfg socialConfig)
 			Report: buildSocialReport(db, feedCore, socialModerationNotifier{
 				db: db, publisher: cfg.Publisher, appName: cfg.AppName, frontendURL: cfg.FrontendURL,
 				locale: cfg.Locale, maxAttempts: cfg.MaxAttempts,
-			}),
+			}, cfg.Notifications),
 		},
 	}, nil
 }

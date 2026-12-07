@@ -20,6 +20,7 @@ type fakeProfileAPI struct {
 	calls []string
 	err   error
 	dto   service.ProfileDTO
+	found []domain.UserSummary
 }
 
 func (f *fakeProfileAPI) Get(_ context.Context, _, id string) (service.ProfileDTO, error) {
@@ -33,6 +34,11 @@ func (f *fakeProfileAPI) GetByUsername(_ context.Context, _, name string) (servi
 func (f *fakeProfileAPI) ListUserPosts(_ context.Context, _, id, _ string, _ int) (service.FeedPage, error) {
 	f.calls = append(f.calls, "posts:"+id)
 	return service.FeedPage{NextCursor: "nx"}, f.err
+}
+
+func (f *fakeProfileAPI) SearchUsers(_ context.Context, _, q string) ([]domain.UserSummary, error) {
+	f.calls = append(f.calls, "search:"+q)
+	return f.found, f.err
 }
 
 func newProfileEngine(h *handler.ProfileHandler) *gin.Engine {
@@ -144,5 +150,43 @@ func TestProfilePostsOK(t *testing.T) {
 	w := do(engine, http.MethodGet, "/api/v1/social/users/"+hTarget+"/posts", "", "u1")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"next_cursor":"nx"`) {
 		t.Fatalf("posts = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSearchUsers_MinLength(t *testing.T) {
+	api := &fakeProfileAPI{}
+	engine := newProfileEngine(handler.NewProfileHandler(api))
+	for _, q := range []string{"", "a", "%20a%20", "%20%20", "%C3%A9", strings.Repeat("a", 101)} {
+		w := do(engine, http.MethodGet, "/api/v1/social/users/search?q="+q, "", "v1")
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "VALIDATION_ERROR") {
+			t.Fatalf("q=%q = %d %s", q, w.Code, w.Body.String())
+		}
+	}
+	if w := do(engine, http.MethodGet, "/api/v1/social/users/search", "", "v1"); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing q = %d", w.Code)
+	}
+	if len(api.calls) != 0 {
+		t.Fatalf("service reached: %v", api.calls)
+	}
+}
+
+func TestSearchUsers_TrimsAndReturnsItems(t *testing.T) {
+	ani := "ani"
+	api := &fakeProfileAPI{found: []domain.UserSummary{{ID: hTarget, Name: "Ani", Username: &ani, FollowedByMe: true}}}
+	engine := newProfileEngine(handler.NewProfileHandler(api))
+	w := do(engine, http.MethodGet, "/api/v1/social/users/search?q=%20an%20", "", "v1")
+	if w.Code != http.StatusOK || len(api.calls) != 1 || api.calls[0] != "search:an" {
+		t.Fatalf("code=%d calls=%v body=%s", w.Code, api.calls, w.Body.String())
+	}
+	for _, want := range []string{`"items":[`, `"username":"ani"`, `"avatar_url":null`, `"followed_by_me":true`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("body %s lacks %s", w.Body.String(), want)
+		}
+	}
+	// Static /search must not be swallowed by /:id.
+	api.found = nil
+	w = do(engine, http.MethodGet, "/api/v1/social/users/search?q=zz", "", "v1")
+	if !strings.Contains(w.Body.String(), `"items":[]`) {
+		t.Fatalf("empty result body = %s", w.Body.String())
 	}
 }
