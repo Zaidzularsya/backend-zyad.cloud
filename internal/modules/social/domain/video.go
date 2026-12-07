@@ -10,6 +10,9 @@ import (
 const (
 	MediaKindPhoto = "photo"
 	MediaKindVideo = "video"
+	// MediaKindDMPhoto is a private direct-message photo: processed like a
+	// photo but never attached to a post and never given a public URL.
+	MediaKindDMPhoto = "dm_photo"
 )
 
 // Video limits (Threads/TikTok-style short video).

@@ -35,6 +35,7 @@ type fakeFeedAPI struct {
 	feedScope string
 	feedErr   error
 	editErr   error
+	purpose   string
 }
 
 func samplePost() service.PostDTO {
@@ -48,8 +49,9 @@ func samplePost() service.PostDTO {
 	}
 }
 
-func (f *fakeFeedAPI) CreateUpload(_ context.Context, userID, contentType string, size int64) (service.UploadTicket, error) {
+func (f *fakeFeedAPI) CreateUploadFor(_ context.Context, userID, purpose, contentType string, size int64) (service.UploadTicket, error) {
 	f.calls = append(f.calls, "upload")
+	f.purpose = purpose
 	return service.UploadTicket{MediaID: "m1", URL: "https://s3.test/x", Method: "PUT",
 		Headers: map[string]string{"Content-Type": contentType}, ExpiresAt: time.Date(2026, 11, 30, 3, 15, 0, 0, time.UTC)}, nil
 }
@@ -334,5 +336,18 @@ func TestFeedScopeErrors(t *testing.T) {
 		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.body) {
 			t.Fatalf("%v -> %d %s", tc.err, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestCreateUploadPassesPurpose(t *testing.T) {
+	api := &fakeFeedAPI{}
+	engine := newFeedEngine(handler.NewFeedHandler(api, nil, nil))
+	w := do(engine, http.MethodPost, "/api/v1/social/media/uploads", `{"content_type":"image/png","size_bytes":5,"purpose":" dm "}`, "v1")
+	if w.Code != http.StatusCreated || api.purpose != "dm" {
+		t.Fatalf("upload = %d %s purpose=%q", w.Code, w.Body.String(), api.purpose)
+	}
+	w = do(engine, http.MethodPost, "/api/v1/social/media/uploads", `{"content_type":"image/png","size_bytes":5}`, "v1")
+	if w.Code != http.StatusCreated || api.purpose != "" {
+		t.Fatalf("default purpose = %q", api.purpose)
 	}
 }

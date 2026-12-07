@@ -99,3 +99,40 @@ func TestReelsPagesThroughReelList(t *testing.T) {
 		t.Fatalf("bad cursor err = %v", err)
 	}
 }
+
+func TestCreateUploadForDMMakesDMPhoto(t *testing.T) {
+	f := newFeedFixture()
+	if _, err := f.svc.CreateUploadFor(context.Background(), feedUser, UploadPurposeDM, "image/png", 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.media.uploads[0].Kind; got != domain.MediaKindDMPhoto {
+		t.Fatalf("kind = %q, want dm_photo", got)
+	}
+}
+
+func TestCreateUploadForDMRejectsVideo(t *testing.T) {
+	f := newFeedFixture()
+	f.svc.limits.VideoEnabled = true
+	_, err := f.svc.CreateUploadFor(context.Background(), feedUser, UploadPurposeDM, "video/mp4", 1<<20)
+	if !errors.Is(err, domain.ErrUnsupportedMediaType) || len(f.media.uploads) != 0 {
+		t.Fatalf("err = %v uploads=%v, want ErrUnsupportedMediaType and no row", err, f.media.uploads)
+	}
+}
+
+func TestCreateUploadForPurposes(t *testing.T) {
+	f := newFeedFixture()
+	if _, err := f.svc.CreateUploadFor(context.Background(), feedUser, "", "image/jpeg", 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CreateUploadFor(context.Background(), feedUser, UploadPurposePost, "image/jpeg", 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range f.media.uploads {
+		if u.Kind != domain.MediaKindPhoto {
+			t.Fatalf("kind = %q, want photo", u.Kind)
+		}
+	}
+	if _, err := f.svc.CreateUploadFor(context.Background(), feedUser, "avatar", "image/jpeg", 1<<20); !errors.Is(err, domain.ErrUploadPurposeInvalid) {
+		t.Fatalf("err = %v, want ErrUploadPurposeInvalid", err)
+	}
+}
