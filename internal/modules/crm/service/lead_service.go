@@ -129,7 +129,7 @@ func (s *leadService) Create(ctx context.Context, scope coretenant.Scope, params
 	if err != nil {
 		return domain.Lead{}, err
 	}
-	s.notifyAssigned(ctx, scope, lead, params.OwnerUserID, params.CreatedBy, params.ContactName, params.CompanyName)
+	s.notifyAssigned(ctx, scope, lead, params.OwnerUserID, "", params.CreatedBy, params.ContactName, params.CompanyName)
 	return lead, nil
 }
 
@@ -190,9 +190,16 @@ func (s *leadService) Update(ctx context.Context, scope coretenant.Scope, id str
 	if err := s.requireRoomToReactivate(ctx, scope, id, params.Status); err != nil {
 		return domain.Lead{}, err
 	}
+	prevOwner := ""
+	if params.OwnerUserID != nil {
+		prevOwner = s.previousOwner(ctx, scope, id)
+	}
 	lead, err := s.repo.Update(ctx, scope, id, params)
 	if err != nil {
 		return domain.Lead{}, crmmodule.MapNotFound(err, "LEAD_NOT_FOUND", "lead not found or already deleted")
+	}
+	if params.OwnerUserID != nil {
+		s.notifyAssigned(ctx, scope, lead, *params.OwnerUserID, prevOwner, params.UpdatedBy, lead.ContactName, lead.CompanyName)
 	}
 	return s.withPlaybook(ctx, scope, lead)
 }
@@ -231,18 +238,33 @@ func (s *leadService) Assign(ctx context.Context, scope coretenant.Scope, id str
 	if err := s.requireOwnerMember(ctx, scope, ownerUserID); err != nil {
 		return domain.Lead{}, err
 	}
+	prevOwner := s.previousOwner(ctx, scope, id)
 	lead, err := s.repo.Assign(ctx, scope, id, ownerUserID, updatedBy)
 	if err != nil {
 		return domain.Lead{}, crmmodule.MapNotFound(err, "LEAD_NOT_FOUND", "lead not found or already deleted")
 	}
-	s.notifyAssigned(ctx, scope, lead, ownerUserID, updatedBy, lead.ContactName, lead.CompanyName)
+	s.notifyAssigned(ctx, scope, lead, ownerUserID, prevOwner, updatedBy, lead.ContactName, lead.CompanyName)
 	return lead, nil
+}
+
+// previousOwner reads the current owner before a write so notifyAssigned can
+// tell a real change from a repeat. Only done when notifications are on; a
+// lookup failure yields "" (the write itself reports a missing lead).
+func (s *leadService) previousOwner(ctx context.Context, scope coretenant.Scope, id string) string {
+	if s.notifier == nil {
+		return ""
+	}
+	current, err := s.repo.FindByID(ctx, scope, id)
+	if err != nil {
+		return ""
+	}
+	return current.OwnerUserID
 }
 
 // notifyAssigned is a best-effort side effect after the lead was stored: it
 // never fails the caller and skips self-assignment and unassigned leads.
-func (s *leadService) notifyAssigned(ctx context.Context, scope coretenant.Scope, lead domain.Lead, ownerID, actorID, contactName, companyName string) {
-	if s.notifier == nil || ownerID == "" || ownerID == actorID {
+func (s *leadService) notifyAssigned(ctx context.Context, scope coretenant.Scope, lead domain.Lead, ownerID, prevOwnerID, actorID, contactName, companyName string) {
+	if s.notifier == nil || ownerID == "" || ownerID == actorID || ownerID == prevOwnerID {
 		return
 	}
 	name := contactName

@@ -183,3 +183,44 @@ func TestCreate_NotifiesOwnerOtherThanCreator(t *testing.T) {
 		t.Fatalf("got %+v", sink.got)
 	}
 }
+
+func newNotifyLeadService(owner string) (*leadService, *recLeadSink) {
+	repo := &fakeLeadRepo{leads: map[string]domain.Lead{"lead-1": {ID: "lead-1", OwnerUserID: owner, ContactName: "Budi"}}}
+	sink := &recLeadSink{}
+	return NewLeadService(repo, nil, nil, WithLeadNotifications(sink, fakeOrgNamer{})).(*leadService), sink
+}
+
+func TestAssign_SameOwner_NoNotification(t *testing.T) {
+	svc, sink := newNotifyLeadService("member-1")
+	if _, err := svc.Assign(context.Background(), testScope(t), "lead-1", "member-1", "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 0 {
+		t.Fatalf("got %+v", sink.got)
+	}
+}
+
+func TestUpdate_OwnerChange_NotifiesNewOwner(t *testing.T) {
+	svc, sink := newNotifyLeadService("member-0")
+	owner := "member-1"
+	if _, err := svc.Update(context.Background(), testScope(t), "lead-1", repository.UpdateLeadParams{OwnerUserID: &owner, UpdatedBy: "admin-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 1 || sink.got[0].UserID != "member-1" || sink.got[0].ActorUserID != "admin-1" || sink.got[0].Type != inboxdomain.TypeLeadAssigned {
+		t.Fatalf("got %+v", sink.got)
+	}
+}
+
+func TestUpdate_SameOwner_NoNotification(t *testing.T) {
+	svc, sink := newNotifyLeadService("member-1")
+	owner := "member-1"
+	if _, err := svc.Update(context.Background(), testScope(t), "lead-1", repository.UpdateLeadParams{OwnerUserID: &owner, UpdatedBy: "admin-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Update(context.Background(), testScope(t), "lead-1", repository.UpdateLeadParams{UpdatedBy: "admin-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 0 {
+		t.Fatalf("got %+v", sink.got)
+	}
+}
