@@ -242,7 +242,7 @@ func TestInsertManualLockedPassesVerifiedPayoutID(t *testing.T) {
 	if err := p.db.QueryRow(p.ctx, `SELECT COALESCE(payout_account_id::text, '') FROM settlement_entries WHERE id = $1`, e.ID).Scan(&stored); err != nil || stored != acc.ID {
 		t.Fatalf("stored payout_account_id = %q err=%v", stored, err)
 	}
-	entries, _, err := p.ledger.ListEntries(p.ctx, orgA, 50, 0)
+	entries, _, err := p.ledger.ListEntries(p.ctx, orgA, repository.SettlementEntryFilter{Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}

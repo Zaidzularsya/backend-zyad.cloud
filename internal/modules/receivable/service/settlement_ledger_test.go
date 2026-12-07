@@ -29,6 +29,7 @@ type fakeLedgerRepo struct {
 	calls   []string
 	// verifiedPayoutID meniru id rekening verified yang dibaca repo di dalam kunci.
 	verifiedPayoutID string
+	listFilters      []repository.SettlementEntryFilter
 }
 
 func (f *fakeLedgerRepo) totals(orgID string) repository.SettlementTotals {
@@ -61,14 +62,39 @@ func (f *fakeLedgerRepo) ListBalances(_ context.Context, _ repository.Settlement
 	return []repository.SettlementOrgBalance{{OrganizationID: orgA, OrganizationName: "Acme", SettlementTotals: f.totals(orgA)}}, 1, nil
 }
 
-func (f *fakeLedgerRepo) ListEntries(_ context.Context, orgID string, _, _ int) ([]repository.SettlementEntry, int64, error) {
-	var out []repository.SettlementEntry
+// ListEntries menerapkan filter jenis dan limit/offset; listFilters mencatat filter yang diterima.
+func (f *fakeLedgerRepo) ListEntries(_ context.Context, orgID string, rf repository.SettlementEntryFilter) ([]repository.SettlementEntry, int64, error) {
+	f.listFilters = append(f.listFilters, rf)
+	var all []repository.SettlementEntry
 	for _, e := range f.entries {
-		if e.OrganizationID == orgID {
-			out = append(out, e)
+		if e.OrganizationID == orgID && (rf.Kind == "" || e.Kind == rf.Kind) {
+			all = append(all, e)
 		}
 	}
-	return out, int64(len(out)), nil
+	total := int64(len(all))
+	start := min(rf.Offset, len(all))
+	end := len(all)
+	if rf.Limit > 0 {
+		end = min(start+rf.Limit, len(all))
+	}
+	return all[start:end], total, nil
+}
+
+func (f *fakeLedgerRepo) Activity(_ context.Context, orgID string) (repository.SettlementActivity, error) {
+	var a repository.SettlementActivity
+	for _, e := range f.entries {
+		if e.OrganizationID != orgID {
+			continue
+		}
+		switch e.Kind {
+		case "payment":
+			a.PaymentCount++
+		case "settlement":
+			a.SettlementCount++
+			a.LastSettlementAmount, a.LastSettlementAt = e.Amount, e.OccurredAt
+		}
+	}
+	return a, nil
 }
 
 func (f *fakeLedgerRepo) InsertManualLocked(_ context.Context, in repository.SettlementManualEntry, check func(repository.SettlementTotals, string) error) (repository.SettlementEntry, error) {
@@ -217,7 +243,7 @@ func TestSettlementListBalancesAndEntries(t *testing.T) {
 	if err != nil || total != 1 || len(bals) != 1 || bals[0].Remaining != "10.00" || bals[0].OrganizationName != "Acme" {
 		t.Fatalf("bals=%+v total=%d err=%v", bals, total, err)
 	}
-	entries, _, err := svc.ListEntries(context.Background(), orgA, 50, 0)
+	entries, _, err := svc.ListEntries(context.Background(), orgA, SettlementEntryFilter{Limit: 50})
 	if err != nil || len(entries) != 1 || entries[0].OrganizationID != orgA {
 		t.Fatalf("entries=%+v err=%v", entries, err)
 	}

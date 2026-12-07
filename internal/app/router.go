@@ -81,6 +81,8 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 			}
 			defer body.Close()
 			c.Header("Cache-Control", "public, max-age=3600")
+			// Upload tenant bisa berisi tipe apa saja; cegah browser menebak tipe (MIME sniffing).
+			c.Header("X-Content-Type-Options", "nosniff")
 			if contentType != "" {
 				c.Header("Content-Type", contentType)
 			}

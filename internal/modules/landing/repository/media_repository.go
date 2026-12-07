@@ -238,6 +238,27 @@ func (r *mediaRepository) SumSizeBytes(ctx context.Context, scope coretenant.Sco
 	return total, nil
 }
 
+func (r *mediaRepository) CountAndSumSizeBytes(ctx context.Context, scope coretenant.Scope) (int64, int64, error) {
+	if !scope.IsValid() {
+		return 0, 0, coretenant.ErrInvalidScope
+	}
+
+	query := `
+		SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
+		FROM landing_media_assets
+		WHERE organization_id = $1 AND deleted_at IS NULL
+	`
+
+	var count, total int64
+	err := r.withTx(ctx, scope, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, query, scope.OrganizationID()).Scan(&count, &total)
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return count, total, nil
+}
+
 func (r *mediaRepository) Delete(ctx context.Context, scope coretenant.Scope, id string) error {
 	if !scope.IsValid() {
 		return coretenant.ErrInvalidScope

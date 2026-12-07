@@ -385,6 +385,7 @@ func New(ctx context.Context) (*App, error) {
 		assetservice.WithAssetObjectStorage(mediaStorage),
 		assetservice.WithAssetEntitlementFinder(organizationEntitlementRepository),
 		assetservice.WithAssetLogger(log),
+		assetservice.WithAssetPublicBaseURL(cfg.App.URL),
 	)
 	adminAssetHandler := assethandler.NewAdminAssetHandler(assetSvc)
 	platformAssetHandler := assethandler.NewPlatformAssetHandler(assetSvc)
@@ -904,6 +905,7 @@ func NewAssetService(cfg config.Config, db *database.Pool, log *slog.Logger) (as
 		assetservice.WithAssetObjectStorage(mediaStorage),
 		assetservice.WithAssetEntitlementFinder(organizationrepo.NewEntitlementRepository(db)),
 		assetservice.WithAssetLogger(log),
+		assetservice.WithAssetPublicBaseURL(cfg.App.URL),
 	), nil
 }
 
