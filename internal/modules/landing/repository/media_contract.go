@@ -30,4 +30,7 @@ type MediaRepository interface {
 	// Dipakai modul asset untuk menghitung total pemakaian storage tenant
 	// gabungan (landing media + asset object generik) untuk keperluan kuota.
 	SumSizeBytes(context.Context, coretenant.Scope) (int64, error)
+	// CountAndSumSizeBytes menghitung jumlah dan total ukuran media aktif
+	// untuk ringkasan storage tenant.
+	CountAndSumSizeBytes(context.Context, coretenant.Scope) (count, sizeBytes int64, err error)
 }
