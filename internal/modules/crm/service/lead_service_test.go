@@ -8,6 +8,7 @@ import (
 	coretenant "zyad.cloud/internal/core/tenant"
 	"zyad.cloud/internal/modules/crm/domain"
 	"zyad.cloud/internal/modules/crm/repository"
+	inboxdomain "zyad.cloud/internal/modules/inbox/domain"
 )
 
 type fakeOwnerValidator struct {
@@ -127,5 +128,99 @@ func TestLeadDisqualifyValidatesReason(t *testing.T) {
 	_, err := svc.Disqualify(context.Background(), testScope(t), "l1", repository.DisqualifyLeadParams{Reason: "nope"})
 	if !errors.Is(err, ErrInvalidDisqualifyReason) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+type recLeadSink struct{ got []inboxdomain.Entry }
+
+func (r *recLeadSink) Notify(_ context.Context, e inboxdomain.Entry) { r.got = append(r.got, e) }
+
+type fakeOrgNamer struct{}
+
+func (fakeOrgNamer) OrganizationName(context.Context, string) (string, error) {
+	return "PT Contoh", nil
+}
+
+func TestAssign_NotifiesNewOwnerNotSelf(t *testing.T) {
+	repo := &fakeLeadRepo{}
+	sink := &recLeadSink{}
+	svc := NewLeadService(repo, nil, nil, WithLeadNotifications(sink, fakeOrgNamer{})).(*leadService)
+
+	if _, err := svc.Assign(context.Background(), testScope(t), "lead-1", "member-1", "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 1 {
+		t.Fatalf("got %+v", sink.got)
+	}
+	e := sink.got[0]
+	if e.UserID != "member-1" || e.ActorUserID != "admin-1" || e.Type != inboxdomain.TypeLeadAssigned || e.TargetType != "lead" ||
+		e.TargetID != "lead-1" || e.DedupeKey != "" || e.Data["lead_id"] != "lead-1" || e.Data["organization_name"] != "PT Contoh" {
+		t.Fatalf("entry = %+v", e)
+	}
+
+	sink.got = nil
+	if _, err := svc.Assign(context.Background(), testScope(t), "lead-1", "member-1", "member-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 0 {
+		t.Fatalf("self-assign notified: %+v", sink.got)
+	}
+}
+
+func TestCreate_NotifiesOwnerOtherThanCreator(t *testing.T) {
+	sink := &recLeadSink{}
+	svc := NewLeadService(&fakeLeadRepo{}, nil, nil, WithLeadNotifications(sink, fakeOrgNamer{}))
+	for _, p := range []repository.CreateLeadParams{
+		{ContactName: "Budi", OwnerUserID: "member-1", CreatedBy: "admin-1"},
+		{ContactName: "Budi", OwnerUserID: "member-1", CreatedBy: "member-1"},
+		{ContactName: "Budi", CreatedBy: "admin-1"},
+	} {
+		if _, err := svc.Create(context.Background(), testScope(t), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sink.got) != 1 || sink.got[0].UserID != "member-1" || sink.got[0].Data["lead_name"] != "Budi" {
+		t.Fatalf("got %+v", sink.got)
+	}
+}
+
+func newNotifyLeadService(owner string) (*leadService, *recLeadSink) {
+	repo := &fakeLeadRepo{leads: map[string]domain.Lead{"lead-1": {ID: "lead-1", OwnerUserID: owner, ContactName: "Budi"}}}
+	sink := &recLeadSink{}
+	return NewLeadService(repo, nil, nil, WithLeadNotifications(sink, fakeOrgNamer{})).(*leadService), sink
+}
+
+func TestAssign_SameOwner_NoNotification(t *testing.T) {
+	svc, sink := newNotifyLeadService("member-1")
+	if _, err := svc.Assign(context.Background(), testScope(t), "lead-1", "member-1", "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 0 {
+		t.Fatalf("got %+v", sink.got)
+	}
+}
+
+func TestUpdate_OwnerChange_NotifiesNewOwner(t *testing.T) {
+	svc, sink := newNotifyLeadService("member-0")
+	owner := "member-1"
+	if _, err := svc.Update(context.Background(), testScope(t), "lead-1", repository.UpdateLeadParams{OwnerUserID: &owner, UpdatedBy: "admin-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 1 || sink.got[0].UserID != "member-1" || sink.got[0].ActorUserID != "admin-1" || sink.got[0].Type != inboxdomain.TypeLeadAssigned {
+		t.Fatalf("got %+v", sink.got)
+	}
+}
+
+func TestUpdate_SameOwner_NoNotification(t *testing.T) {
+	svc, sink := newNotifyLeadService("member-1")
+	owner := "member-1"
+	if _, err := svc.Update(context.Background(), testScope(t), "lead-1", repository.UpdateLeadParams{OwnerUserID: &owner, UpdatedBy: "admin-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Update(context.Background(), testScope(t), "lead-1", repository.UpdateLeadParams{UpdatedBy: "admin-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.got) != 0 {
+		t.Fatalf("got %+v", sink.got)
 	}
 }

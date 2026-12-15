@@ -188,6 +188,10 @@ type UserDetailResponse struct {
 	DeletedAt       *string                `json:"deleted_at"`
 }
 
+type UpdateUsernameRequest struct {
+	Username string `json:"username" binding:"required"`
+}
+
 type UpdateProfileRequest struct {
 	Name       *string `json:"name"`
 	Phone      *string `json:"phone"`
@@ -201,5 +205,41 @@ type UpdateProfileRequest struct {
 }
 
 type UpdateAvatarRequest struct {
-	AvatarURL string `json:"avatar_url" binding:"required"`
+	// AvatarURL wajib ada di body; string kosong berarti menghapus avatar.
+	AvatarURL *string `json:"avatar_url" binding:"required"`
+}
+
+// MeResponse is the GET /users/me payload: the full user detail plus account fields that
+// only matter to the signed-in user.
+type MeResponse struct {
+	UserDetailResponse
+	HasPassword               bool    `json:"has_password"`
+	UsernameChangeAvailableAt *string `json:"username_change_available_at"`
+	// CurrentOrganization reuses the organization module's UserOrganizationResponse shape
+	// (same as /users/me/organizations); it is any so the user module does not import it.
+	CurrentOrganization any `json:"current_organization"`
+	// Region is the user's own district; null until the user picks one.
+	Region *UserRegion `json:"region"`
+}
+
+// UserRegion is the user's district with its regency and province names.
+type UserRegion struct {
+	Code         string `json:"code"`
+	DistrictName string `json:"district_name"`
+	RegencyName  string `json:"regency_name"`
+	ProvinceName string `json:"province_name"`
+	Source       string `json:"source"`
+}
+
+// SetRegionRequest is the body of PUT /users/me/region. Source is validated by the service
+// (gps | manual). Only the district code is accepted; coordinates are never sent to the server.
+type SetRegionRequest struct {
+	RegionCode string `json:"region_code" binding:"required,max=32"`
+	Source     string `json:"source" binding:"required,max=16"`
+}
+
+type IdentityResponse struct {
+	Provider      string `json:"provider"`
+	ProviderEmail string `json:"provider_email"`
+	LinkedAt      string `json:"linked_at"`
 }

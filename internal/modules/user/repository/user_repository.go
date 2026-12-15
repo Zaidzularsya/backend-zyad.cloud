@@ -165,6 +165,7 @@ func (r *UserRepository) UpdateUser(ctx context.Context, update service.UserUpda
 			name = CASE WHEN $2 THEN $3 ELSE name END,
 			email = CASE WHEN $4 THEN $5 ELSE email END,
 			username = CASE WHEN $6 THEN NULLIF($7, '') ELSE username END,
+			username_changed_at = CASE WHEN $10 THEN $11 ELSE username_changed_at END,
 			phone = CASE WHEN $8 THEN NULLIF($9, '') ELSE phone END,
 			email_verified_at = CASE
 				WHEN $4 AND lower(email) IS DISTINCT FROM lower($5) THEN NULL
@@ -181,6 +182,7 @@ func (r *UserRepository) UpdateUser(ctx context.Context, update service.UserUpda
 		update.Email != nil, email,
 		update.Username != nil, username,
 		update.Phone != nil, phone,
+		update.UsernameChangedAt != nil, usernameChangedAtUTC(update.UsernameChangedAt),
 	); err != nil {
 		return err
 	}
@@ -563,6 +565,7 @@ func (r *UserRepository) FindUserDetail(ctx context.Context, userID string, incl
 	var phoneVerifiedAt sql.NullTime
 	var lastLoginAt sql.NullTime
 	var deletedAt sql.NullTime
+	var usernameChangedAt sql.NullTime
 
 	query := `
 		SELECT
@@ -578,6 +581,8 @@ func (r *UserRepository) FindUserDetail(ctx context.Context, userID string, incl
 			u.created_at,
 			u.updated_at,
 			u.deleted_at,
+			u.username_changed_at,
+			(u.password_hash IS NOT NULL AND u.password_hash <> ''),
 			COALESCE(p.avatar_url, ''),
 			COALESCE(p.bio, ''),
 			COALESCE(p.job_title, ''),
@@ -607,6 +612,8 @@ func (r *UserRepository) FindUserDetail(ctx context.Context, userID string, incl
 		&user.CreatedAt,
 		&user.UpdatedAt,
 		&deletedAt,
+		&usernameChangedAt,
+		&user.HasPassword,
 		&user.Profile.AvatarURL,
 		&user.Profile.Bio,
 		&user.Profile.JobTitle,
@@ -623,6 +630,13 @@ func (r *UserRepository) FindUserDetail(ctx context.Context, userID string, incl
 	user.PhoneVerifiedAt = nullTimePtr(phoneVerifiedAt)
 	user.LastLoginAt = nullTimePtr(lastLoginAt)
 	user.DeletedAt = nullTimePtr(deletedAt)
+	user.UsernameChangedAt = nullTimePtr(usernameChangedAt)
+
+	region, err := r.userRegion(ctx, userID)
+	if err != nil {
+		return service.UserDetailRecord{}, err
+	}
+	user.Region = region
 
 	roles, err := r.userRoles(ctx, userID)
 	if err != nil {
@@ -646,6 +660,31 @@ func (r *UserRepository) FindUserDetail(ctx context.Context, userID string, incl
 	user.Sessions = sessions
 	user.Audit = audit
 	return user, nil
+}
+
+// ListIdentities returns the external login providers linked to the user, oldest first.
+// The internal 'local' (password) identity is not a linked account and is excluded.
+func (r *UserRepository) ListIdentities(ctx context.Context, userID string) ([]service.IdentityRecord, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT provider, COALESCE(provider_email, ''), created_at
+		FROM auth_identities
+		WHERE user_id = $1
+		  AND provider <> 'local'
+		ORDER BY created_at ASC, id ASC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]service.IdentityRecord, 0)
+	for rows.Next() {
+		var item service.IdentityRecord
+		if err := rows.Scan(&item.Provider, &item.ProviderEmail, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (r *UserRepository) userRoles(ctx context.Context, userID string) ([]service.UserRoleRecord, error) {
@@ -1068,4 +1107,56 @@ func auditLogWhere(filter service.AuditLogFilter) (string, []any) {
 	}
 
 	return query.String(), args
+}
+
+// usernameChangedAtUTC: kolom bertipe timestamp tanpa zona, jadi selalu simpan UTC.
+func usernameChangedAtUTC(value *time.Time) any {
+	if value == nil {
+		return nil
+	}
+	return value.UTC()
+}
+
+// userRegion loads the user's district with its regency/province names. It returns nil when no
+// district is set. Names are read even if the district was later deactivated, so existing users
+// keep seeing where they are until they pick again.
+func (r *UserRepository) userRegion(ctx context.Context, userID string) (*service.UserRegionRecord, error) {
+	var rec service.UserRegionRecord
+	err := r.db.QueryRow(ctx, `
+		SELECT d.code, d.name, COALESCE(k.name, ''), COALESCE(pv.name, ''), p.region_source
+		FROM user_profiles p
+		JOIN regions d ON d.code = p.region_code
+		LEFT JOIN regions k ON k.code = d.parent_code
+		LEFT JOIN regions pv ON pv.code = k.parent_code
+		WHERE p.user_id = $1 AND p.region_code IS NOT NULL
+	`, userID).Scan(&rec.Code, &rec.DistrictName, &rec.RegencyName, &rec.ProvinceName, &rec.Source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// SetUserRegion upserts the profile row (a user may not have one yet) and stores the district.
+func (r *UserRepository) SetUserRegion(ctx context.Context, userID, regionCode, source string) error {
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO user_profiles (user_id, region_code, region_source)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (user_id) DO UPDATE
+		SET region_code = EXCLUDED.region_code,
+			region_source = EXCLUDED.region_source,
+			updated_at = now()
+	`, userID, regionCode, source)
+	return err
+}
+
+func (r *UserRepository) ClearUserRegion(ctx context.Context, userID string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE user_profiles
+		SET region_code = NULL, region_source = NULL, updated_at = now()
+		WHERE user_id = $1
+	`, userID)
+	return err
 }

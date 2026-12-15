@@ -128,3 +128,43 @@ func TestS3ProviderPresignIntegration(t *testing.T) {
 		t.Fatalf("presigned GET body = %q, want %q", got, payload)
 	}
 }
+
+// TestS3PresignPutRejectsLongerBodyIntegration: with SignContentLength the
+// signed size is binding; a larger body fails the signature check.
+func TestS3PresignPutRejectsLongerBodyIntegration(t *testing.T) {
+	cfg := s3TestConfig(t)
+	cfg.SignContentLength = true
+	provider, err := NewS3Provider(cfg)
+	if err != nil {
+		t.Fatalf("NewS3Provider: %v", err)
+	}
+	ctx := context.Background()
+	key := "upload/it/signed-length.txt"
+	t.Cleanup(func() { _ = provider.Delete(ctx, key) })
+
+	putRes, err := provider.PresignPut(ctx, key, "text/plain", 5)
+	if err != nil {
+		t.Fatalf("PresignPut: %v", err)
+	}
+	put := func(body string) int {
+		req, err := http.NewRequestWithContext(ctx, putRes.Method, putRes.URL, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("build PUT request: %v", err)
+		}
+		for k, v := range putRes.Headers {
+			req.Header.Set(k, v) // net/http sends Content-Length from the body, not this header
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("presigned PUT: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := put("0123456789"); code == http.StatusOK {
+		t.Fatalf("PUT with body longer than signed length = 200, want rejection")
+	}
+	if code := put("01234"); code != http.StatusOK {
+		t.Fatalf("PUT with exact signed length = %d, want 200", code)
+	}
+}

@@ -17,10 +17,16 @@ type UploadObjectParams struct {
 	Class     domain.ObjectClass
 	Label     string
 	CreatedBy string
-	// AllowedMimeTypes menggantikan daftar default (JPG/PNG/WEBP/PDF) untuk
-	// pemanggil yang butuh tipe lain, mis. lampiran email. Key lowercase;
-	// nil = daftar default.
+	// AllowedMimeTypes menggantikan daftar default (berbasis ekstensi, lihat
+	// domain.MimeForFilename) untuk pemanggil yang butuh tipe lain, mis.
+	// lampiran email. Key lowercase; nil = daftar default.
 	AllowedMimeTypes map[string]bool
+	// ExpandedTypes (opt-in) memakai daftar tipe luas berbasis ekstensi
+	// (domain.MimeForFilename) alih-alih daftar lama JPG/PNG/WEBP/PDF berbasis
+	// header. Hanya endpoint unggah Storage > Files yang menyalakannya; lampiran
+	// CRM, email, quotation, dan invoice tetap memakai daftar lama. Diabaikan
+	// bila AllowedMimeTypes terisi.
+	ExpandedTypes bool
 }
 
 type DownloadResult struct {
@@ -35,16 +41,70 @@ type StorageUsage struct {
 	LimitBytes *int64 `json:"limit_bytes,omitempty"`
 }
 
+type CategorySummary struct {
+	Key       domain.Category `json:"key"`
+	Count     int64           `json:"count"`
+	SizeBytes int64           `json:"size_bytes"`
+}
+
+type LandingMediaSummary struct {
+	Count     int64 `json:"count"`
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+// Summary: UsedBytes gabungan (sama dengan GetUsage); Categories hanya
+// menghitung asset_objects, media landing dilaporkan terpisah.
+type Summary struct {
+	UsedBytes    int64               `json:"used_bytes"`
+	LimitBytes   *int64              `json:"limit_bytes,omitempty"`
+	Categories   []CategorySummary   `json:"categories"`
+	LandingMedia LandingMediaSummary `json:"landing_media"`
+}
+
+type ListObjectsParams struct {
+	Search   string
+	Category domain.Category
+	Sort     string
+	Order    string
+	Page     int
+	PerPage  int
+}
+
+type ListPageResult struct {
+	Items []domain.AssetObject
+	Total int64
+	// Page/PerPage adalah nilai yang benar-benar dipakai setelah normalisasi.
+	Page    int
+	PerPage int
+}
+
+// Disposition menentukan apakah unduhan disimpan (attachment) atau ditampilkan
+// di browser (inline, mis. pratinjau).
+type Disposition string
+
+const (
+	DispositionAttachment Disposition = "attachment"
+	DispositionInline     Disposition = "inline"
+)
+
 type AssetService interface {
 	UploadObject(ctx context.Context, scope coretenant.Scope, params UploadObjectParams, content io.Reader) (domain.AssetObject, error)
 	ListObjects(ctx context.Context, scope coretenant.Scope) ([]domain.AssetObject, error)
+	// ListObjectsPage: Page/PerPage dinormalisasi (default 30, maks 100).
+	ListObjectsPage(ctx context.Context, scope coretenant.Scope, params ListObjectsParams) (ListPageResult, error)
 	DeleteObject(ctx context.Context, scope coretenant.Scope, id string) error
 	DownloadURL(ctx context.Context, scope coretenant.Scope, id string) (DownloadResult, error)
+	DownloadURLAs(ctx context.Context, scope coretenant.Scope, id string, d Disposition) (DownloadResult, error)
 	// GetUsage menjumlahkan pemakaian storage tenant gabungan (asset_objects +
 	// landing_media_assets) dan, kalau tersedia, limit kuotanya.
 	GetUsage(ctx context.Context, scope coretenant.Scope) (StorageUsage, error)
+	// GetSummary merekap pemakaian per kategori file plus media landing.
+	GetSummary(ctx context.Context, scope coretenant.Scope) (Summary, error)
 	// OpenObject membaca isi object privat setelah kepemilikan tenant divalidasi.
 	OpenObject(ctx context.Context, scope coretenant.Scope, id string) (io.ReadCloser, domain.AssetObject, error)
+	// ChangeAccess memindahkan object manual antara class public dan private.
+	// Idempoten bila class sudah sama.
+	ChangeAccess(ctx context.Context, scope coretenant.Scope, id string, class domain.ObjectClass) (domain.AssetObject, error)
 }
 
 // LandingMediaSumRepository adalah subset kecil dari
@@ -52,6 +112,7 @@ type AssetService interface {
 // import seluruh repository landing, cukup kemampuan hitung total ukurannya.
 type LandingMediaSumRepository interface {
 	SumSizeBytes(context.Context, coretenant.Scope) (int64, error)
+	CountAndSumSizeBytes(context.Context, coretenant.Scope) (count, sizeBytes int64, err error)
 }
 
 // EntitlementFinder adalah subset kecil dari

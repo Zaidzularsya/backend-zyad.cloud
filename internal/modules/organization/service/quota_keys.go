@@ -29,3 +29,34 @@ func IsUncappedWhenAbsent(featureKey string) bool {
 	}
 	return false
 }
+
+// defaultLimitWhenAbsent holds quota keys where an organization with NO
+// effective entitlement row gets a fixed default cap instead of "not enabled".
+// An expired or inactive row is not effective, so it also falls back to the
+// default, and so does an enabled row without a numeric "limit" (a grant re-run
+// without --limit must not lift the cap). A row with a limit overrides the
+// default; enabled=false still means "not enabled".
+var defaultLimitWhenAbsent = map[string]int64{
+	"social.max_service_areas": 10,
+}
+
+// DefaultLimitWhenAbsent returns the cap applied when the organization holds no
+// effective entitlement row for featureKey, and whether such a default exists.
+func DefaultLimitWhenAbsent(featureKey string) (int64, bool) {
+	limit, ok := defaultLimitWhenAbsent[featureKey]
+	return limit, ok
+}
+
+// rowLimit reads the "limit" of an enabled entitlement row. For keys in
+// defaultLimitWhenAbsent a row without a limit gets the default; for any other
+// key it stays nil (unlimited).
+func rowLimit(featureKey string, limits map[string]any) (*int64, error) {
+	limit, err := guardLimit(limits, "limit")
+	if err != nil || limit != nil {
+		return limit, err
+	}
+	if d, ok := DefaultLimitWhenAbsent(featureKey); ok {
+		return &d, nil
+	}
+	return nil, nil
+}

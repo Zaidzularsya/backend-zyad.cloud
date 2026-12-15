@@ -20,8 +20,23 @@ Atau binary hasil build (`go build -o entitlementgrant ./cmd/entitlementgrant`).
 - Semua waktu dihitung dalam UTC; `effective_from` = sekarang dikurangi 1 menit.
 - Wajib: `--org`, `--feature`, `--days` (1–3650), `--reason`, `--by` (UUID user pemberi). Input salah ditolak
   sebelum menyentuh database.
+- Opsional: `--limit <n>` (bilangan bulat >= 0) menyimpan `limits.limit = n` pada entitlement, untuk menaikkan
+  kuota di atas default. Tanpa `--limit`, override disimpan tanpa limit: untuk key ber-default (mis.
+  `social.max_service_areas`) batas kembali ke default (10), untuk key lain berarti tanpa batas.
 - Idempoten: menjalankan ulang untuk org + fitur yang sama memperbarui override yang ada (tidak menambah baris).
 - Output: `Granted <feature> to <org> via platform_override until <UTC> (entitlement_id=...)`.
+
+### Contoh: menaikkan kuota Area Layanan sosial
+
+Tanpa baris entitlement, kuota `social.max_service_areas` = 10 per organisasi. Untuk menaikkannya ke 25 selama
+90 hari:
+
+```bash
+go run ./cmd/entitlementgrant --org <organization-uuid> --feature social.max_service_areas --days 90 --limit 25 --reason "perluas area layanan" --by <user-uuid>
+```
+
+Setelah grant kedaluwarsa, kuota kembali ke 10: jumlah area yang sudah melebihi 10 tetap tersimpan, tetapi
+tenant hanya bisa mengurangi, tidak menambah.
 
 ## Bila terpaksa SQL manual
 

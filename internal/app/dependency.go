@@ -12,12 +12,16 @@ import (
 	cataloghandler "zyad.cloud/internal/modules/catalog/handler"
 	crmhandler "zyad.cloud/internal/modules/crm/handler"
 	financehandler "zyad.cloud/internal/modules/finance/handler"
+	"zyad.cloud/internal/modules/inbox"
 	landinghandler "zyad.cloud/internal/modules/landing/handler"
 	mailboxhandler "zyad.cloud/internal/modules/mailbox/handler"
+	"zyad.cloud/internal/modules/messaging"
 	mikrotikhandler "zyad.cloud/internal/modules/mikrotik/handler"
 	organizationhandler "zyad.cloud/internal/modules/organization/handler"
 	producthandler "zyad.cloud/internal/modules/product/handler"
 	receivablehandler "zyad.cloud/internal/modules/receivable/handler"
+	"zyad.cloud/internal/modules/region"
+	"zyad.cloud/internal/modules/social"
 	userhandler "zyad.cloud/internal/modules/user/handler"
 	whatsapphandler "zyad.cloud/internal/modules/whatsapp/handler"
 	pgdatabase "zyad.cloud/internal/platform/database"
@@ -93,6 +97,7 @@ type Dependencies struct {
 	ReceivableArrearsHandler         *receivablehandler.ArrearsHandler
 	ReceivableOverviewHandler        *receivablehandler.OverviewHandler
 	ReceivableSettlementHandler      *receivablehandler.SettlementHandler
+	ReceivablePayoutHandler          *receivablehandler.PayoutAccountHandler
 	ReceivableAccountHandler         *receivablehandler.AccountHandler
 	MikrotikRouterHandler            *mikrotikhandler.RouterHandler
 	MikrotikSetupHandler             *mikrotikhandler.SetupHandler
@@ -132,4 +137,13 @@ type Dependencies struct {
 	Authenticator                    middleware.AccessTokenAuthenticator
 	OrganizationResolver             middleware.AuthenticatedOrganizationResolver
 	PublicHostResolver               middleware.PublicHostResolver
+	// SocialHandlers: /public/referrals, /public/attribution/visits and /social/me/*.
+	SocialHandlers social.Handlers
+	// MessagingHandlers: /me/conversations/* and /me/dm/media/* (absent when the feed is off).
+	MessagingHandlers messaging.Handlers
+	// InboxHandlers: /me/notifications/* (absent when the feed is off).
+	InboxHandlers inbox.Handlers
+	// RegionHandlers: /public/regions (browse, search, resolve), /app/service-areas and
+	// /platform/organizations/:id/service-areas.
+	RegionHandlers region.Handlers
 }

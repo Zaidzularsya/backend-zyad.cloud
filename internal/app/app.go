@@ -34,6 +34,7 @@ import (
 	financehandler "zyad.cloud/internal/modules/finance/handler"
 	financerepo "zyad.cloud/internal/modules/finance/repository"
 	financeservice "zyad.cloud/internal/modules/finance/service"
+	inboxservice "zyad.cloud/internal/modules/inbox/service"
 	landinghandler "zyad.cloud/internal/modules/landing/handler"
 	landingrepo "zyad.cloud/internal/modules/landing/repository"
 	landingservice "zyad.cloud/internal/modules/landing/service"
@@ -48,6 +49,8 @@ import (
 	productrepo "zyad.cloud/internal/modules/product/repository"
 	productservice "zyad.cloud/internal/modules/product/service"
 	receivablehandler "zyad.cloud/internal/modules/receivable/handler"
+	regionrepo "zyad.cloud/internal/modules/region/repository"
+	regionservice "zyad.cloud/internal/modules/region/service"
 	userhandler "zyad.cloud/internal/modules/user/handler"
 	userrepo "zyad.cloud/internal/modules/user/repository"
 	userservice "zyad.cloud/internal/modules/user/service"
@@ -76,6 +79,12 @@ func New(ctx context.Context) (*App, error) {
 	cfg := config.Load()
 	if err := cfg.ValidateForApp(); err != nil {
 		return nil, err
+	}
+	if err := cfg.Social.Feed.Validate(); err != nil {
+		return nil, fmt.Errorf("social feed config: %w", err)
+	}
+	if err := cfg.Social.Validate(); err != nil {
+		return nil, fmt.Errorf("social config: %w", err)
 	}
 
 	log := logger.New(cfg.App.Env)
@@ -149,6 +158,29 @@ func New(ctx context.Context) (*App, error) {
 	}
 	authService.SetNotificationPublisher(notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts))
 	authHandler := userhandler.NewAuthHandler(authService, redisClient, cfg.App.FrontendURL)
+	// Social: referral attribution is fed by sign-ups through SignupHooks (best-effort).
+	inboxSink := &lateNotifySink{}
+	socialMod, err := buildSocial(db, redisClient, socialConfig{
+		Notifications: inboxSink,
+		ShareURLBase:  cfg.Social.ShareURLBase,
+		ClaimURLBase:  cfg.Social.ClaimURLBase,
+		IPHashSecret:  cfg.Social.IPHashSecret,
+		AppName:       cfg.App.Name,
+		Locale:        cfg.Notification.DefaultLocale,
+		MaxAttempts:   cfg.Notification.MaxAttempts,
+		Publisher:     notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts),
+		Verifier:      socialEmailVerifier{users: authRepo},
+		Feed:          cfg.Social.Feed,
+		Regions:       socialRegionNamer{svc: regionservice.NewRegionService(regionrepo.NewRegionRepository(db))},
+		FrontendURL:   cfg.App.FrontendURL,
+
+		AppAndroidURL: cfg.Social.AppAndroidURL,
+		AppIOSURL:     cfg.Social.AppIOSURL,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build social module: %w", err)
+	}
+	authService.SetSignupHooks(socialSignupHooks{attribution: socialMod.Attribution, log: log})
 	userRepo := userrepo.NewUserRepository(db)
 	userService := userservice.NewUserService(userRepo)
 	if err := userService.Configure(cfg); err != nil {
@@ -167,6 +199,9 @@ func New(ctx context.Context) (*App, error) {
 	organizationSwitchService := organizationservice.NewSwitchService(
 		organizationrepo.NewSwitchRepository(db),
 	)
+	currentOrganizationProvider := userCurrentOrganizationProvider{organizations: organizationSwitchService}
+	authService.SetCurrentOrganizationProvider(currentOrganizationProvider)
+	userService.SetCurrentOrganizationProvider(currentOrganizationProvider)
 	organizationSwitchHandler := organizationhandler.NewSwitchHandler(
 		organizationSwitchService,
 	)
@@ -220,6 +255,10 @@ func New(ctx context.Context) (*App, error) {
 		organizationEntitlementRuntimeService,
 		organizationservice.WithOrganizationTypeResolver(organizationrepo.NewOrganizationRepository(db)),
 	)
+	// Region: the service-area cap comes from the same QuotaEnforcer as other quotas.
+	regionMod := buildRegion(db, redisClient, newCRMQuotaEnforcer(entitlementGuard, db))
+	userService.SetRegionValidator(userRegionValidator{svc: regionMod.Service})
+	userHandler.SetRateCounter(redisClient)
 	organizationSelfService := organizationservice.NewSelfService(
 		organizationrepo.NewSelfRepository(db),
 		organizationservice.NewMembershipService(
@@ -257,6 +296,22 @@ func New(ctx context.Context) (*App, error) {
 	landingFormRepo := landingrepo.NewFormRepository(db)
 	landingBrandingRepo := landingrepo.NewBrandingRepository(db)
 	landingVersionRepo := landingrepo.NewVersionRepository(db)
+	// Social pages: snapshot inputs come from landing branding and region service areas.
+	socialPages := socialPageSource{
+		db: db, branding: landingBrandingRepo, areas: regionMod.Areas, frontendURL: cfg.App.FrontendURL,
+	}
+	socialMod.Handlers.PageTenant = buildSocialPageTenant(db, cfg.Social.Feed.Enabled, socialPages)
+	socialMod.Handlers.PagePost = buildSocialPagePost(db, socialMod.FeedCore, socialPages).WithShareLinks(socialMod.ShareLinks)
+	messagingMod, err := buildMessaging(db, redisClient, cfg.Social.Feed, socialMod.FeedCore,
+		wsOriginPatterns(cfg.App.FrontendURL, cfg.MultiTenant.PlatformPrimaryDomain), log)
+	if err != nil {
+		return nil, fmt.Errorf("build messaging module: %w", err)
+	}
+	inboxSink.Bind(messagingMod.Inbox)
+	var leadNotifier inboxservice.Sink
+	if messagingMod.Inbox != nil {
+		leadNotifier = messagingMod.Inbox
+	}
 	landingDocumentRepo := landingrepo.NewDocumentRepository(db)
 	landingPageTemplateRepo := landingrepo.NewPageTemplateRepository(db)
 	landingPlatformRepo := landingrepo.NewPlatformPageRepository(db)
@@ -313,6 +368,7 @@ func New(ctx context.Context) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init media storage: %w", err)
 	}
+	userService.SetAvatarStorage(mediaStorage, cfg.MultiTenant.PlatformOrganizationID, cfg.App.URL)
 	landingMediaSvc := landingservice.NewMediaService(
 		landingMediaRepo,
 		landingservice.WithMediaObjectStorage(mediaStorage),
@@ -329,6 +385,7 @@ func New(ctx context.Context) (*App, error) {
 		assetservice.WithAssetObjectStorage(mediaStorage),
 		assetservice.WithAssetEntitlementFinder(organizationEntitlementRepository),
 		assetservice.WithAssetLogger(log),
+		assetservice.WithAssetPublicBaseURL(cfg.App.URL),
 	)
 	adminAssetHandler := assethandler.NewAdminAssetHandler(assetSvc)
 	platformAssetHandler := assethandler.NewPlatformAssetHandler(assetSvc)
@@ -402,6 +459,7 @@ func New(ctx context.Context) (*App, error) {
 		crmservice.WithLeadQuotaEnforcer(crmQuotaEnforcer),
 		crmservice.WithLeadOwnerValidator(crmMemberRepo),
 		crmservice.WithLeadDealPipelines(crmPipelineRepo),
+		crmservice.WithLeadNotifications(leadNotifier, orgNameLookup{db: db}),
 		crmservice.WithLeadConvertedHook(whatsappservice.NewLeadConversionRelinker(whatsapprepo.NewConversationRepository(db))),
 	)
 	crmMemberSvc := crmservice.NewMemberService(crmMemberRepo)
@@ -746,6 +804,7 @@ func New(ctx context.Context) (*App, error) {
 		ReceivableArrearsHandler:         receivableModule.ArrearsHandler,
 		ReceivableOverviewHandler:        receivableModule.OverviewHandler,
 		ReceivableSettlementHandler:      receivableModule.SettlementHandler,
+		ReceivablePayoutHandler:          receivableModule.PayoutHandler,
 		CRMPublicQuotationHandler:        crmPublicQuotationHandler,
 		CRMSelfServeHandler:              crmSelfServeHandler,
 		CRMTenantCheckoutHandler:         crmTenantCheckoutHandler,
@@ -784,6 +843,10 @@ func New(ctx context.Context) (*App, error) {
 		Authenticator:                    authService,
 		OrganizationResolver:             organizationResolver,
 		PublicHostResolver:               publicHostResolver,
+		SocialHandlers:                   socialMod.Handlers,
+		MessagingHandlers:                messagingMod.Handlers,
+		InboxHandlers:                    messagingMod.InboxHandlers,
+		RegionHandlers:                   regionMod.Handlers,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure trusted proxies: %w", err)
@@ -842,6 +905,7 @@ func NewAssetService(cfg config.Config, db *database.Pool, log *slog.Logger) (as
 		assetservice.WithAssetObjectStorage(mediaStorage),
 		assetservice.WithAssetEntitlementFinder(organizationrepo.NewEntitlementRepository(db)),
 		assetservice.WithAssetLogger(log),
+		assetservice.WithAssetPublicBaseURL(cfg.App.URL),
 	), nil
 }
 

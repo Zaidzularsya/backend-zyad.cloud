@@ -1,15 +1,18 @@
 // Command entitlementgrant grants a platform_override entitlement with a
 // UTC-correct window. Usage:
 //
-//	go run ./cmd/entitlementgrant --org <uuid> --feature mikrotik.enabled --days 90 --reason "pilot" --by <user uuid>
+//	go run ./cmd/entitlementgrant --org <uuid> --feature mikrotik.enabled --days 90 --reason "pilot" --by <user uuid> [--limit <n>]
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"zyad.cloud/internal/config"
@@ -24,6 +27,14 @@ func main() {
 	flag.IntVar(&in.Days, "days", 0, "how many days the grant lasts")
 	flag.StringVar(&in.Reason, "reason", "", "why (stored in the audit column)")
 	flag.StringVar(&in.ActorUserID, "by", "", "uuid of the user granting this")
+	flag.Func("limit", "optional quota value (integer >= 0) stored as limits.limit, e.g. 25 for social.max_service_areas", func(s string) error {
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return errors.New("must be an integer >= 0")
+		}
+		in.Limit = &n
+		return nil
+	})
 	flag.Parse()
 
 	// Fail on bad input before opening the database.

@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"zyad.cloud/internal/platform/storage"
 )
 
 type Config struct {
@@ -24,6 +26,7 @@ type Config struct {
 	Security     SecurityConfig
 	Storage      StorageConfig
 	SelfServe    SelfServeConfig
+	Social       SocialConfig
 }
 
 var loadEnvOnce sync.Once
@@ -33,11 +36,13 @@ func Load() Config {
 		_ = loadDefaultDotEnv()
 	})
 
+	app := LoadApp()
+	auth := LoadAuth()
 	return Config{
-		App:          LoadApp(),
+		App:          app,
 		Database:     LoadDatabase(),
 		Redis:        LoadRedis(),
-		Auth:         LoadAuth(),
+		Auth:         auth,
 		SeedAdmin:    LoadSeedAdmin(),
 		Notification: LoadNotification(),
 		HTTP:         LoadHTTP(),
@@ -50,6 +55,7 @@ func Load() Config {
 		Security:     LoadSecurity(),
 		Storage:      LoadStorage(),
 		SelfServe:    LoadSelfServe(),
+		Social:       LoadSocial(app.FrontendURL, auth.Secret),
 	}
 }
 
@@ -97,6 +103,7 @@ type AuthConfig struct {
 	OTPExpiresIn               string
 	OTPMaxAttempts             int
 	PasswordMinLength          int
+	PasswordRegisterEnabled    bool
 	CookieSecret               string
 	CookieExpiresIn            string
 	Google                     GoogleAuthConfig
@@ -118,6 +125,39 @@ type SeedAdminConfig struct {
 	Password string
 	WhatsApp string
 	Role     string
+}
+
+// SocialConfig: social identity features (referral share links).
+type SocialConfig struct {
+	// ShareURLBase is the origin referral links point to: <base>/r/<code>.
+	ShareURLBase string
+	// ClaimURLBase is the origin of claim invite links: <base>/claim?token=<token>.
+	ClaimURLBase string
+	// IPHashSecret keys the HMAC-SHA256 of visitor IPs in attribution events.
+	IPHashSecret string
+	// AppAndroidURL / AppIOSURL: tautan unduh app (kosong atau https://). Dipakai
+	// halaman ringan dan GET /public/social/app-links.
+	AppAndroidURL string
+	AppIOSURL     string
+	// Feed: feed sosial (postingan + foto), di belakang flag SOCIAL_FEED_ENABLED.
+	Feed SocialFeedConfig
+}
+
+// SocialFeedConfig: konfigurasi feed sosial. Storage = instance S3 terpisah dari storage aset tenant.
+type SocialFeedConfig struct {
+	Enabled bool
+	Storage storage.S3Config
+	// MediaBaseURL: awal URL sajian media, mis. https://media.zyad.cloud/v/<env>.
+	MediaBaseURL string
+	// LinkSecret: secret secure_link nginx untuk menandatangani URL foto.
+	LinkSecret     string
+	UserQuotaBytes int64
+	TotalCapBytes  int64
+	VipsBin        string
+	// VideoEnabled: terima upload video MP4/MOV (worker butuh ffmpeg + ffprobe).
+	VideoEnabled bool
+	FfmpegBin    string
+	FfprobeBin   string
 }
 
 // SelfServeConfig: aktor otomatis checkout self-serve (modul CRM).

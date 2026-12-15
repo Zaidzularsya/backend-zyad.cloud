@@ -9,6 +9,10 @@ import (
 
 	corehttp "zyad.cloud/internal/core/http"
 	"zyad.cloud/internal/core/middleware"
+	"zyad.cloud/internal/modules/inbox"
+	"zyad.cloud/internal/modules/messaging"
+	"zyad.cloud/internal/modules/region"
+	"zyad.cloud/internal/modules/social"
 	"zyad.cloud/internal/platform/storage"
 
 	"github.com/gin-gonic/gin"
@@ -77,6 +81,8 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 			}
 			defer body.Close()
 			c.Header("Cache-Control", "public, max-age=3600")
+			// Upload tenant bisa berisi tipe apa saja; cegah browser menebak tipe (MIME sniffing).
+			c.Header("X-Content-Type-Options", "nosniff")
 			if contentType != "" {
 				c.Header("Content-Type", contentType)
 			}
@@ -163,6 +169,24 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.CRMSelfServeHandler != nil {
 		deps.CRMSelfServeHandler.RegisterRoutes(protected)
 	}
+	// Social: public referral endpoints on the plain api group (no auth, no tenant host);
+	// /social/me/* on protected without tenant middleware (data is keyed by user).
+	social.RegisterRoutes(api, protected, deps.SocialHandlers)
+	// Direct messages: keyed by user like /social/me/*, no tenant middleware.
+	messaging.RegisterRoutes(protected, deps.MessagingHandlers)
+	// Notification inbox: keyed by user, no tenant middleware.
+	inbox.RegisterRoutes(protected, deps.InboxHandlers)
+	// Share pages: server-rendered /p /u /t /r on the engine root (path exactly as
+	// in the browser), no auth, no tenant host. Nil when SOCIAL_FEED_ENABLED=false.
+	if h := deps.SocialHandlers.SharePage; h != nil {
+		h.RegisterRoutes(router)
+	}
+	// Moderation: super admin, no tenant context, global platform.social.moderate gate.
+	if deps.SocialHandlers.Moderation != nil {
+		deps.SocialHandlers.Moderation.RegisterRoutes(protected, deps.PermissionChecker)
+	}
+	// Regions: public reference data (browse/search/resolve) on the plain api group.
+	region.RegisterRoutes(api, deps.RegionHandlers)
 	if deps.NotificationTemplateHandler != nil {
 		deps.NotificationTemplateHandler.RegisterRoutes(protected)
 	}
@@ -244,6 +268,11 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.ReceivableSettlementHandler != nil {
 		deps.ReceivableSettlementHandler.RegisterPlatformRoutes(protected, deps.PermissionChecker)
 		deps.ReceivableSettlementHandler.RegisterOwnRoutes(protected, deps.PermissionChecker)
+	}
+	// Rekening pencairan (owner mengajukan, super admin memverifikasi) berbagi prefix dengan ledger di atas.
+	if deps.ReceivablePayoutHandler != nil {
+		deps.ReceivablePayoutHandler.RegisterPlatformRoutes(protected, deps.PermissionChecker)
+		deps.ReceivablePayoutHandler.RegisterOwnRoutes(protected, deps.PermissionChecker)
 	}
 	if deps.PlatformAssetHandler != nil {
 		deps.PlatformAssetHandler.RegisterRoutes(protected, deps.PermissionChecker)
@@ -357,6 +386,40 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		if deps.ReceivableArrearsHandler != nil {
 			deps.ReceivableArrearsHandler.RegisterRoutes(receivableGroup, deps.PermissionChecker)
 		}
+	}
+
+	// Social tenant settings: same tenant rules as CRM, no entitlement (the
+	// opt-out must stay reachable for every tenant whose contacts can be claimed).
+	if deps.SocialHandlers.Tenant != nil {
+		socialGroup := protected.Group("/app/social")
+		socialGroup.Use(
+			middleware.RequireActiveTenant(),
+			middleware.RequireCustomerOrPlatformTenant(),
+		)
+		deps.SocialHandlers.Tenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		if deps.SocialHandlers.PageTenant != nil {
+			deps.SocialHandlers.PageTenant.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		}
+		if deps.SocialHandlers.PageComment != nil {
+			deps.SocialHandlers.PageComment.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		}
+		if deps.SocialHandlers.PagePost != nil {
+			deps.SocialHandlers.PagePost.RegisterRoutes(socialGroup, deps.PermissionChecker)
+		}
+	}
+
+	// Service areas (Area Layanan): same tenant rules as social settings, no entitlement gate
+	// (the cap is enforced by the service). Reading is open to every tenant member.
+	if deps.RegionHandlers.Tenant != nil {
+		serviceAreaGroup := protected.Group("/app/service-areas")
+		serviceAreaGroup.Use(
+			middleware.RequireActiveTenant(),
+			middleware.RequireCustomerOrPlatformTenant(),
+		)
+		deps.RegionHandlers.Tenant.RegisterRoutes(serviceAreaGroup, deps.PermissionChecker)
+	}
+	if deps.RegionHandlers.Platform != nil {
+		deps.RegionHandlers.Platform.RegisterRoutes(protected, deps.PermissionChecker)
 	}
 
 	registerMikrotikRoutes(protected, deps)

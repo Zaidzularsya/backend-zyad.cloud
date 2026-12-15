@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zyad.cloud/internal/platform/storage"
 )
 
 func LoadApp() AppConfig {
@@ -78,6 +80,7 @@ func LoadAuth() AuthConfig {
 		OTPExpiresIn:               getEnv("AUTH_OTP_EXPIRES_IN", "5m"),
 		OTPMaxAttempts:             getEnvInt("AUTH_OTP_MAX_ATTEMPTS", 5),
 		PasswordMinLength:          getEnvInt("AUTH_PASSWORD_MIN_LENGTH", 8),
+		PasswordRegisterEnabled:    getEnvBool("AUTH_PASSWORD_REGISTER_ENABLED", false),
 		CookieSecret:               getEnv("COOKIE_SECRET", ""),
 		CookieExpiresIn:            getEnv("COOKIE_EXPIRES_IN", "24h"),
 		Google: GoogleAuthConfig{
@@ -103,6 +106,42 @@ func LoadSeedAdmin() SeedAdminConfig {
 }
 
 const defaultSelfServeGraceDays = 7
+
+// LoadSocial: SOCIAL_SHARE_URL_BASE and SOCIAL_CLAIM_URL_BASE default to the
+// frontend URL; SOCIAL_IP_HASH_SECRET defaults to the JWT signing secret.
+func LoadSocial(frontendURL, jwtSecret string) SocialConfig {
+	return SocialConfig{
+		ShareURLBase:  getEnv("SOCIAL_SHARE_URL_BASE", frontendURL),
+		ClaimURLBase:  getEnv("SOCIAL_CLAIM_URL_BASE", frontendURL),
+		IPHashSecret:  getEnv("SOCIAL_IP_HASH_SECRET", jwtSecret),
+		AppAndroidURL: strings.TrimSpace(getEnv("SOCIAL_APP_ANDROID_URL", "")),
+		AppIOSURL:     strings.TrimSpace(getEnv("SOCIAL_APP_IOS_URL", "")),
+		Feed:          LoadSocialFeed(),
+	}
+}
+
+func LoadSocialFeed() SocialFeedConfig {
+	return SocialFeedConfig{
+		Enabled: getEnvBool("SOCIAL_FEED_ENABLED", false),
+		Storage: storage.S3Config{
+			Endpoint:      getEnv("SOCIAL_STORAGE_ENDPOINT", ""),
+			Region:        getEnv("SOCIAL_STORAGE_REGION", "us-east-1"),
+			Bucket:        getEnv("SOCIAL_STORAGE_BUCKET", ""),
+			AccessKey:     getEnv("SOCIAL_STORAGE_ACCESS_KEY", ""),
+			SecretKey:     getEnv("SOCIAL_STORAGE_SECRET_KEY", ""),
+			UsePathStyle:  true,
+			PresignExpiry: 15 * time.Minute,
+		},
+		MediaBaseURL:   getEnv("SOCIAL_MEDIA_BASE_URL", ""),
+		LinkSecret:     getEnv("SOCIAL_MEDIA_LINK_SECRET", ""),
+		UserQuotaBytes: getEnvInt64("SOCIAL_MEDIA_USER_QUOTA_BYTES", 1<<30),
+		TotalCapBytes:  getEnvInt64("SOCIAL_MEDIA_TOTAL_CAP_BYTES", 40<<30),
+		VipsBin:        getEnv("SOCIAL_VIPS_BIN", "vipsthumbnail"),
+		VideoEnabled:   getEnvBool("SOCIAL_VIDEO_ENABLED", false),
+		FfmpegBin:      getEnv("SOCIAL_FFMPEG_BIN", "ffmpeg"),
+		FfprobeBin:     getEnv("SOCIAL_FFPROBE_BIN", "ffprobe"),
+	}
+}
 
 func LoadSelfServe() SelfServeConfig {
 	grace, invalid := parseGraceDays(os.Getenv("SELF_SERVE_GRACE_DAYS"))
@@ -324,6 +363,18 @@ func getEnvInt(key string, fallback int) int {
 	}
 	n, err := strconv.Atoi(value)
 	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getEnvInt64(key string, fallback int64) int64 {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n <= 0 {
 		return fallback
 	}
 	return n

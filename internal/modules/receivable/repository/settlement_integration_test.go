@@ -83,7 +83,7 @@ func TestSettlementLedgerTotalsAndLockedInsert(t *testing.T) {
 	if _, err := repo.InsertPayment(e.ctx, repository.SettlementPaymentParams{BeneficiaryOrganizationID: orgA, InvoiceID: inv.ID, ProviderReference: ref, Amount: "150000.50", OccurredAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	okCheck := func(repository.SettlementTotals) error { return nil }
+	okCheck := func(repository.SettlementTotals, string) error { return nil }
 	in := func(kind, amount, note string) repository.SettlementManualEntry {
 		return repository.SettlementManualEntry{OrganizationID: orgA, Kind: kind, Amount: amount, Note: note, OccurredAt: time.Now().UTC()}
 	}
@@ -102,15 +102,51 @@ func TestSettlementLedgerTotalsAndLockedInsert(t *testing.T) {
 	}
 	// check yang gagal tidak menulis apa pun
 	boom := errors.New("boom")
-	if _, err := ledger.InsertManualLocked(e.ctx, in("settlement", "1.00", ""), func(repository.SettlementTotals) error { return boom }); !errors.Is(err, boom) {
+	if _, err := ledger.InsertManualLocked(e.ctx, in("settlement", "1.00", ""), func(repository.SettlementTotals, string) error { return boom }); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, total, _ := ledger.ListEntries(e.ctx, orgA, 50, 0); total != 3 {
+	if _, total, _ := ledger.ListEntries(e.ctx, orgA, repository.SettlementEntryFilter{Limit: 50}); total != 3 {
 		t.Fatalf("entries = %d", total)
 	}
-	entries, _, _ := ledger.ListEntries(e.ctx, orgA, 50, 0)
+	entries, _, _ := ledger.ListEntries(e.ctx, orgA, repository.SettlementEntryFilter{Limit: 50})
 	if entries[0].OccurredAt.Before(entries[len(entries)-1].OccurredAt) {
 		t.Fatal("entri harus terbaru lebih dulu")
+	}
+	// Filter jenis, pencarian (note/provider_reference), dan rentang waktu.
+	filtered := func(f repository.SettlementEntryFilter) int64 {
+		t.Helper()
+		f.Limit = 50
+		_, n, err := ledger.ListEntries(e.ctx, orgA, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := filtered(repository.SettlementEntryFilter{Kind: "settlement"}); n != 1 {
+		t.Fatalf("kind=settlement total = %d", n)
+	}
+	if n := filtered(repository.SettlementEntryFilter{Search: "KOREKSI"}); n != 1 {
+		t.Fatalf("search note total = %d", n)
+	}
+	if n := filtered(repository.SettlementEntryFilter{Search: ref}); n != 1 {
+		t.Fatalf("search reference total = %d", n)
+	}
+	if n := filtered(repository.SettlementEntryFilter{Search: "100%_"}); n != 0 {
+		t.Fatalf("metakarakter LIKE harus diloloskan, total = %d", n)
+	}
+	now := time.Now().UTC()
+	if n := filtered(repository.SettlementEntryFilter{From: now.Add(-time.Hour), To: now.Add(time.Hour)}); n != 3 {
+		t.Fatalf("range total = %d", n)
+	}
+	if n := filtered(repository.SettlementEntryFilter{To: now.Add(-time.Hour)}); n != 0 {
+		t.Fatalf("range sebelum entri total = %d", n)
+	}
+	act, err := ledger.Activity(e.ctx, orgA)
+	if err != nil || act.PaymentCount != 1 || act.SettlementCount != 1 || act.LastSettlementAmount != "50000.25" || act.LastSettlementAt.IsZero() {
+		t.Fatalf("activity = %+v err=%v", act, err)
+	}
+	if empty, err := ledger.Activity(e.ctx, orgB); err != nil || empty.SettlementCount != 0 || empty.LastSettlementAmount != "" || !empty.LastSettlementAt.IsZero() {
+		t.Fatalf("org B activity = %+v err=%v", empty, err)
 	}
 	bals, total, err := ledger.ListBalances(e.ctx, repository.SettlementBalanceFilter{Limit: 200})
 	if err != nil || total < 1 || len(bals) < 1 {
@@ -125,7 +161,7 @@ func TestSettlementLedgerTotalsAndLockedInsert(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := ledger.InsertManualLocked(e.ctx, in("settlement", remaining, ""), func(tt repository.SettlementTotals) error {
+			_, err := ledger.InsertManualLocked(e.ctx, in("settlement", remaining, ""), func(tt repository.SettlementTotals, _ string) error {
 				if tt.Settled != "50000.25" {
 					return errors.New("exceeds")
 				}

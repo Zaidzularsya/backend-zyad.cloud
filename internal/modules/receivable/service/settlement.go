@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"math/big"
 	"strings"
@@ -90,6 +91,7 @@ var (
 	ErrAdjustmentNoteRequired        = errors.New("adjustment note is required")
 	ErrSettlementBeneficiaryNotFound = errors.New("settlement beneficiary not found")
 	ErrSettlementBeneficiaryInvalid  = errors.New("settlement beneficiary must be a customer organization")
+	ErrPayoutAccountNotVerified      = errors.New("organization has no verified payout account")
 )
 
 const (
@@ -122,7 +124,12 @@ type SettlementEntryInput struct {
 type SettlementService interface {
 	Balance(ctx context.Context, orgID string) (SettlementBalance, error)
 	ListBalances(ctx context.Context, f SettlementBalanceFilter) ([]OrgBalance, int64, error)
-	ListEntries(ctx context.Context, orgID string, limit, offset int) ([]repository.SettlementEntry, int64, error)
+	ListEntries(ctx context.Context, orgID string, f SettlementEntryFilter) ([]repository.SettlementEntry, int64, error)
+	// Activity: jumlah transaksi dan setoran terakhir untuk ringkasan saldo owner.
+	Activity(ctx context.Context, orgID string) (SettlementActivity, error)
+	// ExportEntriesCSV menulis entri terfilter sebagai CSV (maks MaxSettlementExportRows baris).
+	// begin dipanggil tepat sebelum byte pertama ditulis; galat sebelum itu belum menyentuh w.
+	ExportEntriesCSV(ctx context.Context, orgID string, f SettlementEntryFilter, w io.Writer, begin func(total int64)) error
 	Record(ctx context.Context, orgID string, in SettlementEntryInput, actorUserID string) (repository.SettlementEntry, error)
 }
 
@@ -171,8 +178,24 @@ func (s *settlementService) ListBalances(ctx context.Context, f SettlementBalanc
 	return out, total, nil
 }
 
-func (s *settlementService) ListEntries(ctx context.Context, orgID string, limit, offset int) ([]repository.SettlementEntry, int64, error) {
-	return s.repo.ListEntries(ctx, orgID, limit, offset)
+func (s *settlementService) ListEntries(ctx context.Context, orgID string, f SettlementEntryFilter) ([]repository.SettlementEntry, int64, error) {
+	rf, err := f.repositoryFilter()
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.repo.ListEntries(ctx, orgID, rf)
+}
+
+func (s *settlementService) Activity(ctx context.Context, orgID string) (SettlementActivity, error) {
+	a, err := s.repo.Activity(ctx, orgID)
+	if err != nil {
+		return SettlementActivity{}, err
+	}
+	out := SettlementActivity{PaymentCount: a.PaymentCount, SettlementCount: a.SettlementCount}
+	if a.LastSettlementAmount != "" {
+		out.LastSettlement = &LastSettlement{Amount: a.LastSettlementAmount, OccurredAt: a.LastSettlementAt}
+	}
+	return out, nil
 }
 
 // signedAmount memvalidasi nominal ledger: desimal maksimal 2 digit, bukan nol. Hanya adjustment
@@ -219,7 +242,12 @@ func (s *settlementService) Record(ctx context.Context, orgID string, in Settlem
 	if occurredAt.IsZero() {
 		occurredAt = s.now()
 	}
-	check := func(t repository.SettlementTotals) error {
+	// verifiedPayoutAccountID dibaca repository di dalam kunci yang sama, jadi rekening tidak bisa
+	// berubah antara pengecekan dan INSERT. Hanya setoran yang butuh rekening verified.
+	check := func(t repository.SettlementTotals, verifiedPayoutAccountID string) error {
+		if kind == settlementKindSettlement && verifiedPayoutAccountID == "" {
+			return ErrPayoutAccountNotVerified
+		}
 		bal, err := newBalance(t)
 		if err != nil {
 			return err
@@ -243,7 +271,11 @@ func (s *settlementService) Record(ctx context.Context, orgID string, in Settlem
 }
 
 func (s *settlementService) requireCustomerBeneficiary(ctx context.Context, orgID string) error {
-	t, err := s.repo.BeneficiaryType(ctx, orgID)
+	return requireCustomerOrg(ctx, s.repo, orgID)
+}
+
+func requireCustomerOrg(ctx context.Context, repo repository.SettlementLedgerRepository, orgID string) error {
+	t, err := repo.BeneficiaryType(ctx, orgID)
 	if errors.Is(err, repository.ErrOrganizationNotFound) {
 		return ErrSettlementBeneficiaryNotFound
 	}

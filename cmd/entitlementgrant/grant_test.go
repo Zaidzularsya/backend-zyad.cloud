@@ -80,3 +80,38 @@ func TestGrant_WritesPlatformOverrideWithAuditFields(t *testing.T) {
 		t.Fatal("window must be UTC")
 	}
 }
+
+func limitPtr(n int64) *int64 { return &n }
+
+func TestGrantWithLimitSetsLimits(t *testing.T) {
+	f := &fakeRepo{}
+	in := grantInput{OrganizationID: testOrg, FeatureKey: "social.max_service_areas", Days: 30, Reason: "pilot", ActorUserID: testUser, Limit: limitPtr(25)}
+	if _, err := grant(context.Background(), f, in, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := f.params.Limits["limit"].(int64); !ok || got != 25 {
+		t.Fatalf("Limits = %#v, want limit=int64(25)", f.params.Limits)
+	}
+}
+
+func TestGrantWithoutLimitUnchanged(t *testing.T) {
+	f := &fakeRepo{}
+	in := grantInput{OrganizationID: testOrg, FeatureKey: "mikrotik.enabled", Days: 30, Reason: "pilot", ActorUserID: testUser}
+	if _, err := grant(context.Background(), f, in, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if f.params.Limits != nil {
+		t.Fatalf("Limits = %#v, want nil", f.params.Limits)
+	}
+}
+
+func TestGrantRejectsNegativeLimit(t *testing.T) {
+	f := &fakeRepo{}
+	in := grantInput{OrganizationID: testOrg, FeatureKey: "social.max_service_areas", Days: 30, Reason: "pilot", ActorUserID: testUser, Limit: limitPtr(-1)}
+	if _, err := grant(context.Background(), f, in, time.Now()); err == nil {
+		t.Fatal("want validation error")
+	}
+	if f.calls != 0 {
+		t.Fatal("must not touch the database on invalid input")
+	}
+}
