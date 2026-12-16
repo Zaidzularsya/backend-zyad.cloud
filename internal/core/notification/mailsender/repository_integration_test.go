@@ -207,13 +207,14 @@ func TestCountTemplatesByCategory(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := testutil.UniqueCode("mailsender.count")
+	// is_system=true agar CleanupNotificationTables paket lain tidak menghapusnya.
 	ins := func(suffix, channel, category string, deleted bool) {
 		del := "NULL"
 		if deleted {
 			del = "now()"
 		}
-		if _, err := db.Exec(ctx, `INSERT INTO notification_templates (code, name, channel, body_template, category, deleted_at)
-			VALUES ($1, 'x', $2, 'b', $3, `+del+`)`, code+suffix, channel, category); err != nil {
+		if _, err := db.Exec(ctx, `INSERT INTO notification_templates (code, name, channel, body_template, category, is_system, deleted_at)
+			VALUES ($1, 'x', $2, 'b', $3, true, `+del+`)`, code+suffix, channel, category); err != nil {
 			t.Fatal(err)
 		}
 	}
