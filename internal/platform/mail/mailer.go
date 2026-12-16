@@ -21,6 +21,14 @@ type Message struct {
 	Subject  string
 	Body     string
 	Metadata map[string]any
+
+	// From, when set, overrides the mailer's configured sender for both the
+	// SMTP envelope and the From header. FromName is its display name.
+	From     string
+	FromName string
+	// ReplyTo, when set, adds a Reply-To header. ReplyToName is its display name.
+	ReplyTo     string
+	ReplyToName string
 }
 
 type Result struct {
@@ -92,6 +100,22 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 	}
 
 	envelopeFrom, headerFrom := resolveSender(cfg)
+	if from := strings.TrimSpace(message.From); from != "" {
+		address, err := netmail.ParseAddress(from)
+		if err != nil || !strings.EqualFold(address.Address, from) {
+			return Result{}, errors.New("mail: invalid from address")
+		}
+		envelopeFrom = address.Address
+		headerFrom = (&netmail.Address{Name: stripNewlines(message.FromName), Address: address.Address}).String()
+	}
+	headerReplyTo := ""
+	if replyTo := strings.TrimSpace(message.ReplyTo); replyTo != "" {
+		address, err := netmail.ParseAddress(replyTo)
+		if err != nil || !strings.EqualFold(address.Address, replyTo) {
+			return Result{}, errors.New("mail: invalid reply-to address")
+		}
+		headerReplyTo = (&netmail.Address{Name: stripNewlines(message.ReplyToName), Address: address.Address}).String()
+	}
 	if envelopeFrom == "" {
 		return Result{}, errors.New("mail from is required")
 	}
@@ -123,7 +147,7 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 	if err != nil {
 		return Result{}, fmt.Errorf("smtp data: %w", err)
 	}
-	if _, err := writer.Write(buildMessage(headerFrom, to, message.Subject, message.Body)); err != nil {
+	if _, err := writer.Write(buildMessageWithReplyTo(headerFrom, headerReplyTo, to, message.Subject, message.Body)); err != nil {
 		_ = writer.Close()
 		return Result{}, fmt.Errorf("smtp write message: %w", err)
 	}
@@ -189,14 +213,23 @@ func dialSMTP(ctx context.Context, cfg SMTPConfig, address string) (*smtp.Client
 }
 
 func buildMessage(from, to, subject, body string) []byte {
-	headers := []string{
-		"From: " + from,
-		"To: " + to,
-		"Subject: " + mime.QEncoding.Encode("UTF-8", subject),
+	return buildMessageWithReplyTo(from, "", to, subject, body)
+}
+
+// buildMessageWithReplyTo adds a Reply-To header only when replyTo is
+// non-empty. Header values never contain CR/LF.
+func buildMessageWithReplyTo(from, replyTo, to, subject, body string) []byte {
+	headers := []string{"From: " + stripNewlines(from)}
+	if replyTo != "" {
+		headers = append(headers, "Reply-To: "+stripNewlines(replyTo))
+	}
+	headers = append(headers,
+		"To: "+stripNewlines(to),
+		"Subject: "+mime.QEncoding.Encode("UTF-8", stripNewlines(subject)),
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=UTF-8",
 		"Content-Transfer-Encoding: 8bit",
-	}
+	)
 	return []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + body)
 }
 
