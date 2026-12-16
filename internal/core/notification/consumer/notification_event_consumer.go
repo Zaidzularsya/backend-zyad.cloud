@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	coreerrors "zyad.cloud/internal/core/errors"
@@ -30,6 +31,7 @@ type Result struct {
 type NotificationEventConsumer struct {
 	rules  RuleMapper
 	sender NotificationSender
+	logger *slog.Logger
 }
 
 func NewNotificationEventConsumer(rules RuleMapper, sender NotificationSender) *NotificationEventConsumer {
@@ -37,6 +39,11 @@ func NewNotificationEventConsumer(rules RuleMapper, sender NotificationSender) *
 		rules:  rules,
 		sender: sender,
 	}
+}
+
+// SetLogger mengaktifkan log warn untuk event yang diabaikan. nil = tidak log.
+func (c *NotificationEventConsumer) SetLogger(logger *slog.Logger) {
+	c.logger = logger
 }
 
 func (c *NotificationEventConsumer) Consume(ctx context.Context, event service.NotificationEvent) (Result, error) {
@@ -56,6 +63,10 @@ func (c *NotificationEventConsumer) Consume(ctx context.Context, event service.N
 	if err != nil {
 		if isUnknownRule(err) {
 			result.Ignored = true
+			if c.logger != nil {
+				// Payload sengaja tidak di-log: bisa memuat token/URL verifikasi.
+				c.logger.Warn("notification event ignored: no rule", "event_type", event.Type, "event_id", event.ID)
+			}
 			return result, nil
 		}
 		result.Error = err.Error()

@@ -49,7 +49,7 @@ func main() {
 	defer db.Close()
 
 	notificationService := buildNotificationService(db, cfg, log)
-	worker := buildNotificationWorker(db, notificationService)
+	worker := buildNotificationWorker(db, notificationService, log)
 
 	batchSize := cfg.Notification.WorkerBatchSize
 	if batchSize <= 0 {
@@ -246,9 +246,10 @@ func main() {
 	}
 }
 
-func buildNotificationWorker(db *database.Pool, notificationService *notificationservice.NotificationService) *notificationconsumer.OutboxWorker {
+func buildNotificationWorker(db *database.Pool, notificationService *notificationservice.NotificationService, log *slog.Logger) *notificationconsumer.OutboxWorker {
 	ruleService := notificationservice.NewNotificationRuleService()
 	eventConsumer := notificationconsumer.NewNotificationEventConsumer(ruleService, notificationService)
+	eventConsumer.SetLogger(log)
 	outboxRepo := notificationrepo.NewOutboxRepository(db)
 	worker := notificationconsumer.NewOutboxWorker(outboxRepo, eventConsumer)
 	worker.SetTenantResolver(
