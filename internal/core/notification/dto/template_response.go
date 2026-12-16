@@ -13,6 +13,7 @@ type TemplateResponse struct {
 	Description        string         `json:"description,omitempty"`
 	Channel            string         `json:"channel"`
 	Locale             string         `json:"locale"`
+	Category           string         `json:"category"`
 	SubjectTemplate    string         `json:"subject_template,omitempty"`
 	BodyTemplate       string         `json:"body_template"`
 	AvailableVariables []VariableItem `json:"available_variables"`
@@ -42,6 +43,7 @@ func NewTemplateResponse(template domain.NotificationTemplate) TemplateResponse 
 		Description:        template.Description,
 		Channel:            string(template.Channel),
 		Locale:             template.Locale,
+		Category:           template.Category,
 		SubjectTemplate:    template.SubjectTemplate,
 		BodyTemplate:       template.BodyTemplate,
 		AvailableVariables: NewVariableItems(template.AvailableVariables),

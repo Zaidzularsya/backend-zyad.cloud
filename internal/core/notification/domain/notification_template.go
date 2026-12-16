@@ -22,6 +22,7 @@ type NotificationTemplate struct {
 	BodyTemplate       string
 	AvailableVariables []NotificationVariable
 	SamplePayload      map[string]any
+	Category           string
 	Status             TemplateStatus
 	IsSystem           bool
 	IsActive           bool

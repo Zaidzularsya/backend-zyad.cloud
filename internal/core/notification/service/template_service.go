@@ -54,6 +54,7 @@ func (s *TemplateService) CreateTemplate(ctx context.Context, req dto.CreateTemp
 		Description:        req.Description,
 		Channel:            domain.Channel(req.Channel),
 		Locale:             defaultLocale(req.Locale),
+		Category:           defaultCategory(req.Category),
 		SubjectTemplate:    req.SubjectTemplate,
 		BodyTemplate:       req.BodyTemplate,
 		AvailableVariables: variableItemsToDomain(req.AvailableVariables),
@@ -91,6 +92,9 @@ func (s *TemplateService) UpdateTemplate(ctx context.Context, id string, req dto
 	}
 	if req.Locale != nil {
 		template.Locale = *req.Locale
+	}
+	if req.Category != nil && *req.Category != "" {
+		template.Category = *req.Category
 	}
 	if req.SubjectTemplate != nil {
 		template.SubjectTemplate = *req.SubjectTemplate
@@ -259,6 +263,13 @@ func defaultLocale(locale string) string {
 		return "id-ID"
 	}
 	return locale
+}
+
+func defaultCategory(category string) string {
+	if category == "" {
+		return "support"
+	}
+	return category
 }
 
 func mapTemplateError(code string, message string, err error) error {

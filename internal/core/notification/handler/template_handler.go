@@ -8,6 +8,7 @@ import (
 	corehttp "zyad.cloud/internal/core/http"
 	"zyad.cloud/internal/core/notification/domain"
 	"zyad.cloud/internal/core/notification/dto"
+	"zyad.cloud/internal/core/notification/mailsender"
 	"zyad.cloud/internal/core/notification/repository"
 	"zyad.cloud/internal/core/notification/service"
 	permissionmiddleware "zyad.cloud/internal/core/permission/middleware"
@@ -45,13 +46,19 @@ func (h *TemplateHandler) RegisterRoutes(router *gin.RouterGroup) {
 func (h *TemplateHandler) ListTemplates(c *gin.Context) {
 	limit := queryInt(c, "limit", 20)
 	offset := queryInt(c, "offset", 0)
+	category := c.Query("category")
+	if category != "" && !mailsender.Category(category).Valid() {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "category must be one of account, billing, support, info", http.StatusUnprocessableEntity))
+		return
+	}
 	filter := repository.TemplateListFilter{
-		Code:    c.Query("code"),
-		Channel: domain.Channel(c.Query("channel")),
-		Locale:  c.Query("locale"),
-		Status:  domain.TemplateStatus(c.Query("status")),
-		Limit:   limit,
-		Offset:  offset,
+		Code:     c.Query("code"),
+		Channel:  domain.Channel(c.Query("channel")),
+		Locale:   c.Query("locale"),
+		Category: category,
+		Status:   domain.TemplateStatus(c.Query("status")),
+		Limit:    limit,
+		Offset:   offset,
 	}
 	if value, ok := queryBool(c, "is_active"); ok {
 		filter.IsActive = &value

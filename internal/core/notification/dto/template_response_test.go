@@ -43,3 +43,10 @@ func TestNewTemplateResponse(t *testing.T) {
 		t.Fatalf("AvailableVariables[0].Key = %q, want name", response.AvailableVariables[0].Key)
 	}
 }
+
+func TestTemplateResponseIncludesCategory(t *testing.T) {
+	response := NewTemplateResponse(domain.NotificationTemplate{Category: "billing"})
+	if response.Category != "billing" {
+		t.Fatalf("Category = %q, want billing", response.Category)
+	}
+}
