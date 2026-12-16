@@ -23,7 +23,8 @@ func clean(ctx context.Context, db *database.Pool) {
 
 func setup(t *testing.T) (*Repository, *database.Pool, context.Context) {
 	t.Helper()
-	db := testutil.OpenTestDatabase(t)
+	db := testutil.OpenTestDatabaseKeepNotificationData(t)
+	testutil.LockPlatformMail(t, db)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	clean(ctx, db)
@@ -229,5 +230,19 @@ func TestCountTemplatesByCategory(t *testing.T) {
 	}
 	if after[CategoryInfo]-before[CategoryInfo] != 2 {
 		t.Fatalf("info delta = %d", after[CategoryInfo]-before[CategoryInfo])
+	}
+}
+
+func TestUpdateAndRecordUnknownIDReturnNotFound(t *testing.T) {
+	repo, _, ctx := setup(t)
+	const id = "00000000-0000-0000-0000-000000000001"
+	if err := repo.UpdateTransport(ctx, Transport{ID: id, Name: "x", Host: "smtp.example.test", Port: 587, Security: "none"}, "", AuditContext{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateTransport: %v", err)
+	}
+	if err := repo.RecordTransportTest(ctx, id, "ok", "", time.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RecordTransportTest: %v", err)
+	}
+	if _, err := repo.FindTransport(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindTransport: %v", err)
 	}
 }

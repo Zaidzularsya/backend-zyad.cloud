@@ -12,6 +12,7 @@ import (
 
 func TestPlatformMailMigrationCategories(t *testing.T) {
 	db := testutil.OpenTestDatabase(t)
+	testutil.LockPlatformMail(t, db)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -69,6 +70,7 @@ func TestPlatformMailMigrationCategories(t *testing.T) {
 
 func TestPlatformMailPermissionsGrantedToSuperAdmin(t *testing.T) {
 	db := testutil.OpenTestDatabase(t)
+	testutil.LockPlatformMail(t, db)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -97,6 +99,7 @@ func TestPlatformMailPermissionsGrantedToSuperAdmin(t *testing.T) {
 
 func TestPlatformMailSendersCategoryUnique(t *testing.T) {
 	db := testutil.OpenTestDatabase(t)
+	testutil.LockPlatformMail(t, db)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
