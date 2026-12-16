@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"zyad.cloud/internal/config"
 )
@@ -250,5 +251,38 @@ func TestSendWithoutFromUsesConfigSender(t *testing.T) {
 	}
 	if !strings.Contains(f.data, "From: <noreply@example.test>\r\n") || strings.Contains(f.data, "Reply-To") {
 		t.Fatalf("data:\n%s", f.data)
+	}
+}
+
+func TestSendTimesOutWhenServerNeverGreets(t *testing.T) {
+	for _, secure := range []bool{false, true} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() { <-done; _ = c.Close() }()
+			}
+		}()
+		port := ln.Addr().(*net.TCPAddr).Port
+		m := NewSMTPMailer(SMTPConfig{Host: "127.0.0.1", Port: port, From: "a@example.test", Secure: secure})
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		start := time.Now()
+		_, err = m.Send(ctx, Message{To: "b@example.test", Subject: "s", Body: "b"})
+		cancel()
+		close(done)
+		_ = ln.Close()
+		if err == nil {
+			t.Fatalf("secure=%v: expected error", secure)
+		}
+		if el := time.Since(start); el > 3*time.Second {
+			t.Fatalf("secure=%v: took %v", secure, el)
+		}
 	}
 }

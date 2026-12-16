@@ -288,8 +288,10 @@ func (r *Repository) UpsertSender(ctx context.Context, s *Sender, audit AuditCon
 
 func (r *Repository) CountTemplatesByCategory(ctx context.Context) (map[Category]int, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT category, count(*) FROM notification_templates
-		WHERE channel = 'email' AND deleted_at IS NULL GROUP BY category`)
+		SELECT category, count(DISTINCT code) FROM notification_templates
+		WHERE channel = 'email' AND deleted_at IS NULL
+		  AND is_active = true AND status = 'active'
+		GROUP BY category`)
 	if err != nil {
 		return nil, err
 	}

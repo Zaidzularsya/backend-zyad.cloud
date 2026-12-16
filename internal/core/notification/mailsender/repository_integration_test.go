@@ -208,23 +208,26 @@ func TestCountTemplatesByCategory(t *testing.T) {
 	}
 	code := testutil.UniqueCode("mailsender.count")
 	// is_system=true agar CleanupNotificationTables paket lain tidak menghapusnya.
-	ins := func(suffix, channel, category string, deleted bool) {
+	ins := func(suffix, channel, category, status string, active bool, version int, deleted bool) {
 		del := "NULL"
 		if deleted {
 			del = "now()"
 		}
-		if _, err := db.Exec(ctx, `INSERT INTO notification_templates (code, name, channel, body_template, category, is_system, deleted_at)
-			VALUES ($1, 'x', $2, 'b', $3, true, `+del+`)`, code+suffix, channel, category); err != nil {
+		if _, err := db.Exec(ctx, `INSERT INTO notification_templates (code, name, channel, body_template, category, status, is_active, version, is_system, deleted_at)
+			VALUES ($1, 'x', $2, 'b', $3, $4, $5, $6, true, `+del+`)`, code+suffix, channel, category, status, active, version); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
 		_, _ = db.Exec(context.Background(), `DELETE FROM notification_templates WHERE code LIKE $1`, code+"%")
 	})
-	ins(".a", "email", "info", false)
-	ins(".b", "email", "info", false)
-	ins(".c", "email", "info", true)
-	ins(".d", "whatsapp", "info", false)
+	ins(".a", "email", "info", "active", true, 1, false)
+	ins(".a", "email", "info", "active", true, 2, false) // versi lain, kode sama: dihitung sekali
+	ins(".b", "email", "info", "active", true, 1, false)
+	ins(".c", "email", "info", "active", true, 1, true)     // soft-deleted
+	ins(".d", "whatsapp", "info", "active", true, 1, false) // bukan email
+	ins(".e", "email", "info", "draft", true, 1, false)     // belum aktif
+	ins(".f", "email", "info", "active", false, 1, false)   // dinonaktifkan
 	after, err := repo.CountTemplatesByCategory(ctx)
 	if err != nil {
 		t.Fatal(err)

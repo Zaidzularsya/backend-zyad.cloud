@@ -27876,7 +27876,7 @@ components:
         category: {$ref: '#/components/schemas/MailCategory'}
         label: {type: string}
         sender: {allOf: [{$ref: '#/components/schemas/MailSender'}], nullable: true, description: "Null when no sender is configured for the category."}
-        template_count: {type: integer, description: "Notification templates assigned to this category."}
+        template_count: {type: integer, description: "Number of active email notification templates (distinct code) in this category."}
         effective_source: {type: string, enum: [db, env]}
     MailSenderRequest:
       type: object

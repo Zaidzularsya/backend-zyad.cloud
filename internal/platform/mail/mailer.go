@@ -170,22 +170,43 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 	}, nil
 }
 
+// smtpDefaultIOTimeout bounds the whole SMTP session when the caller's context
+// has no deadline, so a server that never answers cannot block a worker.
+const smtpDefaultIOTimeout = 60 * time.Second
+
 func dialSMTP(ctx context.Context, cfg SMTPConfig, address string) (*smtp.Client, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: cfg.DialControl}
-	if cfg.Secure {
-		conn, err := tls.DialWithDialer(dialer, "tcp", address, &tls.Config{
-			ServerName: cfg.Host,
-			MinVersion: tls.VersionTLS12,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("smtp tls dial: %w", err)
-		}
-		return smtp.NewClient(conn, cfg.Host)
-	}
-
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("smtp dial: %w", err)
+	}
+
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(smtpDefaultIOTimeout)
+	}
+	// The deadline covers every later read/write on this connection (greeting,
+	// STARTTLS, AUTH, DATA), which net.Dialer.Timeout alone does not.
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("smtp set deadline: %w", err)
+	}
+
+	if cfg.Secure {
+		tlsConn := tls.Client(conn, &tls.Config{
+			ServerName: cfg.Host,
+			MinVersion: tls.VersionTLS12,
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("smtp tls dial: %w", err)
+		}
+		client, err := smtp.NewClient(tlsConn, cfg.Host)
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("smtp client: %w", err)
+		}
+		return client, nil
 	}
 
 	client, err := smtp.NewClient(conn, cfg.Host)

@@ -15,6 +15,10 @@ import (
 // berjalan paralel di database yang sama, jadi tes tersebut harus diserialkan.
 const platformMailLockKey int64 = 7204010
 
+// Catatan: semua paket integration berbagi satu database zyad_test, sehingga
+// `go test -tags=integration ./...` tanpa -p 1 bisa saling mengganggu. Gate yang
+// deterministik: `go test -tags=integration -p 1 ./...`.
+//
 // LockPlatformMail mengambil advisory lock pada satu koneksi khusus sampai tes
 // selesai. Panggil tepat setelah OpenTestDatabase, sebelum membersihkan/menulis data.
 func LockPlatformMail(t *testing.T, db *database.Pool) {

@@ -3,6 +3,7 @@ package mailsender
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -368,5 +369,17 @@ func TestFirstActiveSenderEmailFollowsCategoryOrder(t *testing.T) {
 	})
 	if got != "b@example.test" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCreateTransportRejectsNoneSecurityWithCredentials(t *testing.T) {
+	svc, _ := newTestService(&memStore{}, &captureMailer{})
+	req := validTransportReq()
+	req.Security = "none"
+	req.Port = 25
+	_, err := svc.CreateTransport(context.Background(), req, AuditContext{})
+	ae := appErr(t, err)
+	if ae.Code != "MAIL_VALIDATION_FAILED" || !strings.Contains(fmt.Sprintf("%v", ae.Data), "Gunakan SSL atau STARTTLS") {
+		t.Fatalf("err = %+v", ae)
 	}
 }

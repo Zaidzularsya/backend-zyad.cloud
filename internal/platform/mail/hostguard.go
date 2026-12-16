@@ -23,15 +23,31 @@ func AllowedSMTPPort(port int) bool {
 	return allowedSMTPPorts[port]
 }
 
-var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
+// Ranges that IsGlobalUnicast/IsPrivate do not exclude but are never a valid
+// public mail server: CGNAT, "this network", IETF protocol assignments,
+// benchmarking, reserved/broadcast, and IPv6 translation prefixes that can wrap
+// an IPv4 target (NAT64, 6to4).
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("2002::/16"),
+}
 
 func isPublicAddress(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	return addr.IsGlobalUnicast() &&
-		!addr.IsPrivate() &&
-		!addr.IsLoopback() &&
-		!addr.IsLinkLocalUnicast() &&
-		!carrierGradeNAT.Contains(addr)
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() {
+		return false
+	}
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
 
 // PublicDialControl rejects connections to non-public addresses unless

@@ -152,6 +152,9 @@ func normalizeTransport(req TransportRequest, passwordRequired bool) (TransportR
 		fe = append(fe, FieldError{"security", "harus ssl, starttls, atau none"})
 	}
 	validateName("username", req.Username, 255, false, &fe)
+	if req.Security == "none" && req.Username != "" {
+		fe = append(fe, FieldError{"security", "Gunakan SSL atau STARTTLS bila memakai username dan password."})
+	}
 	if passwordRequired && req.Password == "" {
 		fe = append(fe, FieldError{"password", "wajib diisi"})
 	}
