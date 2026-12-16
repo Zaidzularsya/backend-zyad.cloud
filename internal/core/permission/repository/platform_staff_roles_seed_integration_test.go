@@ -230,7 +230,9 @@ func TestPlatformStaffRolesSeed(t *testing.T) {
 }
 
 func TestPlatformStaffRolesSeedDown(t *testing.T) {
-	db := testutil.OpenTestDatabase(t)
+	db := testutil.OpenTestDatabaseKeepNotificationData(t)
+	// Migrasi turun menghapus tabel pengirim email; cegah tabrakan dengan tes paket notification.
+	testutil.LockPlatformMail(t, db)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -244,7 +246,8 @@ func TestPlatformStaffRolesSeedDown(t *testing.T) {
 
 	before := len(rolePermissionNamesByScope(t, ctx, db, "super_admin", ""))
 
-	if _, err := migration.Run(ctx, db, dir, migration.DirectionDown, 1); err != nil {
+	// 2 langkah: 000204 (pengirim email platform) berada di atas 000203 (seed role staf).
+	if _, err := migration.Run(ctx, db, dir, migration.DirectionDown, 2); err != nil {
 		t.Fatalf("migrate down: %v", err)
 	}
 

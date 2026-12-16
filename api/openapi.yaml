@@ -4741,6 +4741,398 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/transports:
+    get:
+      summary: List SMTP transports
+      operationId: listPlatformMailTransports
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Mail transports retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTransportListEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.read` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      summary: Create SMTP transport
+      operationId: createPlatformMailTransport
+      description: Only one transport may exist; a second create returns 409. `password` is required on create, stored encrypted, and never returned.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTransportRequest"
+      responses:
+        "201":
+          description: Mail transport created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTransportEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: A transport already exists (`MAIL_TRANSPORT_EXISTS`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed (`MAIL_VALIDATION_FAILED`, field details in `data`) or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/transports/{id}:
+    put:
+      summary: Update SMTP transport
+      operationId: updatePlatformMailTransport
+      description: An empty `password` keeps the existing password; a null `is_active` leaves it unchanged.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTransportRequest"
+      responses:
+        "200":
+          description: Mail transport updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTransportEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Transport not found (`MAIL_TRANSPORT_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed (`MAIL_VALIDATION_FAILED`, field details in `data`) or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/transports/{id}/test:
+    post:
+      summary: Send a test email through a transport
+      operationId: testPlatformMailTransport
+      description: |
+        Sends a real test email. The body is optional; `to` defaults to the caller's email. A delivery failure is
+        returned as `200` with `data.status = "failed"` and a truncated `data.error`, not as an HTTP error.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTestRequest"
+      responses:
+        "200":
+          description: Test finished (check `data.status`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTestResultEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Transport not found (`MAIL_TRANSPORT_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Invalid recipient (`MAIL_VALIDATION_FAILED`) or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Test rate limit exceeded (5 requests per 10 minutes per user, `RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/senders:
+    get:
+      summary: List sender slots per email category
+      operationId: listPlatformMailSenders
+      description: Always returns the four categories. `effective_source` is `db` when an active sender is configured, otherwise `env` (fallback mailer).
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Mail senders retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailSenderSlotListEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.read` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/senders/{category}:
+    put:
+      summary: Save sender for a category
+      operationId: savePlatformMailSender
+      description: Requires an active transport (409 `MAIL_TRANSPORT_REQUIRED` otherwise).
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/MailCategory"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailSenderRequest"
+      responses:
+        "200":
+          description: Mail sender saved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailSenderEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: No active SMTP transport (`MAIL_TRANSPORT_REQUIRED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unknown category (`MAIL_CATEGORY_INVALID`), validation failed (`MAIL_VALIDATION_FAILED`), or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/senders/{category}/test:
+    post:
+      summary: Send a test email using a category sender
+      operationId: testPlatformMailSender
+      description: |
+        Sends a real test email. The body is optional; `to` defaults to the caller's email. A delivery failure is
+        returned as `200` with `data.status = "failed"` and a truncated `data.error`, not as an HTTP error.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/MailCategory"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTestRequest"
+      responses:
+        "200":
+          description: Test finished (check `data.status`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTestResultEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unknown category (`MAIL_CATEGORY_INVALID`), invalid recipient, or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Test rate limit exceeded (5 requests per 10 minutes per user, `RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/notification-templates:
+    get:
+      summary: List notification templates
+      operationId: listNotificationTemplates
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      parameters:
+        - {name: code, in: query, schema: {type: string}}
+        - {name: channel, in: query, schema: {type: string}}
+        - {name: locale, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string}}
+        - {name: is_active, in: query, schema: {type: boolean}}
+        - {name: limit, in: query, schema: {type: integer, default: 20}}
+        - {name: offset, in: query, schema: {type: integer, default: 0}}
+        - name: category
+          in: query
+          description: Filter by email category.
+          schema:
+            $ref: "#/components/schemas/MailCategory"
+      responses:
+        "200":
+          description: Notification templates retrieved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplateListEnvelope"
+        "403":
+          description: Missing `notification_template.read` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unknown `category` (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      summary: Create notification template
+      operationId: createNotificationTemplate
+      description: "`category` is optional; when set it must be one of `account`, `billing`, `support`, `info`."
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationTemplateRequest"
+      responses:
+        "201":
+          description: Notification template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplateEnvelope"
+        "403":
+          description: Missing `notification_template.create` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/notification-templates/{id}:
+    patch:
+      summary: Update notification template
+      operationId: updateNotificationTemplate
+      description: Partial update; `category` (when present) must be one of `account`, `billing`, `support`, `info`.
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationTemplateRequest"
+      responses:
+        "200":
+          description: Notification template updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplateEnvelope"
+        "403":
+          description: Missing `notification_template.update` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/platform/product/features:
     get:
       summary: List billing features
@@ -27399,3 +27791,171 @@ components:
         message: {type: string}
         data: {type: array, items: {$ref: '#/components/schemas/MikrotikActivityItem'}}
         meta: {$ref: '#/components/schemas/MikrotikActivityMeta'}
+    MailCategory:
+      type: string
+      enum: [account, billing, support, info]
+    MailTransportEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/MailTransport'}
+    MailTransportListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/MailTransport'}}
+    MailSenderEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/MailSender'}
+    MailSenderSlotListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/MailSenderSlot'}}
+    MailTestResultEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/MailTestResult'}
+    MailTransport:
+      type: object
+      description: SMTP transport. The password and its ciphertext are never returned.
+      required: [id, name, host, port, security, username, has_password, is_active, last_test_at, last_test_status, last_test_error, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        host: {type: string}
+        port: {type: integer, enum: [25, 465, 587, 2525]}
+        security: {type: string, enum: [ssl, starttls, none]}
+        username: {type: string}
+        has_password: {type: boolean}
+        is_active: {type: boolean}
+        last_test_at: {type: string, format: date-time, nullable: true}
+        last_test_status: {type: string}
+        last_test_error: {type: string}
+        updated_at: {type: string, format: date-time}
+    MailTransportRequest:
+      type: object
+      required: [name, host, port, security]
+      properties:
+        name: {type: string, maxLength: 100}
+        host: {type: string, description: "Hostname only, without scheme, spaces, or port."}
+        port: {type: integer, enum: [25, 465, 587, 2525]}
+        security: {type: string, enum: [ssl, starttls, none]}
+        username: {type: string}
+        password: {type: string, writeOnly: true, description: "Required on create; empty on update keeps the existing password."}
+        is_active: {type: boolean, nullable: true, description: "Default true on create; unchanged on update when omitted."}
+    MailSender:
+      type: object
+      required: [category, from_email, from_name, reply_to_email, reply_to_name, transport_id, is_active, updated_at]
+      properties:
+        category: {$ref: '#/components/schemas/MailCategory'}
+        from_email: {type: string, format: email}
+        from_name: {type: string}
+        reply_to_email: {type: string}
+        reply_to_name: {type: string}
+        transport_id: {type: string, format: uuid}
+        is_active: {type: boolean}
+        updated_at: {type: string, format: date-time}
+    MailSenderSlot:
+      type: object
+      required: [category, label, sender, template_count, effective_source]
+      properties:
+        category: {$ref: '#/components/schemas/MailCategory'}
+        label: {type: string}
+        sender: {allOf: [{$ref: '#/components/schemas/MailSender'}], nullable: true, description: "Null when no sender is configured for the category."}
+        template_count: {type: integer, description: "Notification templates assigned to this category."}
+        effective_source: {type: string, enum: [db, env]}
+    MailSenderRequest:
+      type: object
+      required: [from_email]
+      properties:
+        from_email: {type: string, format: email}
+        from_name: {type: string}
+        reply_to_email: {type: string, format: email}
+        reply_to_name: {type: string}
+        is_active: {type: boolean, nullable: true}
+    MailTestRequest:
+      type: object
+      properties:
+        to: {type: string, format: email, description: "Defaults to the caller's email."}
+    MailTestResult:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [ok, failed]}
+        message_id: {type: string}
+        error: {type: string, description: "Truncated to 300 characters."}
+    NotificationTemplate:
+      type: object
+      required: [id, code, name, channel, locale, category, body_template, available_variables, sample_payload, status, is_system, is_active, version, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string}
+        name: {type: string}
+        description: {type: string}
+        channel: {type: string, enum: [email, whatsapp, in_app, discord]}
+        locale: {type: string}
+        category: {type: string, description: "Email category: account, billing, support, or info (may be empty for legacy rows)."}
+        subject_template: {type: string}
+        body_template: {type: string}
+        available_variables: {type: array, items: {type: object}}
+        sample_payload: {type: object}
+        status: {type: string}
+        is_system: {type: boolean}
+        is_active: {type: boolean}
+        version: {type: integer}
+        created_by: {type: string}
+        updated_by: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        deleted_at: {type: string, format: date-time, nullable: true}
+    NotificationTemplateRequest:
+      type: object
+      description: Create requires `code`, `name`, `channel`, `body_template`; update is partial and ignores `code`, `channel`, `is_system`, `version`.
+      properties:
+        code: {type: string, minLength: 3, maxLength: 150}
+        name: {type: string, minLength: 3, maxLength: 150}
+        description: {type: string, maxLength: 1000}
+        channel: {type: string, enum: [email, whatsapp, in_app, discord]}
+        locale: {type: string, maxLength: 20}
+        category: {$ref: '#/components/schemas/MailCategory'}
+        subject_template: {type: string}
+        body_template: {type: string}
+        available_variables: {type: array, items: {type: object}}
+        sample_payload: {type: object}
+        is_system: {type: boolean}
+        is_active: {type: boolean}
+        version: {type: integer, minimum: 1}
+    NotificationTemplateEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/NotificationTemplate'}
+    NotificationTemplateListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/NotificationTemplate'}}
+        meta:
+          type: object
+          properties:
+            limit: {type: integer}
+            offset: {type: integer}
+            count: {type: integer}
