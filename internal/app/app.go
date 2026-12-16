@@ -10,6 +10,7 @@ import (
 
 	"zyad.cloud/internal/config"
 	coreauth "zyad.cloud/internal/core/auth"
+	"zyad.cloud/internal/core/middleware"
 	notificationdispatcher "zyad.cloud/internal/core/notification/dispatcher"
 	"zyad.cloud/internal/core/notification/domain"
 	notificationhandler "zyad.cloud/internal/core/notification/handler"
@@ -137,6 +138,8 @@ func New(ctx context.Context) (*App, error) {
 	preferenceService := notificationservice.NewPreferenceService(preferenceRepo)
 	mailsenderRepo := mailsender.NewRepository(db.Pool)
 	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+	// Resolver yang sama dipakai dispatcher dan service agar simpan pengaturan meng-invalidasi cache proses ini.
+	mailsenderService := mailsender.NewService(mailsenderRepo, mailsenderResolver, cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
 	notificationService := notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,
@@ -417,6 +420,11 @@ func New(ctx context.Context) (*App, error) {
 	platformFinanceCoAHandler := financehandler.NewPlatformCoAHandler(financeAccountSvc, financeFiscalSvc, permService)
 	platformFinanceJournalHandler := financehandler.NewPlatformJournalHandler(financeJournalSvc, permService)
 	platformFinanceReportHandler := financehandler.NewPlatformReportHandler(financeLedgerSvc, financeReportSvc, permService)
+	var mailsenderCounter middleware.RateCounter
+	if redisClient != nil {
+		mailsenderCounter = redisClient
+	}
+	platformMailHandler := mailsender.NewHandler(mailsenderService, permService, mailsenderCounter)
 	platformFinanceCashBankHandler := financehandler.NewPlatformCashBankHandler(financeCashBankSvc, permService)
 	platformFinanceARAPHandler := financehandler.NewPlatformARAPHandler(financeARAPSvc, permService)
 	platformFinanceFixedAssetHandler := financehandler.NewPlatformFixedAssetHandler(financeFixedAssetSvc, permService)
@@ -843,6 +851,7 @@ func New(ctx context.Context) (*App, error) {
 		PlatformFinanceJournalHandler:    platformFinanceJournalHandler,
 		PlatformFinanceReportHandler:     platformFinanceReportHandler,
 		PlatformFinanceCashBankHandler:   platformFinanceCashBankHandler,
+		PlatformMailHandler:              platformMailHandler,
 		PlatformFinanceARAPHandler:       platformFinanceARAPHandler,
 		PlatformFinanceFixedAssetHandler: platformFinanceFixedAssetHandler,
 		PlatformFinanceTaxHandler:        platformFinanceTaxHandler,

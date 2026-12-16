@@ -2,6 +2,7 @@ package app
 
 import (
 	"log/slog"
+	"zyad.cloud/internal/core/notification/mailsender"
 
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/middleware"
@@ -129,6 +130,7 @@ type Dependencies struct {
 	PlatformFinanceJournalHandler    *financehandler.PlatformJournalHandler
 	PlatformFinanceReportHandler     *financehandler.PlatformReportHandler
 	PlatformFinanceCashBankHandler   *financehandler.PlatformCashBankHandler
+	PlatformMailHandler              *mailsender.Handler
 	PlatformFinanceARAPHandler       *financehandler.PlatformARAPHandler
 	PlatformFinanceFixedAssetHandler *financehandler.PlatformFixedAssetHandler
 	PlatformFinanceTaxHandler        *financehandler.PlatformTaxHandler
