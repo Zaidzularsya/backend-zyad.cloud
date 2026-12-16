@@ -43,6 +43,47 @@ func TestNotificationRuleServiceBuildPasswordResetNotification(t *testing.T) {
 	}
 }
 
+func TestNotificationRuleServiceBuildEmailVerificationNotification(t *testing.T) {
+	service := NewNotificationRuleService()
+
+	notification, err := service.BuildNotification(context.Background(), NotificationEvent{
+		ID:     "event-v",
+		Type:   "auth.email_verification",
+		UserID: "user-1",
+		Recipient: domain.NotificationRecipient{
+			Type:   "user",
+			UserID: "user-1",
+			Name:   "Admin",
+			Email:  "admin@example.test",
+		},
+		Payload: map[string]any{
+			"app_name":         "Zyad Cloud",
+			"user_id":          "user-1",
+			"user_name":        "Admin",
+			"user_email":       "admin@example.test",
+			"email":            "admin@example.test",
+			"verification_url": "https://app.example.test/verify?token=x",
+			"expired_at":       "2026-06-12 10:00 WIB",
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildNotification() error = %v", err)
+	}
+
+	if notification.TemplateCode != "auth.email_verification" {
+		t.Fatalf("TemplateCode = %q, want auth.email_verification", notification.TemplateCode)
+	}
+	if notification.Channel != domain.ChannelEmail {
+		t.Fatalf("Channel = %q, want %q", notification.Channel, domain.ChannelEmail)
+	}
+	if notification.Recipient.Email != "admin@example.test" {
+		t.Fatalf("Recipient.Email = %q, want admin@example.test", notification.Recipient.Email)
+	}
+	if notification.Locale != "id-ID" {
+		t.Fatalf("Locale = %q, want id-ID", notification.Locale)
+	}
+}
+
 func TestNotificationRuleServiceBuildPasswordChangedNotification(t *testing.T) {
 	service := NewNotificationRuleService()
 
