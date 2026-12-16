@@ -2,6 +2,8 @@ package mailsender
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -125,7 +127,7 @@ func bindTestRequest(c *gin.Context) (TestRequest, error) {
 	if c.Request.ContentLength == 0 {
 		return req, nil
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		return req, badJSON()
 	}
 	return req, nil

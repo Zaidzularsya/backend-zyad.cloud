@@ -299,7 +299,7 @@ func TestSendTestRecordsResult(t *testing.T) {
 
 func TestSendTestDialGuardErrorIsFriendly(t *testing.T) {
 	store := &memStore{transports: []Transport{{ID: "t1", Name: "U", Username: "u@example.test", IsActive: true}}}
-	cm := &captureMailer{err: errors.New("dial: " + mail.ErrHostNotAllowed.Error())}
+	cm := &captureMailer{}
 	cm.err = errors.Join(errors.New("dial tcp"), mail.ErrHostNotAllowed)
 	svc, _ := newTestService(store, cm)
 	out, _ := svc.SendTransportTest(context.Background(), "t1", "", "a@example.test")
@@ -345,5 +345,28 @@ func TestSendTransportTestRealDialGuardBlocksLoopback(t *testing.T) {
 	out, err := svc.SendTransportTest(context.Background(), "t1", "", "a@example.test")
 	if err != nil || out.Status != "failed" || !strings.Contains(out.Error, "bukan alamat publik") {
 		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
+func TestSaveSenderRejectsInactiveTransport(t *testing.T) {
+	store := &memStore{transports: []Transport{{ID: "t1", IsActive: false}}}
+	svc, res := newTestService(store, &captureMailer{})
+	_, err := svc.SaveSender(context.Background(), "billing", SenderRequest{FromEmail: "a@example.test"}, AuditContext{})
+	if ae := appErr(t, err); ae.Code != "MAIL_TRANSPORT_REQUIRED" || ae.Status != http.StatusConflict {
+		t.Fatalf("err = %+v", ae)
+	}
+	if store.upserted != nil || res.invalidated != 0 {
+		t.Fatal("sender stored with inactive transport")
+	}
+}
+
+func TestFirstActiveSenderEmailFollowsCategoryOrder(t *testing.T) {
+	got := firstActiveSenderEmail([]Sender{
+		{Category: CategoryInfo, FromEmail: "i@example.test", IsActive: true},
+		{Category: CategoryAccount, FromEmail: "off@example.test", IsActive: false},
+		{Category: CategoryBilling, FromEmail: "b@example.test", IsActive: true},
+	})
+	if got != "b@example.test" {
+		t.Fatalf("got %q", got)
 	}
 }

@@ -72,9 +72,14 @@ func (f *fakeSvc) SendCategoryTest(context.Context, string, string, string) (Tes
 
 func newTestRouter(t *testing.T, allowed map[string]bool, counter middleware.RateCounter) (*gin.Engine, *fakeSvc) {
 	t.Helper()
+	return newTestRouterOrg(t, coretenant.OrganizationTypePlatform, allowed, counter)
+}
+
+func newTestRouterOrg(t *testing.T, orgType coretenant.OrganizationType, allowed map[string]bool, counter middleware.RateCounter) (*gin.Engine, *fakeSvc) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	tc, err := coretenant.NewVerifiedContext(coretenant.VerifiedContextInput{
-		OrganizationID: "org-1", OrganizationSlug: "platform", OrganizationType: coretenant.OrganizationTypePlatform,
+		OrganizationID: "org-1", OrganizationSlug: "platform", OrganizationType: orgType,
 		OrganizationStatus: coretenant.OrganizationStatusActive, ResolutionSource: coretenant.ResolutionSourceInternal,
 		DataPlacement: coretenant.DataPlacementShared,
 	})
@@ -190,5 +195,20 @@ func TestTestEndpointAcceptsEmptyBody(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("code = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestMailRoutesRejectNonPlatformTenant(t *testing.T) {
+	r, _ := newTestRouterOrg(t, coretenant.OrganizationTypeCustomer,
+		map[string]bool{"platform.mail.sender.read": true, "platform.mail.sender.manage": true}, nil)
+	for _, rt := range readRoutes {
+		if w := do(r, rt[0], rt[1], ""); w.Code != http.StatusForbidden {
+			t.Fatalf("%s %s = %d", rt[0], rt[1], w.Code)
+		}
+	}
+	for _, rt := range writeRoutes {
+		if w := do(r, rt[0], rt[1], rt[2]); w.Code != http.StatusForbidden {
+			t.Fatalf("%s %s = %d", rt[0], rt[1], w.Code)
+		}
 	}
 }

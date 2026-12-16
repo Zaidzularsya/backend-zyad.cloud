@@ -155,15 +155,21 @@ func (r *Repository) UpdateTransport(ctx context.Context, t Transport, newPasswo
 	if err != nil {
 		return err
 	}
+	// Hasil uji lama tidak berlaku lagi bila koneksi berubah.
+	connChanged := before.Host != t.Host || before.Port != t.Port || before.Security != t.Security ||
+		before.Username != t.Username || newPasswordEncrypted != ""
 	var after Transport
 	err = scanTransport(tx.QueryRow(ctx, `
 		UPDATE platform_mail_transports
-		SET name = $2, host = $3, port = $4, security = $5, username = $6,
+		SET last_test_at = CASE WHEN $10 THEN NULL ELSE last_test_at END,
+			last_test_status = CASE WHEN $10 THEN NULL ELSE last_test_status END,
+			last_test_error = CASE WHEN $10 THEN NULL ELSE last_test_error END,
+			name = $2, host = $3, port = $4, security = $5, username = $6,
 			password_encrypted = CASE WHEN $7 = '' THEN password_encrypted ELSE $7 END,
 			is_active = $8, updated_by = NULLIF($9, '')::uuid, updated_at = now()
 		WHERE id = $1
 		RETURNING `+transportColumns,
-		t.ID, t.Name, t.Host, t.Port, t.Security, t.Username, newPasswordEncrypted, t.IsActive, audit.ActorUserID), &after)
+		t.ID, t.Name, t.Host, t.Port, t.Security, t.Username, newPasswordEncrypted, t.IsActive, audit.ActorUserID, connChanged), &after)
 	if err != nil {
 		return err
 	}

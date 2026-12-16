@@ -247,3 +247,33 @@ func TestUpdateAndRecordUnknownIDReturnNotFound(t *testing.T) {
 		t.Fatalf("FindTransport: %v", err)
 	}
 }
+
+func TestUpdateTransportResetsLastTestOnlyWhenConnectionChanges(t *testing.T) {
+	repo, _, ctx := setup(t)
+	tr := newTransport()
+	if err := repo.CreateTransport(ctx, tr, AuditContext{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RecordTransportTest(ctx, tr.ID, "ok", "", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	// Hanya nama berubah: hasil uji dipertahankan.
+	upd := *tr
+	upd.Name = "Nama Baru"
+	if err := repo.UpdateTransport(ctx, upd, "", AuditContext{}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := repo.FindTransport(ctx, tr.ID)
+	if got.LastTestStatus != "ok" || got.LastTestAt == nil {
+		t.Fatalf("last test should be kept: %+v", got)
+	}
+	// Host berubah: hasil uji direset.
+	upd.Host = "smtp2.example.test"
+	if err := repo.UpdateTransport(ctx, upd, "", AuditContext{}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = repo.FindTransport(ctx, tr.ID)
+	if got.LastTestStatus != "" || got.LastTestError != "" || got.LastTestAt != nil {
+		t.Fatalf("last test should be reset: %+v", got)
+	}
+}

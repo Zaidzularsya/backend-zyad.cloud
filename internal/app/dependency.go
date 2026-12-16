@@ -2,11 +2,11 @@ package app
 
 import (
 	"log/slog"
-	"zyad.cloud/internal/core/notification/mailsender"
 
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/middleware"
 	notificationhandler "zyad.cloud/internal/core/notification/handler"
+	"zyad.cloud/internal/core/notification/mailsender"
 	permissionhandler "zyad.cloud/internal/core/permission/handler"
 	permissionmiddleware "zyad.cloud/internal/core/permission/middleware"
 	assethandler "zyad.cloud/internal/modules/asset/handler"

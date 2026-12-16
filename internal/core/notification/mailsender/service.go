@@ -334,6 +334,9 @@ func (s *Service) SaveSender(ctx context.Context, category string, req SenderReq
 	}
 	// Hanya satu transport yang didukung; repository menjamin ini.
 	transport := transports[0]
+	if !transport.IsActive {
+		return SenderResponse{}, errTransportRequired()
+	}
 	sd := Sender{
 		Category: cat, FromEmail: req.FromEmail, FromName: req.FromName,
 		ReplyToEmail: req.ReplyToEmail, ReplyToName: req.ReplyToName,
@@ -377,6 +380,7 @@ func (s *Service) SendTransportTest(ctx context.Context, id, to, userEmail strin
 	password := ""
 	if t.PasswordEncrypted != "" {
 		if password, err = crypto.DecryptSecret(s.secret, t.PasswordEncrypted); err != nil {
+			slog.Error("mail sender: dekripsi password transport gagal saat uji", "transport_id", t.ID)
 			s.record(ctx, t.ID, TestStatusFailed, DecryptFailedMessage)
 			return TestResult{Status: TestStatusFailed, Error: DecryptFailedMessage}, nil
 		}
@@ -385,8 +389,8 @@ func (s *Service) SendTransportTest(ctx context.Context, id, to, userEmail strin
 	from := t.Username
 	if !validEmail(from) {
 		from = ""
-		if senders, lerr := s.store.ListSenders(ctx); lerr == nil && len(senders) > 0 {
-			from = senders[0].FromEmail
+		if senders, lerr := s.store.ListSenders(ctx); lerr == nil {
+			from = firstActiveSenderEmail(senders)
 		}
 	}
 	if from == "" {
@@ -487,4 +491,16 @@ func sanitizeSMTPError(err error, password string) string {
 		text = "Gagal mengirim email uji"
 	}
 	return text
+}
+
+// firstActiveSenderEmail memilih pengirim aktif pertama menurut urutan kategori baku.
+func firstActiveSenderEmail(senders []Sender) string {
+	for _, c := range AllCategories() {
+		for _, sd := range senders {
+			if sd.Category == c && sd.IsActive {
+				return sd.FromEmail
+			}
+		}
+	}
+	return ""
 }
