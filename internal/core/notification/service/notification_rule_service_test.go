@@ -7,6 +7,7 @@ import (
 
 	coreerrors "zyad.cloud/internal/core/errors"
 	"zyad.cloud/internal/core/notification/domain"
+	notificationtemplate "zyad.cloud/internal/core/notification/template"
 )
 
 func TestNotificationRuleServiceBuildPasswordResetNotification(t *testing.T) {
@@ -224,5 +225,14 @@ func TestNotificationRuleServiceBuildsAuditedRules(t *testing.T) {
 				t.Fatal("Recipient.Email is empty")
 			}
 		})
+	}
+}
+
+func TestDefaultNotificationRulesTemplateCodesAreRegistered(t *testing.T) {
+	registry := notificationtemplate.NewVariableRegistry()
+	for eventType, rule := range defaultNotificationRules() {
+		if len(registry.Get(rule.TemplateCode)) == 0 {
+			t.Errorf("rule %q uses template code %q which is not in the variable registry", eventType, rule.TemplateCode)
+		}
 	}
 }

@@ -39,10 +39,12 @@ func TestVariableRegistryCodes(t *testing.T) {
 
 	codes := registry.Codes()
 	want := []string{
+		"auth.email_verification",
 		"auth.password_changed",
 		"auth.password_reset",
 		"crm.quotation_approved",
 		"crm.quotation_revision_requested",
+		"crm.sales_order_created",
 		"landing.activation_paid",
 		"lead.created",
 		"mikrotik.isolation_task_failed",
@@ -57,6 +59,8 @@ func TestVariableRegistryCodes(t *testing.T) {
 		"self_serve.workspace_reactivated",
 		"self_serve.workspace_suspended",
 		"social.customer_claim_invite",
+		"social.media_storage_warning",
+		"social.moderation_post_hidden",
 		"user.invitation",
 		"whatsapp.session_disconnected",
 	}
