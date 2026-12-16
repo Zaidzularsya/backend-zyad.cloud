@@ -188,6 +188,7 @@ func New(ctx context.Context) (*App, error) {
 	}
 	userService.SetNotificationPublisher(notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts))
 	userHandler := userhandler.NewUserHandler(userService, authService, permService)
+	userHandler.SetStaffGuard(userservice.NewPlatformStaffGuard(userRepo))
 	organizationResolverRepo := organizationrepo.NewAuthenticatedResolverRepository(db)
 	organizationResolver := organizationservice.NewAuthenticatedResolver(organizationResolverRepo)
 	publicHostResolverRepo := organizationrepo.NewPublicHostResolverRepository(db)

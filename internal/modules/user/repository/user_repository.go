@@ -687,6 +687,30 @@ func (r *UserRepository) ListIdentities(ctx context.Context, userID string) ([]s
 	return items, rows.Err()
 }
 
+// GlobalRoleSlugs returns the slugs of roles the user holds without organization scope.
+func (r *UserRepository) GlobalRoleSlugs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT COALESCE(r.slug, '')
+		FROM user_roles ur
+		JOIN roles r ON r.id = ur.role_id
+		WHERE ur.user_id = $1 AND ur.organization_id IS NULL
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	slugs := make([]string, 0)
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			return nil, err
+		}
+		slugs = append(slugs, slug)
+	}
+	return slugs, rows.Err()
+}
+
 func (r *UserRepository) userRoles(ctx context.Context, userID string) ([]service.UserRoleRecord, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT
