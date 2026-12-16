@@ -238,3 +238,114 @@ func (s *categorySpy) FindActiveSenderWithTransport(ctx context.Context, c Categ
 	*s.asked = c
 	return s.fakeStore.FindActiveSenderWithTransport(ctx, c)
 }
+
+// blockingStore menahan query untuk kategori tertentu sampai release ditutup
+// atau ctx selesai.
+type blockingStore struct {
+	*fakeStore
+	block   Category
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingStore) FindActiveSenderWithTransport(ctx context.Context, c Category) (Sender, Transport, error) {
+	if c == b.block {
+		select {
+		case b.entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return Sender{}, Transport{}, ctx.Err()
+		}
+	}
+	return b.fakeStore.FindActiveSenderWithTransport(ctx, c)
+}
+
+func TestResolverSlowCategoryDoesNotBlockOthers(t *testing.T) {
+	bs := &blockingStore{fakeStore: newStore(t, "ssl"), block: CategoryInfo,
+		entered: make(chan struct{}, 1), release: make(chan struct{})}
+	r := NewResolver(bs, envMailer{}, testSecret, false, WithMailerFactory(new(captured).factory))
+	// billing di-cache sebelum info mulai menggantung.
+	r.Resolve(context.Background(), CategoryBilling)
+
+	done := make(chan struct{})
+	go func() { r.Resolve(context.Background(), CategoryInfo); close(done) }()
+	<-bs.entered
+
+	finished := make(chan string, 2)
+	go func() { finished <- r.Resolve(context.Background(), CategoryBilling).Source }() // cached
+	go func() { finished <- r.Resolve(context.Background(), CategoryAccount).Source }() // cold
+	for i := 0; i < 2; i++ {
+		select {
+		case src := <-finished:
+			if src != "db" {
+				t.Fatalf("source = %s", src)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Resolve blocked by slow category")
+		}
+	}
+	close(bs.release)
+	<-done
+}
+
+func TestResolverInvalidateDuringLoadDoesNotCacheStale(t *testing.T) {
+	bs := &blockingStore{fakeStore: newStore(t, "ssl"), block: CategoryBilling,
+		entered: make(chan struct{}, 1), release: make(chan struct{})}
+	r := NewResolver(bs, envMailer{}, testSecret, false, WithMailerFactory(new(captured).factory))
+
+	done := make(chan struct{})
+	go func() { r.Resolve(context.Background(), CategoryBilling); close(done) }()
+	<-bs.entered
+	r.Invalidate()
+	close(bs.release)
+	<-done
+
+	r.Resolve(context.Background(), CategoryBilling)
+	if bs.calls != 2 {
+		t.Fatalf("stale result was cached, calls = %d", bs.calls)
+	}
+}
+
+func TestResolverQueryTimeoutFallsBackToEnv(t *testing.T) {
+	bs := &blockingStore{fakeStore: newStore(t, "ssl"), block: CategoryBilling,
+		entered: make(chan struct{}, 1), release: make(chan struct{})}
+	r := NewResolver(bs, envMailer{}, testSecret, false, WithQueryTimeout(20*time.Millisecond))
+
+	start := time.Now()
+	got := r.Resolve(context.Background(), CategoryBilling)
+	if got.Source != "env" {
+		t.Fatalf("want env, got %+v", got)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("timeout not honored")
+	}
+}
+
+func TestResolverConcurrentMixedCategories(t *testing.T) {
+	store := newStore(t, "starttls")
+	r := NewResolver(store, envMailer{}, testSecret, false, WithMailerFactory(new(syncCaptured).factory))
+	cats := AllCategories()
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if i%16 == 0 {
+				r.Invalidate()
+			}
+			r.Resolve(context.Background(), cats[i%len(cats)])
+		}(i)
+	}
+	wg.Wait()
+}
+
+type syncCaptured struct{ mu sync.Mutex }
+
+func (c *syncCaptured) factory(cfg mail.SMTPConfig) mail.Mailer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return stubMailer{cfg: cfg}
+}

@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	resolverTTL = 60 * time.Second
+	resolverTTL          = 60 * time.Second
+	resolverQueryTimeout = 3 * time.Second
 
 	// DecryptFailedMessage disimpan ke last_test_error saat password transport
 	// tidak bisa didekripsi (mis. APP_SECRET berganti).
@@ -45,6 +46,11 @@ func WithClock(now func() time.Time) ResolverOption {
 	return func(r *Resolver) { r.now = now }
 }
 
+// WithQueryTimeout mengubah batas waktu query store (default 3 detik).
+func WithQueryTimeout(d time.Duration) ResolverOption {
+	return func(r *Resolver) { r.timeout = d }
+}
+
 func WithMailerFactory(f func(mail.SMTPConfig) mail.Mailer) ResolverOption {
 	return func(r *Resolver) { r.newMailer = f }
 }
@@ -63,8 +69,11 @@ type Resolver struct {
 	now          func() time.Time
 	newMailer    func(mail.SMTPConfig) mail.Mailer
 
+	timeout time.Duration
+
 	mu    sync.Mutex
 	cache map[Category]cacheEntry
+	gen   uint64
 }
 
 func NewResolver(store resolverStore, fallback mail.Mailer, secret string, allowPrivate bool, opts ...ResolverOption) *Resolver {
@@ -76,6 +85,7 @@ func NewResolver(store resolverStore, fallback mail.Mailer, secret string, allow
 		now:          time.Now,
 		newMailer:    func(cfg mail.SMTPConfig) mail.Mailer { return mail.NewSMTPMailer(cfg) },
 		cache:        make(map[Category]cacheEntry),
+		timeout:      resolverQueryTimeout,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -84,34 +94,56 @@ func NewResolver(store resolverStore, fallback mail.Mailer, secret string, allow
 }
 
 // Invalidate membuang seluruh cache; dipanggil setelah transport/pengirim disimpan.
+// Load yang sedang berjalan saat Invalidate dipanggil tidak akan menyimpan hasilnya.
 func (r *Resolver) Invalidate() {
 	r.mu.Lock()
 	r.cache = make(map[Category]cacheEntry)
+	r.gen++
 	r.mu.Unlock()
 }
 
 // Resolve tidak pernah gagal: kondisi apa pun yang tidak bisa dipakai jatuh ke mailer env.
+// Lock hanya melindungi cache; query ke store berjalan di luar lock agar satu
+// kategori yang lambat tidak menahan kategori lain.
 func (r *Resolver) Resolve(ctx context.Context, category Category) Resolved {
 	if !category.Valid() {
 		category = CategorySupport
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
+	r.mu.Lock()
 	if e, ok := r.cache[category]; ok && r.now().Before(e.expiresAt) {
+		r.mu.Unlock()
 		return e.resolved
 	}
+	gen := r.gen
+	r.mu.Unlock()
 
-	sender, transport, err := r.store.FindActiveSenderWithTransport(ctx, category)
+	res, cacheable := r.load(ctx, category)
+	if cacheable {
+		r.mu.Lock()
+		if r.gen == gen {
+			r.cache[category] = cacheEntry{resolved: res, expiresAt: r.now().Add(resolverTTL)}
+		}
+		r.mu.Unlock()
+	}
+	return res
+}
+
+// load mengembalikan hasil dan apakah hasil itu boleh di-cache.
+func (r *Resolver) load(ctx context.Context, category Category) (Resolved, bool) {
+	qctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+
+	sender, transport, err := r.store.FindActiveSenderWithTransport(qctx, category)
 	switch {
 	case errors.Is(err, ErrNotFound):
-		return r.remember(category, r.envResolved())
+		return r.envResolved(), true
 	case err != nil:
 		slog.Error("mail sender: gagal memuat pengirim, memakai mailer env", "category", string(category), "error", err)
-		return r.envResolved()
+		return r.envResolved(), false
 	}
 	if !sender.IsActive || !transport.IsActive {
-		return r.remember(category, r.envResolved())
+		return r.envResolved(), true
 	}
 
 	password := ""
@@ -120,10 +152,12 @@ func (r *Resolver) Resolve(ctx context.Context, category Category) Resolved {
 		if err != nil {
 			slog.Error("mail sender: dekripsi password transport gagal, memakai mailer env",
 				"transport_id", transport.ID, "category", string(category))
-			if recErr := r.store.RecordTransportTest(ctx, transport.ID, "failed", DecryptFailedMessage, r.now()); recErr != nil {
+			rctx, rcancel := context.WithTimeout(ctx, r.timeout)
+			defer rcancel()
+			if recErr := r.store.RecordTransportTest(rctx, transport.ID, "failed", DecryptFailedMessage, r.now()); recErr != nil {
 				slog.Error("mail sender: gagal mencatat status transport", "transport_id", transport.ID, "error", recErr)
 			}
-			return r.remember(category, r.envResolved())
+			return r.envResolved(), true
 		}
 	}
 
@@ -143,7 +177,7 @@ func (r *Resolver) Resolve(ctx context.Context, category Category) Resolved {
 		cfg.RequireTLS = true
 	}
 
-	return r.remember(category, Resolved{
+	return Resolved{
 		Mailer:      r.newMailer(cfg),
 		From:        sender.FromEmail,
 		FromName:    sender.FromName,
@@ -151,15 +185,9 @@ func (r *Resolver) Resolve(ctx context.Context, category Category) Resolved {
 		ReplyToName: sender.ReplyToName,
 		TransportID: transport.ID,
 		Source:      SourceDB,
-	})
+	}, true
 }
 
 func (r *Resolver) envResolved() Resolved {
 	return Resolved{Mailer: r.fallback, Source: SourceEnv}
-}
-
-// remember harus dipanggil dengan r.mu terkunci.
-func (r *Resolver) remember(category Category, res Resolved) Resolved {
-	r.cache[category] = cacheEntry{resolved: res, expiresAt: r.now().Add(resolverTTL)}
-	return res
 }
