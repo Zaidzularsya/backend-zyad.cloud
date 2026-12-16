@@ -91,3 +91,30 @@ func TestTemplateRepositoryLifecycleIntegration(t *testing.T) {
 		t.Fatal("FindActiveByCodeChannelLocale() expected error after soft delete")
 	}
 }
+
+func TestTemplateRepositoryCategoryByIDIntegration(t *testing.T) {
+	db := testutil.OpenTestDatabase(t)
+	repo := NewTemplateRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	template := domain.NotificationTemplate{
+		Code: testutil.UniqueCode("category.lookup"), Name: "Category", Channel: domain.ChannelEmail, Locale: "id-ID",
+		SubjectTemplate: "S", BodyTemplate: "B", IsActive: true,
+	}
+	if err := repo.Create(ctx, &template); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	t.Cleanup(func() { _ = repo.SoftDelete(context.Background(), template.ID) })
+
+	if _, err := db.Exec(ctx, `UPDATE notification_templates SET category = 'billing' WHERE id = $1`, template.ID); err != nil {
+		t.Fatalf("set category: %v", err)
+	}
+	got, err := repo.CategoryByID(ctx, template.ID)
+	if err != nil || got != "billing" {
+		t.Fatalf("CategoryByID() = %q, %v; want billing", got, err)
+	}
+	if _, err := repo.CategoryByID(ctx, "00000000-0000-0000-0000-000000000000"); err == nil {
+		t.Fatal("CategoryByID(unknown) expected error")
+	}
+}

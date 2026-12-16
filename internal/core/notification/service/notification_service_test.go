@@ -203,8 +203,16 @@ func paymentPayload() map[string]any {
 }
 
 type fakeTemplateRepo struct {
-	template domain.NotificationTemplate
-	err      error
+	template    domain.NotificationTemplate
+	err         error
+	category    string
+	categoryErr error
+	categoryIDs []string
+}
+
+func (r *fakeTemplateRepo) CategoryByID(_ context.Context, id string) (string, error) {
+	r.categoryIDs = append(r.categoryIDs, id)
+	return r.category, r.categoryErr
 }
 
 func (r *fakeTemplateRepo) FindActiveByCodeChannelLocale(context.Context, string, domain.Channel, string) (domain.NotificationTemplate, error) {
@@ -348,4 +356,40 @@ func (r *fakeNotificationLogRepo) MarkCancelled(_ context.Context, id string, er
 	log.ErrorMessage = errorMessage
 	r.logs[id] = log
 	return nil
+}
+
+func TestDispatchLogPassesTemplateCategory(t *testing.T) {
+	cases := []struct {
+		name        string
+		category    string
+		categoryErr error
+		want        string
+	}{
+		{"billing", "billing", nil, "billing"},
+		{"empty falls back", "", nil, "support"},
+		{"error falls back", "", errors.New("db down"), "support"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeTemplateRepo{template: activePaymentTemplate(), category: tc.category, categoryErr: tc.categoryErr}
+			sender := &fakeDispatcher{channel: domain.ChannelEmail}
+			svc := NewNotificationService(repo, newFakeNotificationLogRepo(), &fakePreferenceChecker{enabled: true},
+				notificationtemplate.NewRenderer(nil), sender)
+			_, err := svc.SendByTemplate(context.Background(), domain.Notification{
+				EventID: "event-1", EventType: "payment.paid", TemplateCode: "payment.paid",
+				OrganizationID: "org-1", Channel: domain.ChannelEmail, UserID: "user-1",
+				Recipient: domain.NotificationRecipient{Type: "user", UserID: "user-1", Name: "Budi", Email: "budi@example.test"},
+				Payload:   paymentPayload(),
+			})
+			if err != nil {
+				t.Fatalf("SendByTemplate() error = %v", err)
+			}
+			if len(repo.categoryIDs) != 1 {
+				t.Fatalf("CategoryByID calls = %v, want 1", repo.categoryIDs)
+			}
+			if got := sender.messages[0].Metadata["template_category"]; got != tc.want {
+				t.Fatalf("template_category = %v, want %s", got, tc.want)
+			}
+		})
+	}
 }

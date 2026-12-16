@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -20,10 +21,12 @@ import (
 const (
 	defaultNotificationLocale      = "id-ID"
 	defaultNotificationMaxAttempts = 3
+	defaultTemplateCategory        = "support"
 )
 
 type NotificationTemplateRepository interface {
 	FindActiveByCodeChannelLocale(ctx context.Context, code string, channel domain.Channel, locale string) (domain.NotificationTemplate, error)
+	CategoryByID(ctx context.Context, templateID string) (string, error)
 }
 
 type NotificationLogRepository interface {
@@ -268,6 +271,16 @@ func (s *NotificationService) dispatchLog(ctx context.Context, log domain.Notifi
 		return domain.NotificationLog{}, mapNotificationError("NOTIFICATION_MARK_PROCESSING_FAILED", "failed to mark notification as processing", err)
 	}
 
+	metadata := map[string]any{
+		"log_id":        log.ID,
+		"event_id":      log.EventID,
+		"event_type":    log.EventType,
+		"template_code": log.TemplateCode,
+	}
+	if log.Channel == domain.ChannelEmail && log.TemplateID != "" {
+		metadata["template_category"] = s.templateCategory(ctx, log.TemplateID)
+	}
+
 	result, err := sender.Send(ctx, dispatcher.Message{
 		Channel:     log.Channel,
 		Destination: log.Destination,
@@ -280,12 +293,7 @@ func (s *NotificationService) dispatchLog(ctx context.Context, log domain.Notifi
 			Email:  log.RecipientEmailSnapshot,
 			Phone:  log.RecipientPhoneSnapshot,
 		},
-		Metadata: map[string]any{
-			"log_id":        log.ID,
-			"event_id":      log.EventID,
-			"event_type":    log.EventType,
-			"template_code": log.TemplateCode,
-		},
+		Metadata: metadata,
 	})
 	if err != nil {
 		return s.markDispatchFailed(ctx, log, err)
@@ -296,6 +304,20 @@ func (s *NotificationService) dispatchLog(ctx context.Context, log domain.Notifi
 	}
 
 	return s.findLog(ctx, log.ID)
+}
+
+// templateCategory tidak boleh menggagalkan pengiriman: kategori tak dikenal
+// atau error query jatuh ke "support".
+func (s *NotificationService) templateCategory(ctx context.Context, templateID string) string {
+	category, err := s.templateRepo.CategoryByID(ctx, templateID)
+	if err != nil {
+		slog.Warn("notification: gagal membaca kategori template, memakai support", "template_id", templateID, "error", err)
+		return defaultTemplateCategory
+	}
+	if category == "" {
+		return defaultTemplateCategory
+	}
+	return category
 }
 
 func (s *NotificationService) markDispatchFailed(ctx context.Context, log domain.NotificationLog, cause error) (domain.NotificationLog, error) {

@@ -13,6 +13,7 @@ import (
 	notificationdispatcher "zyad.cloud/internal/core/notification/dispatcher"
 	"zyad.cloud/internal/core/notification/domain"
 	notificationhandler "zyad.cloud/internal/core/notification/handler"
+	"zyad.cloud/internal/core/notification/mailsender"
 	notificationpublisher "zyad.cloud/internal/core/notification/publisher"
 	notificationrepo "zyad.cloud/internal/core/notification/repository"
 	notificationservice "zyad.cloud/internal/core/notification/service"
@@ -134,12 +135,17 @@ func New(ctx context.Context) (*App, error) {
 	preferenceRepo := notificationrepo.NewPreferenceRepository(db)
 	outboxRepo := notificationrepo.NewOutboxRepository(db)
 	preferenceService := notificationservice.NewPreferenceService(preferenceRepo)
+	mailsenderRepo := mailsender.NewRepository(db.Pool)
+	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
 	notificationService := notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,
 		preferenceRepo,
 		templateRenderer,
-		notificationdispatcher.NewEmailDispatcher(mail.NewMailerFromConfig(cfg.Mail)),
+		notificationdispatcher.NewEmailDispatcher(
+			mail.NewMailerFromConfig(cfg.Mail),
+			notificationdispatcher.WithSenderResolver(mailsenderResolver),
+		),
 		notificationdispatcher.NewWhatsAppDispatcher(NewWhatsAppNotificationClient(cfg, db, log)),
 		notificationdispatcher.NewNoopDispatcher(domain.ChannelInApp),
 		notificationdispatcher.NewNoopDispatcher(domain.ChannelDiscord),

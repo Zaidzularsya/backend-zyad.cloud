@@ -136,6 +136,18 @@ func (r *TemplateRepository) FindByID(ctx context.Context, id string) (domain.No
 	return template, nil
 }
 
+// CategoryByID mengembalikan kategori pengirim template; kosong bila kolom NULL.
+func (r *TemplateRepository) CategoryByID(ctx context.Context, templateID string) (string, error) {
+	var category *string
+	if err := r.db.QueryRow(ctx, `SELECT category FROM notification_templates WHERE id = $1`, templateID).Scan(&category); err != nil {
+		return "", err
+	}
+	if category == nil {
+		return "", nil
+	}
+	return *category, nil
+}
+
 func (r *TemplateRepository) FindActiveByCodeChannelLocale(ctx context.Context, code string, channel domain.Channel, locale string) (domain.NotificationTemplate, error) {
 	if locale == "" {
 		locale = "id-ID"

@@ -14,6 +14,7 @@ import (
 	"zyad.cloud/internal/config"
 	notificationconsumer "zyad.cloud/internal/core/notification/consumer"
 	notificationdispatcher "zyad.cloud/internal/core/notification/dispatcher"
+	"zyad.cloud/internal/core/notification/mailsender"
 	notificationrepo "zyad.cloud/internal/core/notification/repository"
 	notificationservice "zyad.cloud/internal/core/notification/service"
 	notificationtemplate "zyad.cloud/internal/core/notification/template"
@@ -267,13 +268,18 @@ func buildNotificationService(db *database.Pool, cfg config.Config, log *slog.Lo
 	logRepo := notificationrepo.NewNotificationLogRepository(db)
 	preferenceRepo := notificationrepo.NewPreferenceRepository(db)
 	renderer := notificationtemplate.NewRenderer(notificationtemplate.NewVariableRegistry())
+	mailsenderRepo := mailsender.NewRepository(db.Pool)
+	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
 
 	return notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,
 		preferenceRepo,
 		renderer,
-		notificationdispatcher.NewEmailDispatcher(mail.NewMailerFromConfig(cfg.Mail)),
+		notificationdispatcher.NewEmailDispatcher(
+			mail.NewMailerFromConfig(cfg.Mail),
+			notificationdispatcher.WithSenderResolver(mailsenderResolver),
+		),
 		notificationdispatcher.NewWhatsAppDispatcher(app.NewWhatsAppNotificationClient(cfg, db, log)),
 	)
 }
