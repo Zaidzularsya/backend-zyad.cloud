@@ -211,7 +211,7 @@ func (s *Service) ListTransports(ctx context.Context) ([]TransportResponse, erro
 }
 
 func (s *Service) CreateTransport(ctx context.Context, req TransportRequest, audit AuditContext) (TransportResponse, error) {
-	req, err := normalizeTransport(req, true)
+	req, err := normalizeTransport(req, strings.TrimSpace(req.Username) != "")
 	if err != nil {
 		return TransportResponse{}, err
 	}

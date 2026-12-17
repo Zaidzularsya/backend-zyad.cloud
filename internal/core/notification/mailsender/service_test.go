@@ -383,3 +383,26 @@ func TestCreateTransportRejectsNoneSecurityWithCredentials(t *testing.T) {
 		t.Fatalf("err = %+v", ae)
 	}
 }
+
+func TestCreateTransportNoneWithoutCredentialsOK(t *testing.T) {
+	svc, _ := newTestService(&memStore{}, &captureMailer{})
+	req := validTransportReq()
+	req.Security = "none"
+	req.Port = 25
+	req.Username = ""
+	req.Password = ""
+	if _, err := svc.CreateTransport(context.Background(), req, AuditContext{}); err != nil {
+		t.Fatalf("none without credentials rejected: %v", err)
+	}
+}
+
+func TestCreateTransportSSLWithUsernameRequiresPassword(t *testing.T) {
+	svc, _ := newTestService(&memStore{}, &captureMailer{})
+	req := validTransportReq()
+	req.Username = "user@example.test"
+	req.Password = ""
+	ae := appErr(t, func() error { _, e := svc.CreateTransport(context.Background(), req, AuditContext{}); return e }())
+	if ae.Code != "MAIL_VALIDATION_FAILED" || !strings.Contains(fmt.Sprintf("%v", ae.Data), "password") {
+		t.Fatalf("err = %+v", ae)
+	}
+}
