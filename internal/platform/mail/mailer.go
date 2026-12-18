@@ -166,8 +166,10 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 	if err := writer.Close(); err != nil {
 		return Result{}, fmt.Errorf("smtp close message: %w", err)
 	}
+	// Setelah DATA diterima server pesan sudah terkirim; kegagalan QUIT tidak boleh membuat
+	// pemanggil menganggap gagal lalu mengirim ulang.
 	if err := client.Quit(); err != nil {
-		return Result{}, fmt.Errorf("smtp quit: %w", err)
+		slog.Warn("mail: QUIT gagal setelah pesan diterima server", "error", err)
 	}
 
 	sentAt := time.Now().UTC()

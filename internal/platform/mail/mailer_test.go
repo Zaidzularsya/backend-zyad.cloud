@@ -162,7 +162,10 @@ type fakeSMTP struct {
 	done     chan struct{}
 }
 
-func startFakeSMTP(t *testing.T) *fakeSMTP {
+func startFakeSMTP(t *testing.T) *fakeSMTP { return startFakeSMTPOpts(t, false) }
+
+// startFakeSMTPOpts: dropOnQuit memutus koneksi tanpa balasan saat QUIT.
+func startFakeSMTPOpts(t *testing.T, dropOnQuit bool) *fakeSMTP {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -211,7 +214,9 @@ func startFakeSMTP(t *testing.T) *fakeSMTP {
 				inData = true
 				w("354 go")
 			case up == "QUIT":
-				w("221 bye")
+				if !dropOnQuit {
+					w("221 bye")
+				}
 				return
 			default:
 				w("250 ok")
@@ -232,6 +237,20 @@ func sendVia(t *testing.T, msg Message) *fakeSMTP {
 	}
 	<-f.done
 	return f
+}
+
+func TestSendSucceedsWhenQuitFailsAfterMessageAccepted(t *testing.T) {
+	f := startFakeSMTPOpts(t, true)
+	host, portStr, _ := net.SplitHostPort(f.addr)
+	port, _ := strconv.Atoi(portStr)
+	m := NewSMTPMailer(SMTPConfig{Host: host, Port: port, From: "noreply@example.test"})
+	if _, err := m.Send(context.Background(), Message{To: "u@example.test", Subject: "Halo", Body: "Isi"}); err != nil {
+		t.Fatalf("Send() error = %v, pesan sudah diterima server", err)
+	}
+	<-f.done
+	if f.data == "" {
+		t.Fatal("server tidak menerima DATA")
+	}
 }
 
 func TestSendUsesMessageFromAsEnvelopeAndHeader(t *testing.T) {

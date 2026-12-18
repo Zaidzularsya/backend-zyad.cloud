@@ -10122,7 +10122,7 @@ paths:
       - Receivable
       security:
       - BearerAuth: []
-      description: "Requires `invoice.send` plus `email.send` / `whatsapp.message.send`. `client_request_id` is required: the same id returns the first result without sending again. A delivery failure is logged and returned as a send with `status=failed` (HTTP 200); an unusable channel (`CHANNEL_UNAVAILABLE`, e.g. WhatsApp for an account without a CRM contact) is returned as 422 and not logged. Sender order: invoice PIC, then the acting user, then the default sender. Permission: `invoice.send`. Tenant: customer or platform organization; requires entitlement `receivable.enabled`."
+      description: "Requires `invoice.send` plus `email.send` / `whatsapp.message.send`. `client_request_id` is required: the same id returns the first result without sending again. A delivery failure is logged and returned as a send with `status=failed` (HTTP 200); an unusable channel (`CHANNEL_UNAVAILABLE`, e.g. WhatsApp for an account without a CRM contact) is returned as 422 and not logged. Sender order: invoice PIC, then the acting user, then the default sender. For the platform organization with an active \"Tagihan\" sender, email is sent from that sender and no PIC or default sender is needed (WhatsApp still needs one). Permission: `invoice.send`. Tenant: customer or platform organization; requires entitlement `receivable.enabled`."
       parameters:
       - name: id
         in: path

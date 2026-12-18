@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"zyad.cloud/internal/core/notification/mailsender"
 	coretenant "zyad.cloud/internal/core/tenant"
@@ -46,9 +47,11 @@ func (f *fakeInvoiceFallback) SendInvoiceEmail(_ context.Context, _ coretenant.S
 type fakeInvoiceMailer struct {
 	messages []mail.Message
 	err      error
+	ctxs     []context.Context
 }
 
-func (f *fakeInvoiceMailer) Send(_ context.Context, m mail.Message) (mail.Result, error) {
+func (f *fakeInvoiceMailer) Send(ctx context.Context, m mail.Message) (mail.Result, error) {
+	f.ctxs = append(f.ctxs, ctx)
 	f.messages = append(f.messages, m)
 	if f.err != nil {
 		return mail.Result{}, f.err
@@ -155,6 +158,29 @@ func TestPlatformInvoiceEmailSendsViaBillingSender(t *testing.T) {
 	if len(m.Attachments) != 1 || m.Attachments[0].Filename != "INV-1.pdf" ||
 		m.Attachments[0].ContentType != "application/pdf" || string(m.Attachments[0].Content) != "%PDF-1" {
 		t.Fatalf("attachments = %+v", m.Attachments)
+	}
+}
+
+func TestPlatformInvoiceEmailSendHasDeadline(t *testing.T) {
+	mailer := &fakeInvoiceMailer{}
+	p := platformInvoiceEmail{
+		orgs:     fakeInvoiceOrgs{org: platformOrg()},
+		senders:  &fakeBillingResolver{resolved: billingResolved(mailer, mailsender.SourceDB)},
+		fallback: &fakeInvoiceFallback{},
+	}
+	before := time.Now()
+	if _, err := p.SendInvoiceEmail(context.Background(), platformEmailScope(t), testInvoiceInput()); err != nil {
+		t.Fatal(err)
+	}
+	if len(mailer.ctxs) != 1 {
+		t.Fatalf("mailer calls = %d", len(mailer.ctxs))
+	}
+	deadline, ok := mailer.ctxs[0].Deadline()
+	if !ok {
+		t.Fatal("context ke mailer tanpa deadline")
+	}
+	if deadline.After(before.Add(8*time.Second + time.Second)) {
+		t.Fatalf("deadline terlalu jauh: %v", deadline.Sub(before))
 	}
 }
 

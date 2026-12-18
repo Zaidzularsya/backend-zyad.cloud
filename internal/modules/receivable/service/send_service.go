@@ -155,9 +155,12 @@ func (s *sendService) Send(ctx context.Context, scope coretenant.Scope, invoiceI
 	if res.unavailable != "" {
 		return domain.Send{}, &ChannelError{Reason: res.unavailable}
 	}
-	rec, err := s.record(ctx, scope, inv, channel, res, "manual", userID, in.ClientRequestID)
+	// Pencatatan lepas dari pembatalan request: pesan sudah (atau gagal) terkirim, riwayat tidak boleh hilang
+	// hanya karena klien putus, kalau tidak percobaan ulang mengirim dua kali.
+	recordCtx := context.WithoutCancel(ctx)
+	rec, err := s.record(recordCtx, scope, inv, channel, res, "manual", userID, in.ClientRequestID)
 	if err != nil && in.ClientRequestID != "" { // balapan pada client_request_id yang sama
-		if prev, findErr := s.Sends.FindByClientRequest(ctx, scope, invoiceID, in.ClientRequestID); findErr == nil {
+		if prev, findErr := s.Sends.FindByClientRequest(recordCtx, scope, invoiceID, in.ClientRequestID); findErr == nil {
 			return prev, nil
 		}
 	}
@@ -171,16 +174,17 @@ func (s *sendService) AutoSend(ctx context.Context, scope coretenant.Scope, inv 
 		return
 	}
 	sender := firstNonEmpty(inv.PICUserID, settings.DefaultSenderUserID)
+	recordCtx := context.WithoutCancel(ctx) // lihat alasan di Send
 	for _, channel := range inv.Channels {
 		// ID deterministik per invoice+kanal: pengiriman otomatis tidak tercatat dua kali.
 		requestID := fmt.Sprintf("auto-%s-%s", inv.ID, channel)
 		res := s.attempt(ctx, scope, inv, channel, SendInput{Channel: channel}, sender, requestID)
-		if _, err := s.record(ctx, scope, inv, channel, res, "auto", actorUserID, requestID); err != nil {
+		if _, err := s.record(recordCtx, scope, inv, channel, res, "auto", actorUserID, requestID); err != nil {
 			slog.WarnContext(ctx, "receivable: record auto send failed", "invoice_id", inv.ID, "channel", channel, "error", err)
 			continue
 		}
 		if !res.ok() {
-			s.notifyFailure(ctx, scope, inv, channel, res)
+			s.notifyFailure(recordCtx, scope, inv, channel, res)
 		}
 	}
 }

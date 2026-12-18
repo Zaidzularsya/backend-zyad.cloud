@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"zyad.cloud/internal/core/notification/mailsender"
 	coretenant "zyad.cloud/internal/core/tenant"
@@ -11,6 +12,11 @@ import (
 	receivableservice "zyad.cloud/internal/modules/receivable/service"
 	"zyad.cloud/internal/platform/mail"
 )
+
+// platformEmailTimeout membatasi satu sesi SMTP invoice platform. Pengiriman berjalan di dalam
+// request HTTP (termasuk checkout self-serve), jadi harus di bawah write timeout HTTP 15 detik;
+// tanpa batas, SMTP yang macet bisa menahan request sampai 60 detik dan pembeli kehilangan tautan bayar.
+const platformEmailTimeout = 8 * time.Second
 
 type billingSenderResolver interface {
 	Resolve(ctx context.Context, category mailsender.Category) mailsender.Resolved
@@ -75,7 +81,9 @@ func (p platformInvoiceEmail) SendInvoiceEmail(ctx context.Context, scope corete
 		}}
 	}
 	// Gagal kirim tidak jatuh ke mailbox: bisa terkirim ganda dan menyamarkan konfigurasi rusak.
-	result, err := resolved.Mailer.Send(ctx, msg)
+	sendCtx, cancel := context.WithTimeout(ctx, platformEmailTimeout)
+	defer cancel()
+	result, err := resolved.Mailer.Send(sendCtx, msg)
 	if err != nil {
 		return "", fmt.Errorf("platform billing email: %w", err)
 	}

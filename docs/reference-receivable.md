@@ -22,6 +22,7 @@ plan: `docs/superpowers/plans/2026-10-05-r3-s3-receivable.md`.
 - Invoice CRM lama (`crm_invoices`) dihapus; tabelnya di-drop oleh migration `000145`.
 - Kanal kirim bukan dependensi langsung: `mailbox` (`InvoiceMailer`) dan `whatsapp` (`InvoiceSender`)
   memenuhi antarmuka `EmailSender`/`WhatsAppSender` milik receivable; perakitannya di `internal/app/receivable.go`.
+  Untuk organisasi platform dengan pengirim "Tagihan" aktif, email invoice dikirim dari pengirim itu, bukan dari mailbox.
 - Kalkulator harga (`shared/pricing`) dan renderer PDF (`shared/docpdf`) dipakai bersama quotation dan invoice.
 
 ## Tabel (migration `000144`)
@@ -112,6 +113,8 @@ S -> N : receivable.invoice_send_failed\nke PIC, atau pemegang invoice.send
 - Pengirim: manual = PIC → pengguna yang menekan tombol → pengirim default; otomatis/worker = PIC → pengirim default.
   Tanpa pengirim → kiriman `failed` "Belum ada pengirim. Atur PIC atau pengirim default di Pengaturan Penagihan."
   Invoice tetap `issued`; **Retry** = kirim manual lagi (boleh pilih kanal lain).
+  Pengecualian: untuk organisasi platform dengan pengirim "Tagihan" aktif, email dikirim dari pengirim itu dan
+  PIC/pengirim default tidak diperlukan (WhatsApp tetap memerlukannya).
 - WhatsApp hanya untuk account yang terhubung ke kontak CRM (`source_type = 'crm_contact'`); selain itu
   "WhatsApp hanya tersedia untuk pelanggan yang terhubung ke kontak CRM." Percakapan dibuka dengan `CanReadAll`
   karena pengirimnya pengguna penagihan, bukan pemilik percakapan CRM.
