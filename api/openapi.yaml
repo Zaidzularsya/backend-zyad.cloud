@@ -27109,6 +27109,17 @@ components:
         payment_terms_days: {type: integer}
         default_channels: {type: array, items: {type: string}}
         default_sender_user_id: {type: string, nullable: true}
+        platform_email_sender:
+          nullable: true
+          description: Terisi bila email invoice organisasi ini dikirim lewat pengirim Tagihan platform.
+          allOf:
+            - $ref: '#/components/schemas/ReceivablePlatformEmailSender'
+    ReceivablePlatformEmailSender:
+      type: object
+      properties:
+        from_email: {type: string}
+        from_name: {type: string}
+        reply_to_email: {type: string}
     ReceivableSettingsEnvelope:
       type: object
       required: [success, message, data]

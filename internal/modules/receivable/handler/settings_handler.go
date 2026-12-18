@@ -5,6 +5,7 @@ import (
 
 	corehttp "zyad.cloud/internal/core/http"
 	permissionmiddleware "zyad.cloud/internal/core/permission/middleware"
+	coretenant "zyad.cloud/internal/core/tenant"
 	"zyad.cloud/internal/modules/receivable/domain"
 	"zyad.cloud/internal/modules/receivable/dto"
 	"zyad.cloud/internal/modules/receivable/service"
@@ -13,10 +14,32 @@ import (
 type SettingsHandler struct {
 	svc  service.SettingsService
 	perm permissionmiddleware.CombinedPermissionChecker
+	// identity opsional: identitas pengirim email platform untuk ditampilkan di pengaturan.
+	identity service.EmailIdentitySource
 }
 
-func NewSettingsHandler(svc service.SettingsService) *SettingsHandler {
-	return &SettingsHandler{svc: svc}
+type SettingsHandlerOption func(*SettingsHandler)
+
+func WithEmailIdentity(src service.EmailIdentitySource) SettingsHandlerOption {
+	return func(h *SettingsHandler) { h.identity = src }
+}
+
+func NewSettingsHandler(svc service.SettingsService, opts ...SettingsHandlerOption) *SettingsHandler {
+	h := &SettingsHandler{svc: svc}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+func (h *SettingsHandler) response(c *gin.Context, scope coretenant.Scope, s domain.Settings) dto.SettingsResponse {
+	out := dto.SettingsFromDomain(s)
+	if h.identity != nil {
+		if id, ok := h.identity.EmailIdentity(c.Request.Context(), scope); ok {
+			out.PlatformEmailSender = &dto.EmailSenderResponse{FromEmail: id.FromEmail, FromName: id.FromName, ReplyToEmail: id.ReplyToEmail}
+		}
+	}
+	return out
 }
 
 func (h *SettingsHandler) RegisterRoutes(router *gin.RouterGroup, p permissionmiddleware.CombinedPermissionChecker) {
@@ -37,7 +60,7 @@ func (h *SettingsHandler) Get(c *gin.Context) {
 		failReceivable(c, err)
 		return
 	}
-	corehttp.OK(c, "success", dto.SettingsFromDomain(s))
+	corehttp.OK(c, "success", h.response(c, scope, s))
 }
 
 func (h *SettingsHandler) Update(c *gin.Context) {
@@ -63,7 +86,7 @@ func (h *SettingsHandler) Update(c *gin.Context) {
 		failReceivable(c, err)
 		return
 	}
-	corehttp.OK(c, "success", dto.SettingsFromDomain(s))
+	corehttp.OK(c, "success", h.response(c, scope, s))
 }
 
 // Senders: pilihan pengirim default dan PIC. Pengelola pengaturan dan pembuat invoice sama-sama butuh daftar ini.

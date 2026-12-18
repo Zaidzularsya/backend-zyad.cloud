@@ -75,12 +75,12 @@ func (s *sendService) SendArrearsSummary(ctx context.Context, scope coretenant.S
 				reason = "Pelanggan belum punya email."
 			case !validEmail(to):
 				reason = "Alamat email penerima tidak valid."
-			case senderUserID == "":
+			case senderUserID == "" && s.emailRequiresSender(ctx, scope):
 				reason = reasonNoSender
 			default:
 				if _, err := s.Email.SendInvoiceEmail(ctx, scope, EmailInput{
 					SenderUserID: senderUserID, To: to, Subject: subject, BodyHTML: body, ContactID: acc.ContactID(),
-					ClientRequestID: requestID + "-email",
+					Text: subject + "\n\n" + text, ClientRequestID: requestID + "-email",
 				}); err != nil {
 					reason = s.deliveryReason(ctx, err)
 				}

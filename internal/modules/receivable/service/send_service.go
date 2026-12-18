@@ -196,6 +196,14 @@ func (s *sendService) attempt(ctx context.Context, scope coretenant.Scope, inv d
 	return attempt{unavailable: "Kanal tidak dikenal."}
 }
 
+// emailRequiresSender: true kecuali adapter email menyatakan sebaliknya lewat EmailSenderPolicy.
+func (s *sendService) emailRequiresSender(ctx context.Context, scope coretenant.Scope) bool {
+	if p, ok := s.Email.(EmailSenderPolicy); ok {
+		return p.RequiresSenderUser(ctx, scope)
+	}
+	return true
+}
+
 func (s *sendService) attemptEmail(ctx context.Context, scope coretenant.Scope, inv domain.Invoice, in SendInput, senderUserID, requestID string) attempt {
 	to := strings.TrimSpace(in.Recipient)
 	if to == "" {
@@ -212,7 +220,7 @@ func (s *sendService) attemptEmail(ctx context.Context, scope coretenant.Scope, 
 	case !validEmail(to):
 		res.unavailable = "Alamat email penerima tidak valid."
 		return res
-	case senderUserID == "":
+	case senderUserID == "" && s.emailRequiresSender(ctx, scope):
 		res.unavailable = reasonNoSender
 		return res
 	}
@@ -223,7 +231,7 @@ func (s *sendService) attemptEmail(ctx context.Context, scope coretenant.Scope, 
 	}
 	id, err := s.Email.SendInvoiceEmail(ctx, scope, EmailInput{
 		SenderUserID: senderUserID, To: to, Subject: msg.subject, BodyHTML: msg.html, ContactID: inv.Account.ContactID(),
-		ClientRequestID: requestID, Attachment: msg.attachment,
+		ClientRequestID: requestID, Text: msg.text, Attachment: msg.attachment,
 	})
 	return s.finish(ctx, inv, res, id, err)
 }

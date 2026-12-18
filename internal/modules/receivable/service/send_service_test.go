@@ -442,3 +442,69 @@ func TestWhatsAppFallbackToTextOnlyWithLink(t *testing.T) {
 		t.Fatal("FallbackToText must stay off without an invoice link")
 	}
 }
+
+// emailNoSenderPolicy: EmailSender yang menyatakan tidak menuntut pengirim (pengirim Tagihan platform).
+type emailNoSenderPolicy struct {
+	*fakeEmail
+	requires bool
+}
+
+func (p emailNoSenderPolicy) RequiresSenderUser(context.Context, coretenant.Scope) bool {
+	return p.requires
+}
+
+func noSenderHarness(t *testing.T, channels []string) *sendHarness {
+	t.Helper()
+	h := newSendHarness(t)
+	h.invoice.PICUserID = ""
+	h.invoice.Channels = channels
+	h.settings.s.DefaultSenderUserID = ""
+	return h
+}
+
+func TestSendEmailWithoutSenderWhenPolicyAllows(t *testing.T) {
+	h := noSenderHarness(t, []string{"email"})
+	h.rebuild(false)
+	h.svc = NewSendService(SendDeps{
+		Invoices: h.reader, Sends: h.sends, Settings: h.settings, Docs: h.docs, Issuers: fakeIssuer{},
+		Email: emailNoSenderPolicy{fakeEmail: h.email}, WhatsApp: h.wa, Notifier: h.notifier, Members: h.members,
+		Entitlements: fakeEntitlements{},
+	})
+	rec, err := h.svc.Send(ctx, scope, "inv-1", SendInput{Channel: "email", ClientRequestID: "r1"}, "")
+	var chErr *ChannelError
+	if errors.As(err, &chErr) || err != nil || rec.Status != "sent" {
+		t.Fatalf("rec=%+v err=%v", rec, err)
+	}
+	if len(h.email.calls) != 1 || h.email.calls[0].SenderUserID != "" {
+		t.Fatalf("calls = %+v", h.email.calls)
+	}
+	if h.email.calls[0].Text == "" || !strings.Contains(h.email.calls[0].Text, "INV-2026-0001") {
+		t.Fatalf("text = %q", h.email.calls[0].Text)
+	}
+}
+
+func TestSendEmailWithoutSenderStillRejectedByDefault(t *testing.T) {
+	h := noSenderHarness(t, []string{"email"})
+	h.rebuild(false)
+	_, err := h.svc.Send(ctx, scope, "inv-1", SendInput{Channel: "email", ClientRequestID: "r1"}, "")
+	var chErr *ChannelError
+	if !errors.As(err, &chErr) || chErr.Reason != reasonNoSender || len(h.email.calls) != 0 {
+		t.Fatalf("err = %v calls=%d", err, len(h.email.calls))
+	}
+}
+
+func TestSendWhatsAppWithoutSenderIgnoresEmailPolicy(t *testing.T) {
+	h := noSenderHarness(t, []string{"whatsapp"})
+	h.invoice.Account.SourceType, h.invoice.Account.SourceID = domain.SourceTypeCRMContact, "contact-1"
+	h.rebuild(false)
+	h.svc = NewSendService(SendDeps{
+		Invoices: h.reader, Sends: h.sends, Settings: h.settings, Docs: h.docs, Issuers: fakeIssuer{},
+		Email: emailNoSenderPolicy{fakeEmail: h.email}, WhatsApp: h.wa, Notifier: h.notifier, Members: h.members,
+		Entitlements: fakeEntitlements{},
+	})
+	_, err := h.svc.Send(ctx, scope, "inv-1", SendInput{Channel: "whatsapp", ClientRequestID: "r1"}, "")
+	var chErr *ChannelError
+	if !errors.As(err, &chErr) || chErr.Reason != reasonNoSender || len(h.wa.calls) != 0 {
+		t.Fatalf("err = %v", err)
+	}
+}

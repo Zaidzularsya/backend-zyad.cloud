@@ -104,3 +104,21 @@ func TestNotifyArrears_OneChannelFailsOtherSent(t *testing.T) {
 		t.Fatalf("status=%s err=%q wa=%+v", status, errText, h.wa.calls)
 	}
 }
+
+func TestNotifyArrears_EmailWithoutSenderWhenPolicyAllows(t *testing.T) {
+	h := newSendHarness(t)
+	invs := arrearsInvoices(h)
+	for i := range invs {
+		invs[i].Channels = []string{"email"}
+	}
+	svc := NewSendService(SendDeps{
+		Invoices: h.reader, Sends: h.sends, Settings: h.settings, Docs: h.docs, Issuers: fakeIssuer{},
+		Email: emailNoSenderPolicy{fakeEmail: h.email}, WhatsApp: h.wa, Notifier: h.notifier, Members: h.members,
+		Entitlements: fakeEntitlements{},
+	})
+	status, errText := svc.(*sendService).NotifyArrears(ctx, scope, domain.ArrearsRecording{ID: "rec-1"}, invs, "")
+	if status != domain.ArrearsNotifySent || errText != "" || len(h.email.calls) != 1 ||
+		h.email.calls[0].SenderUserID != "" || !strings.Contains(h.email.calls[0].Text, "INV-2026-0102") {
+		t.Fatalf("status=%s err=%q calls=%+v", status, errText, h.email.calls)
+	}
+}

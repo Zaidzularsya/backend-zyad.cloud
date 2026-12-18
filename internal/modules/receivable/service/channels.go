@@ -27,7 +27,9 @@ func (e *ChannelError) Is(target error) bool { return target == ErrChannelUnavai
 
 type EmailInput struct {
 	SenderUserID, To, Subject, BodyHTML, ContactID, ClientRequestID string
-	Attachment                                                      *Attachment
+	// Text: teks polos (bagian text/plain); boleh kosong.
+	Text       string
+	Attachment *Attachment
 }
 
 // WhatsAppInput dikirim dengan CanReadAll=true oleh adapter: pengirim invoice adalah
@@ -47,4 +49,17 @@ type EmailSender interface {
 
 type WhatsAppSender interface {
 	SendInvoiceWhatsApp(ctx context.Context, scope coretenant.Scope, in WhatsAppInput) (externalID, recipient string, err error)
+}
+
+// EmailSenderPolicy: implementasi opsional EmailSender. Bila ada dan RequiresSenderUser false,
+// kanal email tidak menuntut PIC/pengirim default.
+type EmailSenderPolicy interface {
+	RequiresSenderUser(ctx context.Context, scope coretenant.Scope) bool
+}
+
+type EmailIdentity struct{ FromEmail, FromName, ReplyToEmail string }
+
+// EmailIdentitySource: implementasi opsional EmailSender; dipakai Pengaturan Penagihan.
+type EmailIdentitySource interface {
+	EmailIdentity(ctx context.Context, scope coretenant.Scope) (EmailIdentity, bool)
 }
