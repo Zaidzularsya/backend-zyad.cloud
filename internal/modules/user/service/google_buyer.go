@@ -41,7 +41,7 @@ func (s *AuthService) ResolveGoogleBuyer(ctx context.Context, idToken string, me
 		return GoogleBuyer{}, coreerrors.New("AUTH_GOOGLE_EMAIL_UNVERIFIED", "google email is not verified", http.StatusUnauthorized)
 	}
 
-	user, isNewUser, err := s.resolveGoogleUser(ctx, claims, metadata, s.now().UTC())
+	user, isNewUser, _, err := s.resolveGoogleUser(ctx, claims, metadata, s.now().UTC())
 	if err != nil {
 		return GoogleBuyer{}, err
 	}

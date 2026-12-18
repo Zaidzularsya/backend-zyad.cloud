@@ -161,3 +161,38 @@ func TestRendererActionSkipsInvalidURLValues(t *testing.T) {
 		t.Fatalf("Action = %+v, want nil for non-http value", *rendered.Action)
 	}
 }
+
+func TestRendererActionUsesNextURLWhenFirstIsNotHTTP(t *testing.T) {
+	registry := &VariableRegistry{variables: map[string][]domain.NotificationVariable{
+		"test.two_urls": {
+			{Key: "app_name", Required: true},
+			{Key: "reset_url", Required: false},
+			{Key: "dashboard_url", Required: false},
+		},
+	}}
+	renderer := NewRenderer(registry)
+	tpl := domain.NotificationTemplate{
+		Code:               "test.two_urls",
+		Name:               "Two URLs",
+		Channel:            domain.ChannelEmail,
+		Locale:             "id-ID",
+		SubjectTemplate:    "Halo {{app_name}}",
+		BodyTemplate:       "Satu {{reset_url}} dua {{dashboard_url}}",
+		AvailableVariables: registry.Get("test.two_urls"),
+	}
+
+	rendered, err := renderer.Render(tpl, map[string]any{
+		"app_name":      "Zyad Cloud",
+		"reset_url":     "javascript:alert(1)",
+		"dashboard_url": "https://app.example.test/app",
+	})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if rendered.Action == nil {
+		t.Fatal("Action = nil, want the second URL variable")
+	}
+	if rendered.Action.URL != "https://app.example.test/app" || rendered.Action.Label != "Buka Zyad Cloud" {
+		t.Fatalf("Action = %+v", *rendered.Action)
+	}
+}

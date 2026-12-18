@@ -87,7 +87,10 @@ func (l *EmailLayout) Render(c EmailContent) (string, error) {
 	return b.String(), nil
 }
 
-var bodyURLPattern = regexp.MustCompile(`https?://[^\s<>"]+`)
+var (
+	bodyURLPattern     = regexp.MustCompile(`https?://[^\s<>"]+`)
+	bodyParagraphSplit = regexp.MustCompile(`\n{2,}`)
+)
 
 const bodyLinkTrimChars = ".,;:!?)"
 
@@ -101,8 +104,8 @@ func BodyToHTML(body string) htmltemplate.HTML {
 	}
 
 	var out strings.Builder
-	for _, paragraph := range regexp.MustCompile(`\n{2,}`).Split(body, -1) {
-		out.WriteString("<p>")
+	for _, paragraph := range bodyParagraphSplit.Split(body, -1) {
+		out.WriteString(`<p style="margin:0 0 16px 0;">`)
 		for i, line := range strings.Split(paragraph, "\n") {
 			if i > 0 {
 				out.WriteString("<br>")

@@ -344,17 +344,18 @@ func TestComposeMessageStripsHeaderInjection(t *testing.T) {
 }
 
 func TestComposeMessageFallsBackToPlainOnUnparsableAddress(t *testing.T) {
-	cases := map[string][2]string{
-		"bad from":     {"not an address", ""},
-		"bad reply-to": {`"Zyad" <noreply@example.test>`, "not an address"},
+	cases := map[string]struct{ from, replyTo, to string }{
+		"bad from":     {"not an address", "", "to@example.test"},
+		"bad reply-to": {`"Zyad" <noreply@example.test>`, "not an address", "to@example.test"},
+		"bad to":       {`"Zyad" <noreply@example.test>`, "", "not an address"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := composeMessage(c[0], c[1], "to@example.test", "Subj", "Halo", "<p>Halo</p>")
+			got, err := composeMessage(c.from, c.replyTo, c.to, "Subj", "Halo", "<p>Halo</p>")
 			if err != nil {
 				t.Fatalf("composeMessage() error = %v, want nil", err)
 			}
-			want := buildMessageWithReplyTo(c[0], c[1], "to@example.test", "Subj", "Halo")
+			want := buildMessageWithReplyTo(c.from, c.replyTo, c.to, "Subj", "Halo")
 			if string(got) != string(want) {
 				t.Fatalf("fallback differs:\n got %q\nwant %q", got, want)
 			}

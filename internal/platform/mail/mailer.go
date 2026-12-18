@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"net"
 	netmail "net/mail"
@@ -255,17 +256,17 @@ func composeMessage(headerFrom, headerReplyTo, to, subject, text, html string) (
 
 	from, err := netmail.ParseAddress(headerFrom)
 	if err != nil {
-		return plain()
+		return plainFallback(plain, "from")
 	}
 	recipient, err := netmail.ParseAddress(to)
 	if err != nil {
-		return plain()
+		return plainFallback(plain, "to")
 	}
 	var replyTo *netmail.Address
 	if headerReplyTo != "" {
 		replyTo, err = netmail.ParseAddress(headerReplyTo)
 		if err != nil {
-			return plain()
+			return plainFallback(plain, "reply_to")
 		}
 	}
 
@@ -287,6 +288,13 @@ func composeMessage(headerFrom, headerReplyTo, to, subject, text, html string) (
 		MessageID: messageID,
 		Date:      time.Now().UTC(),
 	})
+}
+
+// plainFallback logs why the HTML part was dropped. Only the field name is
+// logged, never the address itself.
+func plainFallback(plain func() ([]byte, error), field string) ([]byte, error) {
+	slog.Warn("mail: alamat tidak bisa di-parse untuk MIME, kirim teks", "field", field)
+	return plain()
 }
 
 func buildMessage(from, to, subject, body string) []byte {

@@ -23,7 +23,7 @@ func testBrand() EmailBrand {
 func TestBodyToHTMLParagraphsAndBreaks(t *testing.T) {
 	got := string(BodyToHTML("A\n\nB\nC"))
 	got = interTagSpace.ReplaceAllString(strings.TrimSpace(got), "><")
-	if got != "<p>A</p><p>B<br>C</p>" {
+	if got != "<p style=\"margin:0 0 16px 0;\">A</p><p style=\"margin:0 0 16px 0;\">B<br>C</p>" {
 		t.Fatalf("BodyToHTML() = %q", got)
 	}
 }

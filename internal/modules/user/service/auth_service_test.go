@@ -220,6 +220,35 @@ func TestGoogleAuthTakesOverUnverifiedPasswordAccount(t *testing.T) {
 	}
 }
 
+func TestGoogleAuthTakeOverUnverifiedQueuesWelcome(t *testing.T) {
+	repo := &fakeLoginRepository{
+		findGoogleSubjectErr: ErrGoogleIdentityNotFound,
+		googleUserByEmail: GoogleAuthUser{
+			ID:       "user-unverified",
+			Email:    "victim@example.com",
+			Username: "victim",
+			Status:   model.UserStatusActive,
+		},
+		sessionID: "session-1",
+	}
+	svc := newGoogleAutoLinkTestService(t, repo)
+	publisher := &fakeNotificationPublisher{}
+	svc.SetNotificationPublisher(publisher)
+
+	if _, err := svc.GoogleAuth(context.Background(), dto.GoogleAuthRequest{IDToken: "valid-google-token"}, LoginHistoryRecord{}); err != nil {
+		t.Fatalf("google auth: %v", err)
+	}
+	if !repo.googleTakeOverCalled {
+		t.Fatal("expected TakeOverUnverifiedForGoogle to be called")
+	}
+	if publisher.event.Type != "auth.welcome" || publisher.event.Recipient.UserID != "user-unverified" {
+		t.Fatalf("welcome not published after takeover: %+v", publisher.event)
+	}
+	if len(repo.welcomeClaims) != 1 {
+		t.Fatalf("welcome claims = %v, want exactly one", repo.welcomeClaims)
+	}
+}
+
 func TestGoogleAuthLinksVerifiedAccountAsBefore(t *testing.T) {
 	verifiedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	repo := &fakeLoginRepository{
@@ -1935,10 +1964,12 @@ func TestGoogleAuthNewUserQueuesWelcome(t *testing.T) {
 }
 
 func TestGoogleAuthExistingUserNoWelcome(t *testing.T) {
+	verifiedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	repo := &fakeLoginRepository{
 		findGoogleSubjectErr: ErrGoogleIdentityNotFound,
 		googleUserByEmail: GoogleAuthUser{
 			ID: "user-existing", Email: "victim@example.com", Username: "victim", Status: model.UserStatusActive,
+			EmailVerifiedAt: &verifiedAt,
 		},
 		sessionID: "session-1",
 	}

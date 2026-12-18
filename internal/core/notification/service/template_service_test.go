@@ -144,6 +144,9 @@ func TestPreviewTemplateReturnsHTMLForEmail(t *testing.T) {
 			t.Fatalf("HTML missing %q:\n%s", want, preview.HTML)
 		}
 	}
+	if !strings.Contains(preview.HTML, `data-role="action"`) {
+		t.Fatalf("HTML missing action button:\n%s", preview.HTML)
+	}
 	if strings.Contains(preview.HTML, "<b>Budi</b>") {
 		t.Fatalf("HTML contains unescaped body")
 	}

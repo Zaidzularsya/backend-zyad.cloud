@@ -403,6 +403,10 @@ func TestBuildTemplateLogCopiesAction(t *testing.T) {
 	if log.ActionURL != "https://app.example.test/x" || log.ActionLabel != "Buka" {
 		t.Fatalf("action = %q/%q", log.ActionURL, log.ActionLabel)
 	}
+	log = buildTemplateLog(domain.Notification{Channel: domain.ChannelWhatsApp}, domain.NotificationTemplate{}, rendered)
+	if log.ActionURL != "" || log.ActionLabel != "" {
+		t.Fatalf("whatsapp log action = %q/%q, want empty", log.ActionURL, log.ActionLabel)
+	}
 	log = buildTemplateLog(domain.Notification{Channel: domain.ChannelEmail}, domain.NotificationTemplate{}, notificationtemplate.RenderedTemplate{})
 	if log.ActionURL != "" || log.ActionLabel != "" {
 		t.Fatalf("action = %q/%q, want empty", log.ActionURL, log.ActionLabel)

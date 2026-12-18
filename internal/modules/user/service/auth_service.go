@@ -572,7 +572,7 @@ func (s *AuthService) GoogleAuth(ctx context.Context, req dto.GoogleAuthRequest,
 	}
 
 	now := s.now().UTC()
-	user, isNewUser, err := s.resolveGoogleUser(ctx, claims, metadata, now)
+	user, isNewUser, activated, err := s.resolveGoogleUser(ctx, claims, metadata, now)
 	if err != nil {
 		return dto.GoogleAuthResponse{}, err
 	}
@@ -608,6 +608,10 @@ func (s *AuthService) GoogleAuth(ctx context.Context, req dto.GoogleAuthRequest,
 	}
 	if isNewUser {
 		s.notifyUserRegistered(ctx, user.ID, req.Attribution)
+	}
+	// Taking over an unverified account is the moment its email becomes verified,
+	// so it gets the welcome email just like a brand-new user.
+	if isNewUser || activated {
 		s.queueWelcomeEmail(ctx, user.ID, user.Name, user.Email)
 	}
 	if isNewUser && intent == dto.IntentOperator && s.googleWorkspace != nil {
@@ -648,19 +652,19 @@ func (s *AuthService) resolveGoogleUser(
 	claims coreauth.GoogleIDTokenClaims,
 	metadata LoginHistoryRecord,
 	now time.Time,
-) (GoogleAuthUser, bool, error) {
+) (GoogleAuthUser, bool, bool, error) {
 	subject := strings.TrimSpace(claims.Subject)
 	email := strings.ToLower(strings.TrimSpace(claims.Email))
 	if subject == "" || email == "" {
-		return GoogleAuthUser{}, false, coreerrors.New("AUTH_GOOGLE_TOKEN_INVALID", "google id token is missing required claims", http.StatusUnauthorized)
+		return GoogleAuthUser{}, false, false, coreerrors.New("AUTH_GOOGLE_TOKEN_INVALID", "google id token is missing required claims", http.StatusUnauthorized)
 	}
 
 	user, err := s.repo.FindGoogleUserBySubject(ctx, subject)
 	if err == nil {
-		return user, false, nil
+		return user, false, false, nil
 	}
 	if !errors.Is(err, ErrGoogleIdentityNotFound) {
-		return GoogleAuthUser{}, false, coreerrors.Wrap("AUTH_GOOGLE_FAILED", "failed to authenticate with google", http.StatusInternalServerError, err)
+		return GoogleAuthUser{}, false, false, coreerrors.Wrap("AUTH_GOOGLE_FAILED", "failed to authenticate with google", http.StatusInternalServerError, err)
 	}
 
 	user, err = s.repo.FindGoogleUserByEmail(ctx, email)
@@ -676,7 +680,7 @@ func (s *AuthService) resolveGoogleUser(
 				DeviceName: metadata.DeviceName,
 				Reason:     "google_auto_link_disabled",
 			})
-			return GoogleAuthUser{}, false, coreerrors.New("AUTH_GOOGLE_EMAIL_CONFLICT", "google email is already used", http.StatusConflict)
+			return GoogleAuthUser{}, false, false, coreerrors.New("AUTH_GOOGLE_EMAIL_CONFLICT", "google email is already used", http.StatusConflict)
 		}
 		link := GoogleIdentityLink{
 			UserID:         user.ID,
@@ -690,17 +694,19 @@ func (s *AuthService) resolveGoogleUser(
 		// else with a password; linking would let that person keep access after the real
 		// owner signs in with Google, so the account is taken over instead.
 		linkFn := s.repo.LinkGoogleIdentity
+		activated := false
 		if user.EmailVerifiedAt == nil {
 			linkFn = s.repo.TakeOverUnverifiedForGoogle
+			activated = true
 		}
 		linkedUser, err := linkFn(ctx, link)
 		if err != nil {
-			return GoogleAuthUser{}, false, coreerrors.Wrap("AUTH_GOOGLE_LINK_FAILED", "failed to link google identity", http.StatusInternalServerError, err)
+			return GoogleAuthUser{}, false, false, coreerrors.Wrap("AUTH_GOOGLE_LINK_FAILED", "failed to link google identity", http.StatusInternalServerError, err)
 		}
-		return linkedUser, false, nil
+		return linkedUser, false, activated, nil
 	}
 	if !errors.Is(err, ErrGoogleEmailUserNotFound) {
-		return GoogleAuthUser{}, false, coreerrors.Wrap("AUTH_GOOGLE_FAILED", "failed to authenticate with google", http.StatusInternalServerError, err)
+		return GoogleAuthUser{}, false, false, coreerrors.Wrap("AUTH_GOOGLE_FAILED", "failed to authenticate with google", http.StatusInternalServerError, err)
 	}
 
 	if !s.googleAutoRegister {
@@ -713,7 +719,7 @@ func (s *AuthService) resolveGoogleUser(
 			DeviceName: metadata.DeviceName,
 			Reason:     "google_registration_disabled",
 		})
-		return GoogleAuthUser{}, false, coreerrors.New("AUTH_REGISTRATION_DISABLED", "google registration is disabled", http.StatusForbidden)
+		return GoogleAuthUser{}, false, false, coreerrors.New("AUTH_REGISTRATION_DISABLED", "google registration is disabled", http.StatusForbidden)
 	}
 
 	registeredUser, err := s.repo.CreateGoogleUser(ctx, GoogleUserRegistration{
@@ -730,11 +736,11 @@ func (s *AuthService) resolveGoogleUser(
 	})
 	if err != nil {
 		if errors.Is(err, ErrGoogleDefaultRoleNotFound) {
-			return GoogleAuthUser{}, false, coreerrors.Wrap("AUTH_GOOGLE_DEFAULT_ROLE_INVALID", "google default role is invalid", http.StatusInternalServerError, err)
+			return GoogleAuthUser{}, false, false, coreerrors.Wrap("AUTH_GOOGLE_DEFAULT_ROLE_INVALID", "google default role is invalid", http.StatusInternalServerError, err)
 		}
-		return GoogleAuthUser{}, false, coreerrors.Wrap("AUTH_GOOGLE_REGISTER_FAILED", "failed to register google user", http.StatusInternalServerError, err)
+		return GoogleAuthUser{}, false, false, coreerrors.Wrap("AUTH_GOOGLE_REGISTER_FAILED", "failed to register google user", http.StatusInternalServerError, err)
 	}
-	return registeredUser, true, nil
+	return registeredUser, true, false, nil
 }
 
 type loginTokenUser struct {
@@ -1219,6 +1225,8 @@ func (s *AuthService) queueWelcomeEmail(ctx context.Context, userID string, name
 	if s.notificationPublisher == nil {
 		return
 	}
+	// Keep the claim and publish together even if the client disconnects.
+	ctx = context.WithoutCancel(ctx)
 
 	claimed, err := s.repo.ClaimWelcomeEmail(ctx, userID, s.now().UTC())
 	if err != nil {

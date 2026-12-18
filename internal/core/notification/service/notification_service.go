@@ -387,7 +387,7 @@ func buildTemplateLog(notification domain.Notification, template domain.Notifica
 		Status:                 domain.LogStatusPending,
 		MaxAttempts:            defaultNotificationMaxAttempts,
 	}
-	if rendered.Action != nil {
+	if rendered.Action != nil && notification.Channel == domain.ChannelEmail {
 		log.ActionURL = rendered.Action.URL
 		log.ActionLabel = rendered.Action.Label
 	}

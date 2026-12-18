@@ -82,6 +82,9 @@ func TestPreviewTemplateResponseIncludesHTMLForEmail(t *testing.T) {
 	if !strings.Contains(resp.Data.HTML, "Budi") || !strings.Contains(resp.Data.HTML, "https://app.example.test/l/1") {
 		t.Fatalf("html = %q", resp.Data.HTML)
 	}
+	if !strings.Contains(resp.Data.HTML, `data-role="action"`) {
+		t.Fatalf("html missing action button: %q", resp.Data.HTML)
+	}
 	if resp.Data.Body == "" {
 		t.Fatalf("body empty")
 	}

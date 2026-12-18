@@ -5166,6 +5166,7 @@ paths:
                 locale:
                   type: string
                   maxLength: 20
+                  description: Saat ini diabaikan; pratinjau memakai locale template.
       responses:
         "200":
           description: Preview rendered
@@ -5175,6 +5176,12 @@ paths:
                 $ref: "#/components/schemas/NotificationTemplatePreviewEnvelope"
         "403":
           description: Missing `notification_template.preview` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Template not found
           content:
             application/json:
               schema:
