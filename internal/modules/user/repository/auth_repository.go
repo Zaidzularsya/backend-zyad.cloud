@@ -1030,6 +1030,20 @@ func (r *AuthRepository) UpdateLastLogin(ctx context.Context, userID string, at 
 	return err
 }
 
+// ClaimWelcomeEmail marks the welcome email as queued. Only the first caller
+// per user gets true, which makes the email idempotent across retries.
+func (r *AuthRepository) ClaimWelcomeEmail(ctx context.Context, userID string, at time.Time) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE users
+		SET welcome_email_queued_at = $2
+		WHERE id = $1 AND welcome_email_queued_at IS NULL AND deleted_at IS NULL
+	`, userID, at)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (r *AuthRepository) RecordLoginHistory(ctx context.Context, history service.LoginHistoryRecord) error {
 	var userID any
 	if strings.TrimSpace(history.UserID) != "" {

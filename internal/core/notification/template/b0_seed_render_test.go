@@ -76,3 +76,25 @@ func TestRendererRendersSeededB0Templates(t *testing.T) {
 		})
 	}
 }
+
+func TestRendererRendersSeededWelcomeTemplate(t *testing.T) {
+	v := func(key string) domain.NotificationVariable {
+		return domain.NotificationVariable{Key: key, Required: true}
+	}
+	tpl := domain.NotificationTemplate{
+		Code: "auth.welcome", Channel: domain.ChannelEmail, Locale: "id-ID",
+		SubjectTemplate:    "Selamat datang di {{app_name}}",
+		BodyTemplate:       "Hi {{user_name}}, akun {{app_name}} Anda sudah aktif.\n\nLangkah berikutnya: buat workspace untuk bisnis Anda, lalu tambahkan kontak pertama atau terbitkan halaman landing. Mulai dari dasbor: {{dashboard_url}}\n\nButuh bantuan? Balas email ini, tim kami akan menjawab.",
+		AvailableVariables: []domain.NotificationVariable{v("app_name"), v("user_name"), v("dashboard_url")},
+	}
+	got, err := NewRenderer(nil).Render(tpl, map[string]any{"app_name": "Zyad Cloud", "user_name": "Sari", "dashboard_url": "https://app.example.test/app"})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if got.Subject != "Selamat datang di Zyad Cloud" {
+		t.Fatalf("Subject = %q", got.Subject)
+	}
+	if got.Action == nil || got.Action.Label != "Buka Zyad Cloud" || got.Action.URL != "https://app.example.test/app" {
+		t.Fatalf("Action = %+v", got.Action)
+	}
+}

@@ -53,6 +53,11 @@ func defaultVariables() map[string][]domain.NotificationVariable {
 			{Key: "reset_url", Description: "Password reset URL", Required: true, Example: "https://app.example.test/reset"},
 			{Key: "expired_at", Description: "Reset link expiration time", Required: true, Example: "2026-06-12 10:00 WIB"},
 		},
+		"auth.welcome": {
+			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
+			{Key: "user_name", Description: "Recipient user name", Required: true, Example: "Sari"},
+			{Key: "dashboard_url", Description: "Dashboard URL", Required: true, Example: "https://app.example.test/app"},
+		},
 		"auth.password_changed": {
 			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
 			{Key: "user_name", Description: "Recipient user name", Required: true, Example: "Admin"},

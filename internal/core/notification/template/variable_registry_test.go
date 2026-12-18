@@ -42,6 +42,7 @@ func TestVariableRegistryCodes(t *testing.T) {
 		"auth.email_verification",
 		"auth.password_changed",
 		"auth.password_reset",
+		"auth.welcome",
 		"crm.quotation_approved",
 		"crm.quotation_revision_requested",
 		"crm.sales_order_created",

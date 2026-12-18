@@ -107,6 +107,12 @@ func defaultNotificationRules() map[string]NotificationRule {
 			Channel:      domain.ChannelEmail,
 			Locale:       defaultRuleLocale,
 		},
+		"auth.welcome": {
+			EventType:    "auth.welcome",
+			TemplateCode: "auth.welcome",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
 		"auth.password_changed": {
 			EventType:    "auth.password_changed",
 			TemplateCode: "auth.password_changed",

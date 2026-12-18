@@ -236,3 +236,26 @@ func TestDefaultNotificationRulesTemplateCodesAreRegistered(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationRuleServiceBuildWelcomeNotification(t *testing.T) {
+	service := NewNotificationRuleService()
+
+	notification, err := service.BuildNotification(context.Background(), NotificationEvent{
+		ID:     "event-welcome",
+		Type:   "auth.welcome",
+		UserID: "user-1",
+		Payload: map[string]any{
+			"app_name":      "Zyad Cloud",
+			"user_id":       "user-1",
+			"user_name":     "Sari",
+			"user_email":    "sari@example.test",
+			"dashboard_url": "https://app.example.test/app",
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildNotification() error = %v", err)
+	}
+	if notification.TemplateCode != "auth.welcome" || notification.Channel != domain.ChannelEmail {
+		t.Fatalf("got template %q channel %q", notification.TemplateCode, notification.Channel)
+	}
+}

@@ -37,6 +37,7 @@ var ErrGoogleDefaultRoleNotFound = errors.New("google default role not found")
 const passwordResetRequestedEvent = "auth.password_reset_requested"
 const passwordChangedEvent = "auth.password_changed"
 const emailVerificationRequestedEvent = "auth.email_verification"
+const welcomeEvent = "auth.welcome"
 
 type LoginRepository interface {
 	FindLoginUserByIdentifier(ctx context.Context, identifier string) (LoginUser, error)
@@ -69,6 +70,8 @@ type LoginRepository interface {
 	FindEmailVerificationTokenByHash(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
 	CompleteEmailVerification(ctx context.Context, tokenHash string, verifiedAt time.Time) (EmailVerificationUser, error)
 	FindEmailVerificationUserByEmail(ctx context.Context, email string) (EmailVerificationTargetUser, error)
+	// ClaimWelcomeEmail returns true only for the first caller per user.
+	ClaimWelcomeEmail(ctx context.Context, userID string, at time.Time) (bool, error)
 }
 
 type NotificationEventPublisher interface {
@@ -605,6 +608,7 @@ func (s *AuthService) GoogleAuth(ctx context.Context, req dto.GoogleAuthRequest,
 	}
 	if isNewUser {
 		s.notifyUserRegistered(ctx, user.ID, req.Attribution)
+		s.queueWelcomeEmail(ctx, user.ID, user.Name, user.Email)
 	}
 	if isNewUser && intent == dto.IntentOperator && s.googleWorkspace != nil {
 		if err := s.googleWorkspace.ProvisionGoogleWorkspace(
@@ -1208,6 +1212,55 @@ func (s *AuthService) publishPasswordChanged(ctx context.Context, userID string,
 	})
 }
 
+// queueWelcomeEmail sends the one-time welcome email. It is best-effort: the
+// claim guarantees at most one email per user, and any failure only logs a
+// warning (without the email address) so account activation never fails.
+func (s *AuthService) queueWelcomeEmail(ctx context.Context, userID string, name string, email string) {
+	if s.notificationPublisher == nil {
+		return
+	}
+
+	claimed, err := s.repo.ClaimWelcomeEmail(ctx, userID, s.now().UTC())
+	if err != nil {
+		slog.Warn("welcome email claim failed", "user_id", userID, "error", err)
+		return
+	}
+	if !claimed {
+		return
+	}
+
+	if _, err := s.notificationPublisher.Publish(ctx, notificationpublisher.Event{
+		Type:   welcomeEvent,
+		UserID: userID,
+		Recipient: notificationdomain.NotificationRecipient{
+			Type:   "user",
+			UserID: userID,
+			Name:   name,
+			Email:  email,
+		},
+		Payload: map[string]any{
+			"app_name":      firstNonEmpty(s.appName, "Zyad Cloud"),
+			"user_id":       userID,
+			"user_name":     name,
+			"user_email":    email,
+			"email":         email,
+			"dashboard_url": s.dashboardURL(),
+		},
+		Locale:      s.notificationLocale,
+		MaxAttempts: s.notificationAttempts,
+	}); err != nil {
+		slog.Warn("welcome email publish failed", "user_id", userID, "error", err)
+	}
+}
+
+func (s *AuthService) dashboardURL() string {
+	base := strings.TrimRight(strings.TrimSpace(s.frontendURL), "/")
+	if base == "" {
+		base = "http://localhost:3001"
+	}
+	return base + "/app"
+}
+
 func userCanLogin(user LoginUser) bool {
 	return user.DeletedAt == nil && user.Status.CanLogin()
 }
@@ -1392,13 +1445,15 @@ func (s *AuthService) VerifyEmail(ctx context.Context, req dto.VerifyEmailReques
 	tokenHash := coreauth.HashToken(token)
 	now := s.now().UTC()
 
-	_, err := s.repo.CompleteEmailVerification(ctx, tokenHash, now)
+	verified, err := s.repo.CompleteEmailVerification(ctx, tokenHash, now)
 	if err != nil {
 		if errors.Is(err, ErrEmailVerificationTokenNotFound) {
 			return coreerrors.New("AUTH_VERIFY_TOKEN_INVALID", "verification token is invalid or expired", http.StatusUnprocessableEntity)
 		}
 		return coreerrors.Wrap("AUTH_VERIFY_EMAIL_FAILED", "failed to verify email", http.StatusInternalServerError, err)
 	}
+
+	s.queueWelcomeEmail(ctx, verified.ID, verified.Name, verified.Email)
 
 	return nil
 }
