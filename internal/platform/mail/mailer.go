@@ -17,9 +17,12 @@ import (
 )
 
 type Message struct {
-	To       string
-	Subject  string
-	Body     string
+	To      string
+	Subject string
+	Body    string
+	// HTMLBody, when set, sends multipart/alternative with Body as the
+	// text/plain part. Empty keeps the legacy text/plain-only message.
+	HTMLBody string
 	Metadata map[string]any
 
 	// From, when set, overrides the mailer's configured sender for both the
@@ -143,11 +146,16 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 		return Result{}, fmt.Errorf("smtp recipient: %w", err)
 	}
 
+	composedMessage, err := composeMessage(headerFrom, headerReplyTo, to, message.Subject, message.Body, message.HTMLBody)
+	if err != nil {
+		return Result{}, fmt.Errorf("compose message: %w", err)
+	}
+
 	writer, err := client.Data()
 	if err != nil {
 		return Result{}, fmt.Errorf("smtp data: %w", err)
 	}
-	if _, err := writer.Write(buildMessageWithReplyTo(headerFrom, headerReplyTo, to, message.Subject, message.Body)); err != nil {
+	if _, err := writer.Write(composedMessage); err != nil {
 		_ = writer.Close()
 		return Result{}, fmt.Errorf("smtp write message: %w", err)
 	}
@@ -231,6 +239,54 @@ func dialSMTP(ctx context.Context, cfg SMTPConfig, address string) (*smtp.Client
 	}
 
 	return client, nil
+}
+
+// composeMessage builds the raw message. Without html it is the legacy
+// text/plain message, byte for byte. With html it is multipart/alternative;
+// if the addresses cannot be parsed for that path it falls back to the plain
+// message, because a broken HTML layout must never block delivery.
+func composeMessage(headerFrom, headerReplyTo, to, subject, text, html string) ([]byte, error) {
+	plain := func() ([]byte, error) {
+		return buildMessageWithReplyTo(headerFrom, headerReplyTo, to, subject, text), nil
+	}
+	if html == "" {
+		return plain()
+	}
+
+	from, err := netmail.ParseAddress(headerFrom)
+	if err != nil {
+		return plain()
+	}
+	recipient, err := netmail.ParseAddress(to)
+	if err != nil {
+		return plain()
+	}
+	var replyTo *netmail.Address
+	if headerReplyTo != "" {
+		replyTo, err = netmail.ParseAddress(headerReplyTo)
+		if err != nil {
+			return plain()
+		}
+	}
+
+	domain := ""
+	if at := strings.LastIndex(from.Address, "@"); at >= 0 {
+		domain = from.Address[at+1:]
+	}
+	messageID, err := NewMessageID(domain)
+	if err != nil {
+		return nil, err
+	}
+	return BuildMIME(MIMEMessage{
+		From:      *from,
+		ReplyTo:   replyTo,
+		To:        []netmail.Address{*recipient},
+		Subject:   subject,
+		TextBody:  text,
+		HTMLBody:  html,
+		MessageID: messageID,
+		Date:      time.Now().UTC(),
+	})
 }
 
 func buildMessage(from, to, subject, body string) []byte {

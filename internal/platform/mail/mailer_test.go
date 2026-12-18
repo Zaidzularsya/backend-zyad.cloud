@@ -2,8 +2,14 @@ package mail
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"io"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
+	netmail "net/mail"
 	"strconv"
 	"strings"
 	"testing"
@@ -285,4 +291,115 @@ func TestSendTimesOutWhenServerNeverGreets(t *testing.T) {
 			t.Fatalf("secure=%v: took %v", secure, el)
 		}
 	}
+}
+
+func TestComposeMessagePlainUnchanged(t *testing.T) {
+	from := `"Zyad" <noreply@example.test>`
+	got, err := composeMessage(from, "", "to@example.test", "Subj", "Halo", "")
+	if err != nil {
+		t.Fatalf("composeMessage() error = %v", err)
+	}
+	want := buildMessageWithReplyTo(from, "", "to@example.test", "Subj", "Halo")
+	if string(got) != string(want) {
+		t.Fatalf("plain path changed:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestComposeMessageMultipartWhenHTML(t *testing.T) {
+	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "Dukungan <support@example.test>", "to@example.test", "Subj", "Halo", "<p>Halo</p>")
+	if err != nil {
+		t.Fatalf("composeMessage() error = %v", err)
+	}
+	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("ReadMessage() error = %v", err)
+	}
+	if msg.Header.Get("Reply-To") == "" {
+		t.Fatal("Reply-To header missing")
+	}
+	if id := msg.Header.Get("Message-ID"); !strings.HasSuffix(id, "@example.test>") {
+		t.Fatalf("Message-ID = %q, want domain example.test", id)
+	}
+	text, html := readAlternativeParts(t, msg)
+	if !strings.Contains(text, "Halo") {
+		t.Fatalf("text part = %q", text)
+	}
+	if !strings.Contains(html, "<p>Halo</p>") {
+		t.Fatalf("html part = %q", html)
+	}
+}
+
+func TestComposeMessageStripsHeaderInjection(t *testing.T) {
+	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "", "to@example.test", "Subj\r\nBcc: x@example.test", "Halo", "<p>Halo</p>")
+	if err != nil {
+		t.Fatalf("composeMessage() error = %v", err)
+	}
+	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("ReadMessage() error = %v", err)
+	}
+	if got := msg.Header.Get("Bcc"); got != "" {
+		t.Fatalf("injected Bcc header = %q", got)
+	}
+}
+
+func TestComposeMessageFallsBackToPlainOnUnparsableAddress(t *testing.T) {
+	cases := map[string][2]string{
+		"bad from":     {"not an address", ""},
+		"bad reply-to": {`"Zyad" <noreply@example.test>`, "not an address"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := composeMessage(c[0], c[1], "to@example.test", "Subj", "Halo", "<p>Halo</p>")
+			if err != nil {
+				t.Fatalf("composeMessage() error = %v, want nil", err)
+			}
+			want := buildMessageWithReplyTo(c[0], c[1], "to@example.test", "Subj", "Halo")
+			if string(got) != string(want) {
+				t.Fatalf("fallback differs:\n got %q\nwant %q", got, want)
+			}
+		})
+	}
+}
+
+// readAlternativeParts returns the decoded text/plain and text/html bodies of
+// a multipart/mixed message wrapping multipart/alternative.
+func readAlternativeParts(t *testing.T, msg *netmail.Message) (text, html string) {
+	t.Helper()
+	var walk func(contentType string, body io.Reader)
+	walk = func(contentType string, body io.Reader) {
+		mediaType, params, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			t.Fatalf("ParseMediaType(%q) error = %v", contentType, err)
+		}
+		if strings.HasPrefix(mediaType, "multipart/") {
+			reader := multipart.NewReader(body, params["boundary"])
+			for {
+				part, err := reader.NextPart()
+				if err == io.EOF {
+					return
+				}
+				if err != nil {
+					t.Fatalf("NextPart() error = %v", err)
+				}
+				var partBody io.Reader = part
+				if part.Header.Get("Content-Transfer-Encoding") == "quoted-printable" {
+					partBody = quotedprintable.NewReader(part)
+				}
+				walk(part.Header.Get("Content-Type"), partBody)
+			}
+		}
+		data, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatalf("ReadAll() error = %v", err)
+		}
+		switch mediaType {
+		case "text/plain":
+			text = string(data)
+		case "text/html":
+			html = string(data)
+		}
+	}
+	walk(msg.Header.Get("Content-Type"), msg.Body)
+	return text, html
 }
