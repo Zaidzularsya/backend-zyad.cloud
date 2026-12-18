@@ -32,6 +32,7 @@ type TemplateResponse struct {
 type PreviewTemplateResponse struct {
 	Subject string         `json:"subject,omitempty"`
 	Body    string         `json:"body"`
+	HTML    string         `json:"html,omitempty"`
 	Payload map[string]any `json:"payload,omitempty"`
 }
 

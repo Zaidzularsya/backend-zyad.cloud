@@ -5133,6 +5133,58 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/notification-templates/{id}/preview:
+    post:
+      summary: Preview notification template
+      operationId: previewNotificationTemplate
+      description: >-
+        Merender template dengan `payload`. Untuk channel `email`, `html` berisi versi HTML bermerek
+        dengan layout yang sama seperti email terkirim (Reply-To mengikuti kategori template);
+        channel lain tidak mengisi `html`. Kegagalan render HTML tidak menggagalkan pratinjau
+        (`html` kosong). Permission: `notification_template.preview`.
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                payload:
+                  type: object
+                  additionalProperties: true
+                locale:
+                  type: string
+                  maxLength: 20
+      responses:
+        "200":
+          description: Preview rendered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplatePreviewEnvelope"
+        "403":
+          description: Missing `notification_template.preview` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/platform/product/features:
     get:
       summary: List billing features
@@ -27946,6 +27998,22 @@ components:
         success: {type: boolean}
         message: {type: string}
         data: {$ref: '#/components/schemas/NotificationTemplate'}
+    NotificationTemplatePreviewEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [body]
+          properties:
+            subject: {type: string}
+            body: {type: string}
+            html:
+              type: string
+              description: Hanya untuk channel email; layout yang sama dengan email terkirim. Kosong (dihilangkan) bila bukan email atau render HTML gagal.
+            payload: {type: object, additionalProperties: true}
     NotificationTemplateListEnvelope:
       type: object
       required: [success, message, data]

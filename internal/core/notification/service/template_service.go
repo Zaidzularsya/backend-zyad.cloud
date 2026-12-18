@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -28,23 +29,49 @@ type TemplateRepository interface {
 }
 
 type TemplateService struct {
-	repo      TemplateRepository
-	validator *notificationtemplate.Validator
-	renderer  *notificationtemplate.Renderer
+	repo          TemplateRepository
+	validator     *notificationtemplate.Validator
+	renderer      *notificationtemplate.Renderer
+	previewLayout *notificationtemplate.EmailLayout
+	previewReply  func(ctx context.Context, category string) string
 }
 
-func NewTemplateService(repo TemplateRepository, validator *notificationtemplate.Validator, renderer *notificationtemplate.Renderer) *TemplateService {
+// TemplateServiceOption configures optional TemplateService behaviour.
+type TemplateServiceOption func(*TemplateService)
+
+// WithTemplateEmailPreview makes PreviewTemplate also return the branded HTML
+// for email templates, using the same layout as delivered email. replyTo maps
+// the template category to the Reply-To address shown in the footer.
+func WithTemplateEmailPreview(layout *notificationtemplate.EmailLayout, replyTo func(ctx context.Context, category string) string) TemplateServiceOption {
+	return func(s *TemplateService) {
+		s.previewLayout = layout
+		s.previewReply = replyTo
+	}
+}
+
+// TemplatePreview is the preview result: the text rendering plus the optional
+// HTML version (email channel only).
+type TemplatePreview struct {
+	Rendered notificationtemplate.RenderedTemplate
+	HTML     string
+}
+
+func NewTemplateService(repo TemplateRepository, validator *notificationtemplate.Validator, renderer *notificationtemplate.Renderer, opts ...TemplateServiceOption) *TemplateService {
 	if validator == nil {
 		validator = notificationtemplate.NewValidator(nil)
 	}
 	if renderer == nil {
 		renderer = notificationtemplate.NewRenderer(nil)
 	}
-	return &TemplateService{
+	svc := &TemplateService{
 		repo:      repo,
 		validator: validator,
 		renderer:  renderer,
 	}
+	for _, opt := range opts {
+		opt(svc)
+	}
+	return svc
 }
 
 func (s *TemplateService) CreateTemplate(ctx context.Context, req dto.CreateTemplateRequest) (domain.NotificationTemplate, error) {
@@ -155,17 +182,40 @@ func (s *TemplateService) DeleteTemplate(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *TemplateService) PreviewTemplate(ctx context.Context, id string, payload map[string]any) (notificationtemplate.RenderedTemplate, error) {
+func (s *TemplateService) PreviewTemplate(ctx context.Context, id string, payload map[string]any) (TemplatePreview, error) {
 	template, err := s.GetTemplate(ctx, id)
 	if err != nil {
-		return notificationtemplate.RenderedTemplate{}, err
+		return TemplatePreview{}, err
 	}
 
 	rendered, err := s.renderer.Preview(template, payload)
 	if err != nil {
-		return notificationtemplate.RenderedTemplate{}, mapTemplateError("TEMPLATE_PREVIEW_FAILED", "failed to preview notification template", err)
+		return TemplatePreview{}, mapTemplateError("TEMPLATE_PREVIEW_FAILED", "failed to preview notification template", err)
 	}
-	return rendered, nil
+	return TemplatePreview{Rendered: rendered, HTML: s.renderEmailHTML(ctx, template, rendered)}, nil
+}
+
+// renderEmailHTML never fails the preview: on error the text preview is still
+// returned and HTML stays empty.
+func (s *TemplateService) renderEmailHTML(ctx context.Context, template domain.NotificationTemplate, rendered notificationtemplate.RenderedTemplate) string {
+	if s.previewLayout == nil || template.Channel != domain.ChannelEmail {
+		return ""
+	}
+	replyTo := ""
+	if s.previewReply != nil {
+		replyTo = s.previewReply(ctx, template.Category)
+	}
+	html, err := s.previewLayout.Render(notificationtemplate.EmailContent{
+		Subject: rendered.Subject,
+		Body:    rendered.Body,
+		Action:  rendered.Action,
+		ReplyTo: replyTo,
+	})
+	if err != nil {
+		slog.Warn("notification: render preview HTML gagal", "template_code", template.Code, "error", err)
+		return ""
+	}
+	return html
 }
 
 func (s *TemplateService) ActivateTemplate(ctx context.Context, id string) error {

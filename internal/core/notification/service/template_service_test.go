@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"zyad.cloud/internal/core/notification/domain"
 	"zyad.cloud/internal/core/notification/dto"
 	"zyad.cloud/internal/core/notification/repository"
+	notificationtemplate "zyad.cloud/internal/core/notification/template"
 )
 
 type fakeTemplateCRUDRepo struct {
@@ -90,4 +92,88 @@ var paidVars = []dto.VariableItem{
 
 func domainPaidVars() []domain.NotificationVariable {
 	return variableItemsToDomain(paidVars)
+}
+
+func previewTemplateFixture(channel domain.Channel) domain.NotificationTemplate {
+	return domain.NotificationTemplate{
+		ID: "tpl-1", Code: "lead.created", Name: "Lead", Channel: channel, Locale: "id-ID",
+		Category: "billing", SubjectTemplate: "Lead baru {{lead_name}}",
+		BodyTemplate: "Lead {{lead_name}} masuk: {{crm_url}}",
+		AvailableVariables: []domain.NotificationVariable{
+			{Key: "app_name", Required: true},
+			{Key: "lead_name", Required: true},
+			{Key: "lead_source", Required: true},
+			{Key: "crm_url", Required: true},
+		},
+	}
+}
+
+var previewPayload = map[string]any{
+	"app_name":    "Zyad",
+	"lead_name":   "<b>Budi</b>",
+	"lead_source": "landing",
+	"crm_url":     "https://app.example.test/leads/1",
+}
+
+func newPreviewLayout(t *testing.T) *notificationtemplate.EmailLayout {
+	t.Helper()
+	layout, err := notificationtemplate.NewEmailLayout(notificationtemplate.EmailBrand{AppName: "Zyad", CompanyName: "PT Contoh"})
+	if err != nil {
+		t.Fatalf("NewEmailLayout() error = %v", err)
+	}
+	return layout
+}
+
+func TestPreviewTemplateReturnsHTMLForEmail(t *testing.T) {
+	repo := &fakeTemplateCRUDRepo{stored: previewTemplateFixture(domain.ChannelEmail)}
+	var gotCategory string
+	svc := NewTemplateService(repo, nil, nil, WithTemplateEmailPreview(newPreviewLayout(t), func(_ context.Context, category string) string {
+		gotCategory = category
+		return "bantuan@example.test"
+	}))
+
+	preview, err := svc.PreviewTemplate(context.Background(), "tpl-1", previewPayload)
+	if err != nil {
+		t.Fatalf("PreviewTemplate() error = %v", err)
+	}
+	if gotCategory != "billing" {
+		t.Fatalf("replyTo category = %q, want billing", gotCategory)
+	}
+	for _, want := range []string{"&lt;b&gt;Budi&lt;/b&gt;", "https://app.example.test/leads/1", "bantuan@example.test"} {
+		if !strings.Contains(preview.HTML, want) {
+			t.Fatalf("HTML missing %q:\n%s", want, preview.HTML)
+		}
+	}
+	if strings.Contains(preview.HTML, "<b>Budi</b>") {
+		t.Fatalf("HTML contains unescaped body")
+	}
+	if preview.Rendered.Body == "" {
+		t.Fatalf("text body must still be returned")
+	}
+}
+
+func TestPreviewTemplateNoHTMLForWhatsApp(t *testing.T) {
+	repo := &fakeTemplateCRUDRepo{stored: previewTemplateFixture(domain.ChannelWhatsApp)}
+	svc := NewTemplateService(repo, nil, nil, WithTemplateEmailPreview(newPreviewLayout(t), func(context.Context, string) string { return "" }))
+
+	preview, err := svc.PreviewTemplate(context.Background(), "tpl-1", previewPayload)
+	if err != nil {
+		t.Fatalf("PreviewTemplate() error = %v", err)
+	}
+	if preview.HTML != "" {
+		t.Fatalf("HTML = %q, want empty for whatsapp", preview.HTML)
+	}
+}
+
+func TestPreviewTemplateWithoutOptionNoHTML(t *testing.T) {
+	repo := &fakeTemplateCRUDRepo{stored: previewTemplateFixture(domain.ChannelEmail)}
+	svc := NewTemplateService(repo, nil, nil)
+
+	preview, err := svc.PreviewTemplate(context.Background(), "tpl-1", previewPayload)
+	if err != nil {
+		t.Fatalf("PreviewTemplate() error = %v", err)
+	}
+	if preview.HTML != "" {
+		t.Fatalf("HTML = %q, want empty without option", preview.HTML)
+	}
 }

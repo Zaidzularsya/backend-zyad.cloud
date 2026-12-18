@@ -129,8 +129,6 @@ func New(ctx context.Context) (*App, error) {
 	templateRegistry := notificationtemplate.NewVariableRegistry()
 	templateValidator := notificationtemplate.NewValidator(templateRegistry)
 	templateRenderer := notificationtemplate.NewRenderer(templateRegistry)
-	templateService := notificationservice.NewTemplateService(templateRepo, templateValidator, templateRenderer)
-	templateHandler := notificationhandler.NewTemplateHandler(templateService, permService)
 	variableHandler := notificationhandler.NewVariableHandler(templateRegistry, permService)
 	logRepo := notificationrepo.NewNotificationLogRepository(db)
 	preferenceRepo := notificationrepo.NewPreferenceRepository(db)
@@ -144,6 +142,19 @@ func New(ctx context.Context) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build email layout: %w", err)
 	}
+	templateService := notificationservice.NewTemplateService(
+		templateRepo,
+		templateValidator,
+		templateRenderer,
+		notificationservice.WithTemplateEmailPreview(emailLayout, func(ctx context.Context, category string) string {
+			c := mailsender.Category(category)
+			if !c.Valid() {
+				c = mailsender.CategorySupport
+			}
+			return mailsenderResolver.Resolve(ctx, c).ReplyTo
+		}),
+	)
+	templateHandler := notificationhandler.NewTemplateHandler(templateService, permService)
 	notificationService := notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,

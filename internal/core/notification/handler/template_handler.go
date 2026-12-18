@@ -135,15 +135,16 @@ func (h *TemplateHandler) PreviewTemplate(c *gin.Context) {
 		return
 	}
 
-	rendered, err := h.service.PreviewTemplate(c.Request.Context(), c.Param("id"), req.Payload)
+	preview, err := h.service.PreviewTemplate(c.Request.Context(), c.Param("id"), req.Payload)
 	if err != nil {
 		corehttp.Fail(c, err)
 		return
 	}
 
 	corehttp.OK(c, "notification template preview rendered", dto.PreviewTemplateResponse{
-		Subject: rendered.Subject,
-		Body:    rendered.Body,
+		Subject: preview.Rendered.Subject,
+		Body:    preview.Rendered.Body,
+		HTML:    preview.HTML,
 		Payload: req.Payload,
 	})
 }
