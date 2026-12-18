@@ -615,6 +615,7 @@ func New(ctx context.Context) (*App, error) {
 		InvoiceQuota:       crmQuotaEnforcer,
 		ActivationInvoices: activationInvoiceChecker{activations: landingActivationRepo},
 		ManualCreation:     cfg.App.ReceivableManualCreation,
+		BillingSenders:     mailsenderResolver, Organizations: organizationrepo.NewOrganizationRepository(db),
 	})
 	// Aktivasi halaman (2C): reseller menagih klien lewat invoice receivable di organisasinya sendiri.
 	landingActivationHandler := landinghandler.NewActivationHandler(landingservice.NewActivationService(landingservice.ActivationServiceDeps{

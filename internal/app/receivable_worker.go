@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"zyad.cloud/internal/config"
+	"zyad.cloud/internal/core/notification/mailsender"
 	notificationpublisher "zyad.cloud/internal/core/notification/publisher"
 	notificationrepo "zyad.cloud/internal/core/notification/repository"
 	permissionrepo "zyad.cloud/internal/core/permission/repository"
@@ -22,6 +23,7 @@ import (
 	receivablerepo "zyad.cloud/internal/modules/receivable/repository"
 	receivableservice "zyad.cloud/internal/modules/receivable/service"
 	"zyad.cloud/internal/platform/database"
+	"zyad.cloud/internal/platform/mail"
 	"zyad.cloud/internal/shared/publiclink"
 )
 
@@ -80,6 +82,10 @@ func newWorkerReceivableBuild(cfg config.Config, db *database.Pool, log *slog.Lo
 		organizationservice.WithOrganizationTypeResolver(organizationrepo.NewOrganizationRepository(db)),
 	)
 
+	// Resolver pengirim Tagihan sendiri: worker tidak berbagi cache dengan API, jadi perubahan
+	// pengirim berlaku setelah TTL cache resolver.
+	billingSenders := mailsender.NewResolver(mailsender.NewRepository(db.Pool), mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+
 	return receivableBuild{
 		DB: db, Assets: assetSvc, Links: publiclink.NewService(publiclink.NewRepository(db), cfg.App.Secret),
 		Mailboxes: mailboxSvc, Messages: messageSvc,
@@ -90,6 +96,7 @@ func newWorkerReceivableBuild(cfg config.Config, db *database.Pool, log *slog.Lo
 		Members:      crmrepo.NewMemberRepository(db), Issuers: crmrepo.NewQuotationIssuerRepository(db),
 		AppName: cfg.App.Name, FrontendURL: cfg.App.FrontendURL, NotificationLocale: cfg.Notification.DefaultLocale,
 		ActivationInvoices: activationInvoiceChecker{activations: landingrepo.NewActivationRepository(db)},
+		BillingSenders:     billingSenders, Organizations: organizationrepo.NewOrganizationRepository(db),
 	}, nil
 }
 

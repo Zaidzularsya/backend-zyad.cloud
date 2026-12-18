@@ -7,6 +7,7 @@ import (
 
 	"zyad.cloud/internal/core/notification/mailsender"
 	coretenant "zyad.cloud/internal/core/tenant"
+	mailboxservice "zyad.cloud/internal/modules/mailbox/service"
 	organizationmodel "zyad.cloud/internal/modules/organization/model"
 	receivableservice "zyad.cloud/internal/modules/receivable/service"
 	"zyad.cloud/internal/platform/mail"
@@ -22,12 +23,14 @@ func (f fakeInvoiceOrgs) FindByID(context.Context, string) (organizationmodel.Or
 }
 
 type fakeBillingResolver struct {
-	resolved mailsender.Resolved
-	calls    int
+	resolved   mailsender.Resolved
+	calls      int
+	categories []mailsender.Category
 }
 
 func (f *fakeBillingResolver) Resolve(_ context.Context, category mailsender.Category) mailsender.Resolved {
 	f.calls++
+	f.categories = append(f.categories, category)
 	return f.resolved
 }
 
@@ -127,12 +130,16 @@ func TestPlatformInvoiceEmailEnvSourceUsesMailbox(t *testing.T) {
 func TestPlatformInvoiceEmailSendsViaBillingSender(t *testing.T) {
 	mailer := &fakeInvoiceMailer{}
 	fb := &fakeInvoiceFallback{}
+	resolver := &fakeBillingResolver{resolved: billingResolved(mailer, mailsender.SourceDB)}
 	p := platformInvoiceEmail{
 		orgs:     fakeInvoiceOrgs{org: platformOrg()},
-		senders:  &fakeBillingResolver{resolved: billingResolved(mailer, mailsender.SourceDB)},
+		senders:  resolver,
 		fallback: fb,
 	}
 	id, err := p.SendInvoiceEmail(context.Background(), platformEmailScope(t), testInvoiceInput())
+	if len(resolver.categories) != 1 || resolver.categories[0] != mailsender.CategoryBilling {
+		t.Fatalf("categories = %v", resolver.categories)
+	}
 	if err != nil || id != "billing-msg-1" {
 		t.Fatalf("id=%q err=%v", id, err)
 	}
@@ -215,8 +222,15 @@ func TestPlatformInvoiceEmailNotRequiresSenderUser(t *testing.T) {
 	}
 }
 
-var (
-	_ receivableservice.EmailSender         = platformInvoiceEmail{}
-	_ receivableservice.EmailSenderPolicy   = platformInvoiceEmail{}
-	_ receivableservice.EmailIdentitySource = platformInvoiceEmail{}
-)
+func TestReceivableEmailSenderWrapsOnlyWhenWired(t *testing.T) {
+	wired := receivableEmailSender(receivableBuild{
+		BillingSenders: &fakeBillingResolver{}, Organizations: fakeInvoiceOrgs{},
+	})
+	if _, ok := wired.(platformInvoiceEmail); !ok {
+		t.Fatalf("wired = %T, want platformInvoiceEmail", wired)
+	}
+	plain := receivableEmailSender(receivableBuild{})
+	if _, ok := plain.(*mailboxservice.InvoiceMailer); !ok {
+		t.Fatalf("plain = %T, want *InvoiceMailer", plain)
+	}
+}
