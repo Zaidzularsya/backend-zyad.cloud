@@ -33,6 +33,9 @@ type Message struct {
 	// ReplyTo, when set, adds a Reply-To header. ReplyToName is its display name.
 	ReplyTo     string
 	ReplyToName string
+
+	// Attachments, when set, sends multipart/mixed with the files attached.
+	Attachments []Attachment
 }
 
 type Result struct {
@@ -147,7 +150,7 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 		return Result{}, fmt.Errorf("smtp recipient: %w", err)
 	}
 
-	composedMessage, err := composeMessage(headerFrom, headerReplyTo, to, message.Subject, message.Body, message.HTMLBody)
+	composedMessage, err := composeMessage(headerFrom, headerReplyTo, to, message.Subject, message.Body, message.HTMLBody, message.Attachments)
 	if err != nil {
 		return Result{}, fmt.Errorf("compose message: %w", err)
 	}
@@ -245,28 +248,37 @@ func dialSMTP(ctx context.Context, cfg SMTPConfig, address string) (*smtp.Client
 // composeMessage builds the raw message. Without html it is the legacy
 // text/plain message, byte for byte. With html it is multipart/alternative;
 // if the addresses cannot be parsed for that path it falls back to the plain
-// message, because a broken HTML layout must never block delivery.
-func composeMessage(headerFrom, headerReplyTo, to, subject, text, html string) ([]byte, error) {
+// message, because a broken HTML layout must never block delivery. With
+// attachments there is no fallback: an unparsable address is an error, so the
+// recipient never gets a message that silently lacks its attachment.
+func composeMessage(headerFrom, headerReplyTo, to, subject, text, html string, attachments []Attachment) ([]byte, error) {
 	plain := func() ([]byte, error) {
 		return buildMessageWithReplyTo(headerFrom, headerReplyTo, to, subject, text), nil
 	}
-	if html == "" {
+	if html == "" && len(attachments) == 0 {
 		return plain()
+	}
+	hasAttachments := len(attachments) > 0
+	invalid := func(field string) ([]byte, error) {
+		if hasAttachments {
+			return nil, fmt.Errorf("mail: alamat %s tidak valid untuk lampiran", field)
+		}
+		return plainFallback(plain, field)
 	}
 
 	from, err := netmail.ParseAddress(headerFrom)
 	if err != nil {
-		return plainFallback(plain, "from")
+		return invalid("from")
 	}
 	recipient, err := netmail.ParseAddress(to)
 	if err != nil {
-		return plainFallback(plain, "to")
+		return invalid("to")
 	}
 	var replyTo *netmail.Address
 	if headerReplyTo != "" {
 		replyTo, err = netmail.ParseAddress(headerReplyTo)
 		if err != nil {
-			return plainFallback(plain, "reply_to")
+			return invalid("reply_to")
 		}
 	}
 
@@ -279,14 +291,15 @@ func composeMessage(headerFrom, headerReplyTo, to, subject, text, html string) (
 		return nil, err
 	}
 	return BuildMIME(MIMEMessage{
-		From:      *from,
-		ReplyTo:   replyTo,
-		To:        []netmail.Address{*recipient},
-		Subject:   subject,
-		TextBody:  text,
-		HTMLBody:  html,
-		MessageID: messageID,
-		Date:      time.Now().UTC(),
+		From:        *from,
+		ReplyTo:     replyTo,
+		To:          []netmail.Address{*recipient},
+		Subject:     subject,
+		TextBody:    text,
+		HTMLBody:    html,
+		Attachments: attachments,
+		MessageID:   messageID,
+		Date:        time.Now().UTC(),
 	})
 }
 

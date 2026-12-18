@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -295,7 +296,7 @@ func TestSendTimesOutWhenServerNeverGreets(t *testing.T) {
 
 func TestComposeMessagePlainUnchanged(t *testing.T) {
 	from := `"Zyad" <noreply@example.test>`
-	got, err := composeMessage(from, "", "to@example.test", "Subj", "Halo", "")
+	got, err := composeMessage(from, "", "to@example.test", "Subj", "Halo", "", nil)
 	if err != nil {
 		t.Fatalf("composeMessage() error = %v", err)
 	}
@@ -306,7 +307,7 @@ func TestComposeMessagePlainUnchanged(t *testing.T) {
 }
 
 func TestComposeMessageMultipartWhenHTML(t *testing.T) {
-	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "Dukungan <support@example.test>", "to@example.test", "Subj", "Halo", "<p>Halo</p>")
+	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "Dukungan <support@example.test>", "to@example.test", "Subj", "Halo", "<p>Halo</p>", nil)
 	if err != nil {
 		t.Fatalf("composeMessage() error = %v", err)
 	}
@@ -330,7 +331,7 @@ func TestComposeMessageMultipartWhenHTML(t *testing.T) {
 }
 
 func TestComposeMessageStripsHeaderInjection(t *testing.T) {
-	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "", "to@example.test", "Subj\r\nBcc: x@example.test", "Halo", "<p>Halo</p>")
+	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "", "to@example.test", "Subj\r\nBcc: x@example.test", "Halo", "<p>Halo</p>", nil)
 	if err != nil {
 		t.Fatalf("composeMessage() error = %v", err)
 	}
@@ -351,7 +352,7 @@ func TestComposeMessageFallsBackToPlainOnUnparsableAddress(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := composeMessage(c.from, c.replyTo, c.to, "Subj", "Halo", "<p>Halo</p>")
+			got, err := composeMessage(c.from, c.replyTo, c.to, "Subj", "Halo", "<p>Halo</p>", nil)
 			if err != nil {
 				t.Fatalf("composeMessage() error = %v, want nil", err)
 			}
@@ -403,4 +404,69 @@ func readAlternativeParts(t *testing.T, msg *netmail.Message) (text, html string
 	}
 	walk(msg.Header.Get("Content-Type"), msg.Body)
 	return text, html
+}
+
+func TestComposeMessageWithAttachmentOnlyIsMultipart(t *testing.T) {
+	content := []byte("%PDF-1.4 test")
+	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "", "to@example.test", "Subj", "Halo", "",
+		[]Attachment{{Filename: "invoice.pdf", ContentType: "application/pdf", Content: content}})
+	if err != nil {
+		t.Fatalf("composeMessage() error = %v", err)
+	}
+	s := string(raw)
+	for _, want := range []string{
+		"multipart/mixed",
+		`filename=invoice.pdf`,
+		"application/pdf",
+		base64.StdEncoding.EncodeToString(content),
+		"text/plain",
+		"Halo",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("output missing %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestComposeMessageWithHTMLAndAttachment(t *testing.T) {
+	raw, err := composeMessage(`"Zyad" <noreply@example.test>`, "Dukungan <support@example.test>", "to@example.test", "Subj", "Halo", "<p>Halo</p>",
+		[]Attachment{{Filename: "invoice.pdf", ContentType: "application/pdf", Content: []byte("%PDF-1.4 test")}})
+	if err != nil {
+		t.Fatalf("composeMessage() error = %v", err)
+	}
+	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("ReadMessage() error = %v", err)
+	}
+	if msg.Header.Get("Reply-To") == "" {
+		t.Fatal("Reply-To header missing")
+	}
+	s := string(raw)
+	for _, want := range []string{"multipart/mixed", "multipart/alternative", "text/html", "invoice.pdf"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("output missing %q", want)
+		}
+	}
+}
+
+func TestComposeMessageAttachmentUnparsableAddressErrors(t *testing.T) {
+	cases := map[string]struct{ from, replyTo, to string }{
+		"bad from":     {"bad-from-value", "", "to@example.test"},
+		"bad reply-to": {`"Zyad" <noreply@example.test>`, "bad-reply-value", "to@example.test"},
+		"bad to":       {`"Zyad" <noreply@example.test>`, "", "bad-to-value"},
+	}
+	attachments := []Attachment{{Filename: "invoice.pdf", ContentType: "application/pdf", Content: []byte("x")}}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := composeMessage(c.from, c.replyTo, c.to, "Subj", "Halo", "", attachments)
+			if err == nil {
+				t.Fatal("composeMessage() error = nil, want error")
+			}
+			for _, raw := range []string{"bad-from-value", "bad-reply-value", "bad-to-value"} {
+				if strings.Contains(err.Error(), raw) {
+					t.Fatalf("error leaks address %q: %v", raw, err)
+				}
+			}
+		})
+	}
 }
