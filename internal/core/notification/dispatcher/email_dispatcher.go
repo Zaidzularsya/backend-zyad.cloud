@@ -3,11 +3,13 @@ package dispatcher
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"zyad.cloud/internal/core/notification/domain"
 	"zyad.cloud/internal/core/notification/mailsender"
+	notificationtemplate "zyad.cloud/internal/core/notification/template"
 	"zyad.cloud/internal/platform/mail"
 )
 
@@ -24,9 +26,29 @@ func WithSenderResolver(r SenderResolver) EmailDispatcherOption {
 	return func(d *EmailDispatcher) { d.resolver = r }
 }
 
+// emailRenderer membungkus layout HTML agar dispatcher bisa diuji tanpa layout asli.
+type emailRenderer interface {
+	Render(notificationtemplate.EmailContent) (string, error)
+}
+
+// WithEmailLayout mengaktifkan bagian HTML pada email. Tanpa opsi ini email
+// dikirim teks saja seperti sebelumnya.
+func WithEmailLayout(l *notificationtemplate.EmailLayout) EmailDispatcherOption {
+	return func(d *EmailDispatcher) {
+		if l != nil {
+			d.layout = l
+		}
+	}
+}
+
+func withRenderer(r emailRenderer) EmailDispatcherOption {
+	return func(d *EmailDispatcher) { d.layout = r }
+}
+
 type EmailDispatcher struct {
 	mailer   mail.Mailer
 	resolver SenderResolver
+	layout   emailRenderer
 	now      func() time.Time
 }
 
@@ -73,6 +95,20 @@ func (d *EmailDispatcher) Send(ctx context.Context, message Message) (ProviderRe
 		}
 		out.From, out.FromName = r.From, r.FromName
 		out.ReplyTo, out.ReplyToName = r.ReplyTo, r.ReplyToName
+	}
+	if d.layout != nil {
+		content := notificationtemplate.EmailContent{Subject: message.Subject, Body: message.Body, ReplyTo: out.ReplyTo}
+		if url, _ := message.Metadata["action_url"].(string); url != "" {
+			label, _ := message.Metadata["action_label"].(string)
+			content.Action = &notificationtemplate.EmailAction{URL: url, Label: label}
+		}
+		html, err := d.layout.Render(content)
+		if err != nil {
+			code, _ := message.Metadata["template_code"].(string)
+			slog.Warn("notification: render email HTML gagal, kirim teks", "template_code", code, "error", err)
+		} else {
+			out.HTMLBody = html
+		}
 	}
 	if mailer == nil {
 		return ProviderResult{}, fmt.Errorf("%w: mailer is required", ErrProviderFailed)

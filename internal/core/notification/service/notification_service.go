@@ -280,6 +280,10 @@ func (s *NotificationService) dispatchLog(ctx context.Context, log domain.Notifi
 	if log.Channel == domain.ChannelEmail && log.TemplateID != "" {
 		metadata["template_category"] = s.templateCategory(ctx, log.TemplateID)
 	}
+	if log.Channel == domain.ChannelEmail && log.ActionURL != "" {
+		metadata["action_url"] = log.ActionURL
+		metadata["action_label"] = log.ActionLabel
+	}
 
 	result, err := sender.Send(ctx, dispatcher.Message{
 		Channel:     log.Channel,
@@ -364,7 +368,7 @@ func (s *NotificationService) findLog(ctx context.Context, id string) (domain.No
 
 func buildTemplateLog(notification domain.Notification, template domain.NotificationTemplate, rendered notificationtemplate.RenderedTemplate) domain.NotificationLog {
 	recipientUserID := firstNonEmpty(notification.Recipient.UserID, notification.UserID)
-	return domain.NotificationLog{
+	log := domain.NotificationLog{
 		EventID:                notification.EventID,
 		EventType:              notification.EventType,
 		TemplateID:             template.ID,
@@ -383,6 +387,11 @@ func buildTemplateLog(notification domain.Notification, template domain.Notifica
 		Status:                 domain.LogStatusPending,
 		MaxAttempts:            defaultNotificationMaxAttempts,
 	}
+	if rendered.Action != nil {
+		log.ActionURL = rendered.Action.URL
+		log.ActionLabel = rendered.Action.Label
+	}
+	return log
 }
 
 func validateNotification(notification domain.Notification) error {

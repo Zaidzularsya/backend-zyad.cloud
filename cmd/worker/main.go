@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -49,7 +50,11 @@ func main() {
 	}
 	defer db.Close()
 
-	notificationService := buildNotificationService(db, cfg, log)
+	notificationService, err := buildNotificationService(db, cfg, log)
+	if err != nil {
+		log.Error("failed to build notification service", "error", err)
+		os.Exit(1)
+	}
 	worker := buildNotificationWorker(db, notificationService, log)
 
 	batchSize := cfg.Notification.WorkerBatchSize
@@ -263,13 +268,18 @@ func buildNotificationWorker(db *database.Pool, notificationService *notificatio
 	return worker
 }
 
-func buildNotificationService(db *database.Pool, cfg config.Config, log *slog.Logger) *notificationservice.NotificationService {
+func buildNotificationService(db *database.Pool, cfg config.Config, log *slog.Logger) (*notificationservice.NotificationService, error) {
 	templateRepo := notificationrepo.NewTemplateRepository(db)
 	logRepo := notificationrepo.NewNotificationLogRepository(db)
 	preferenceRepo := notificationrepo.NewPreferenceRepository(db)
 	renderer := notificationtemplate.NewRenderer(notificationtemplate.NewVariableRegistry())
 	mailsenderRepo := mailsender.NewRepository(db.Pool)
 	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+
+	emailLayout, err := notificationtemplate.NewEmailLayout(app.EmailBrandFromConfig(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("build email layout: %w", err)
+	}
 
 	return notificationservice.NewNotificationService(
 		templateRepo,
@@ -279,9 +289,10 @@ func buildNotificationService(db *database.Pool, cfg config.Config, log *slog.Lo
 		notificationdispatcher.NewEmailDispatcher(
 			mail.NewMailerFromConfig(cfg.Mail),
 			notificationdispatcher.WithSenderResolver(mailsenderResolver),
+			notificationdispatcher.WithEmailLayout(emailLayout),
 		),
 		notificationdispatcher.NewWhatsAppDispatcher(app.NewWhatsAppNotificationClient(cfg, db, log)),
-	)
+	), nil
 }
 
 func runBatch(

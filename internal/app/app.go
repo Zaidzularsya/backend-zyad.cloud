@@ -140,6 +140,10 @@ func New(ctx context.Context) (*App, error) {
 	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
 	// Resolver yang sama dipakai dispatcher dan service agar simpan pengaturan meng-invalidasi cache proses ini.
 	mailsenderService := mailsender.NewService(mailsenderRepo, mailsenderResolver, cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+	emailLayout, err := notificationtemplate.NewEmailLayout(EmailBrandFromConfig(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("build email layout: %w", err)
+	}
 	notificationService := notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,
@@ -148,6 +152,7 @@ func New(ctx context.Context) (*App, error) {
 		notificationdispatcher.NewEmailDispatcher(
 			mail.NewMailerFromConfig(cfg.Mail),
 			notificationdispatcher.WithSenderResolver(mailsenderResolver),
+			notificationdispatcher.WithEmailLayout(emailLayout),
 		),
 		notificationdispatcher.NewWhatsAppDispatcher(NewWhatsAppNotificationClient(cfg, db, log)),
 		notificationdispatcher.NewNoopDispatcher(domain.ChannelInApp),

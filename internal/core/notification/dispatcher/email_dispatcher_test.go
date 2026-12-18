@@ -3,11 +3,13 @@ package dispatcher
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"zyad.cloud/internal/core/notification/domain"
 	"zyad.cloud/internal/core/notification/mailsender"
+	notificationtemplate "zyad.cloud/internal/core/notification/template"
 	"zyad.cloud/internal/platform/mail"
 )
 
@@ -171,5 +173,108 @@ func TestEmailDispatcherRecordsSenderMetadata(t *testing.T) {
 		if raw["accepted"] != true {
 			t.Fatalf("original raw keys lost: %#v", raw)
 		}
+	}
+}
+
+type failingRenderer struct{}
+
+func (failingRenderer) Render(notificationtemplate.EmailContent) (string, error) {
+	return "", errors.New("render boom")
+}
+
+func newTestLayout(t *testing.T) *notificationtemplate.EmailLayout {
+	t.Helper()
+	layout, err := notificationtemplate.NewEmailLayout(notificationtemplate.EmailBrand{AppName: "Zyad Cloud", CompanyName: "PT Contoh"})
+	if err != nil {
+		t.Fatalf("NewEmailLayout() error = %v", err)
+	}
+	return layout
+}
+
+func actionMessage() Message {
+	return Message{
+		Destination: "user@example.test",
+		Subject:     "Reset",
+		Body:        "Buka tautan berikut",
+		Metadata: map[string]any{
+			"template_category": "account",
+			"action_url":        "https://app.example.test/reset",
+			"action_label":      "Atur ulang kata sandi",
+		},
+	}
+}
+
+func TestEmailDispatcherRendersHTMLWithLayout(t *testing.T) {
+	mailer := &fakeMailer{}
+	resolver := &fakeSenderResolver{byCategory: map[mailsender.Category]mailsender.Resolved{
+		mailsender.CategoryAccount: {Mailer: mailer, From: "acc@example.test", ReplyTo: "bantuan@example.test", Source: mailsender.SourceDB},
+	}}
+	d := NewEmailDispatcher(nil, WithSenderResolver(resolver), WithEmailLayout(newTestLayout(t)))
+
+	if _, err := d.Send(context.Background(), actionMessage()); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	html := mailer.message.HTMLBody
+	if !strings.Contains(html, `data-role="action"`) || !strings.Contains(html, "https://app.example.test/reset") || !strings.Contains(html, "Atur ulang kata sandi") {
+		t.Fatalf("HTMLBody missing action button: %s", html)
+	}
+	if !strings.Contains(html, "bantuan@example.test") {
+		t.Fatalf("HTMLBody missing reply-to line: %s", html)
+	}
+	if mailer.message.Body != "Buka tautan berikut" {
+		t.Fatalf("Body = %q, want original text", mailer.message.Body)
+	}
+}
+
+func TestEmailDispatcherWithoutLayoutSendsTextOnly(t *testing.T) {
+	mailer := &fakeMailer{}
+	d := NewEmailDispatcher(mailer)
+	if _, err := d.Send(context.Background(), actionMessage()); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if mailer.message.HTMLBody != "" {
+		t.Fatalf("HTMLBody = %q, want empty", mailer.message.HTMLBody)
+	}
+}
+
+func TestEmailDispatcherOldLogWithoutAction(t *testing.T) {
+	mailer := &fakeMailer{}
+	d := NewEmailDispatcher(mailer, WithEmailLayout(newTestLayout(t)))
+	msg := actionMessage()
+	msg.Metadata = map[string]any{"template_code": "auth.password_reset"}
+	if _, err := d.Send(context.Background(), msg); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if mailer.message.HTMLBody == "" {
+		t.Fatal("HTMLBody empty, want HTML without button")
+	}
+	if strings.Contains(mailer.message.HTMLBody, `data-role="action"`) {
+		t.Fatalf("HTMLBody has action button: %s", mailer.message.HTMLBody)
+	}
+}
+
+func TestEmailDispatcherFallbackEnvNoReplyLine(t *testing.T) {
+	mailer := &fakeMailer{}
+	resolver := &fakeSenderResolver{byCategory: map[mailsender.Category]mailsender.Resolved{
+		mailsender.CategoryAccount: {Mailer: mailer, From: "env@example.test", ReplyTo: "", Source: mailsender.SourceEnv},
+	}}
+	d := NewEmailDispatcher(nil, WithSenderResolver(resolver), WithEmailLayout(newTestLayout(t)))
+	if _, err := d.Send(context.Background(), actionMessage()); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if mailer.message.HTMLBody == "" || strings.Contains(mailer.message.HTMLBody, "Balas email ini") {
+		t.Fatalf("unexpected HTMLBody: %s", mailer.message.HTMLBody)
+	}
+}
+
+func TestEmailDispatcherLayoutErrorFallsBackToText(t *testing.T) {
+	mailer := &fakeMailer{}
+	d := NewEmailDispatcher(mailer)
+	withRenderer(failingRenderer{})(d)
+	if _, err := d.Send(context.Background(), actionMessage()); err != nil {
+		t.Fatalf("Send() error = %v, want nil", err)
+	}
+	if mailer.message.HTMLBody != "" || mailer.message.Body != "Buka tautan berikut" {
+		t.Fatalf("message = %+v, want text only", mailer.message)
 	}
 }

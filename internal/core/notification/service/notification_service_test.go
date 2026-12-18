@@ -393,3 +393,53 @@ func TestDispatchLogPassesTemplateCategory(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildTemplateLogCopiesAction(t *testing.T) {
+	rendered := notificationtemplate.RenderedTemplate{
+		Subject: "S", Body: "B",
+		Action: &notificationtemplate.EmailAction{URL: "https://app.example.test/x", Label: "Buka"},
+	}
+	log := buildTemplateLog(domain.Notification{Channel: domain.ChannelEmail}, domain.NotificationTemplate{}, rendered)
+	if log.ActionURL != "https://app.example.test/x" || log.ActionLabel != "Buka" {
+		t.Fatalf("action = %q/%q", log.ActionURL, log.ActionLabel)
+	}
+	log = buildTemplateLog(domain.Notification{Channel: domain.ChannelEmail}, domain.NotificationTemplate{}, notificationtemplate.RenderedTemplate{})
+	if log.ActionURL != "" || log.ActionLabel != "" {
+		t.Fatalf("action = %q/%q, want empty", log.ActionURL, log.ActionLabel)
+	}
+}
+
+func TestDispatchLogPassesActionMetadata(t *testing.T) {
+	cases := []struct {
+		name     string
+		url, lbl string
+		wantKeys bool
+	}{
+		{"with action", "https://app.example.test/x", "Buka", true},
+		{"without action", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeDispatcher{channel: domain.ChannelEmail}
+			logRepo := newFakeNotificationLogRepo()
+			svc := NewNotificationService(&fakeTemplateRepo{template: activePaymentTemplate()}, logRepo, &fakePreferenceChecker{enabled: true},
+				notificationtemplate.NewRenderer(nil), sender)
+			logRepo.logs["log-a"] = domain.NotificationLog{
+				ID: "log-a", Channel: domain.ChannelEmail, Destination: "budi@example.test", Subject: "S", Body: "B",
+				Status: domain.LogStatusPending, ActionURL: tc.url, ActionLabel: tc.lbl,
+			}
+			if _, err := svc.dispatchLog(context.Background(), logRepo.logs["log-a"]); err != nil {
+				t.Fatalf("dispatchLog() error = %v", err)
+			}
+			md := sender.messages[0].Metadata
+			_, hasURL := md["action_url"]
+			_, hasLabel := md["action_label"]
+			if hasURL != tc.wantKeys || hasLabel != tc.wantKeys {
+				t.Fatalf("metadata = %v, wantKeys %v", md, tc.wantKeys)
+			}
+			if tc.wantKeys && (md["action_url"] != tc.url || md["action_label"] != tc.lbl) {
+				t.Fatalf("metadata = %v", md)
+			}
+		})
+	}
+}
