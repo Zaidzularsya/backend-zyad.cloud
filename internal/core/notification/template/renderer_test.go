@@ -90,3 +90,74 @@ func TestRendererPreviewUsesSamplePayload(t *testing.T) {
 		t.Fatalf("Preview() Subject = %q", rendered.Subject)
 	}
 }
+
+func TestRendererSetsActionFromFirstURLVariable(t *testing.T) {
+	renderer := NewRenderer(nil)
+
+	rendered, err := renderer.Render(validPasswordResetTemplate(), map[string]any{
+		"app_name":   "Zyad Cloud",
+		"user_name":  "Admin",
+		"reset_url":  "https://app.example.test/reset",
+		"expired_at": "2026-06-12 10:00 WIB",
+	})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if rendered.Action == nil {
+		t.Fatal("Action = nil, want reset action")
+	}
+	if rendered.Action.URL != "https://app.example.test/reset" || rendered.Action.Label != "Atur ulang password" {
+		t.Fatalf("Action = %+v", *rendered.Action)
+	}
+}
+
+func TestRendererActionNilWithoutURLVariable(t *testing.T) {
+	renderer := NewRenderer(nil)
+	tpl := domain.NotificationTemplate{
+		Code:            "auth.password_changed",
+		Name:            "Password Changed",
+		Channel:         domain.ChannelEmail,
+		Locale:          "id-ID",
+		SubjectTemplate: "Password changed for {{app_name}}",
+		BodyTemplate:    "Hello {{user_name}}, changed at {{changed_at}}.",
+		AvailableVariables: []domain.NotificationVariable{
+			{Key: "app_name", Required: true},
+			{Key: "user_name", Required: true},
+			{Key: "changed_at", Required: true},
+		},
+	}
+	rendered, err := renderer.Render(tpl, map[string]any{
+		"app_name": "Zyad Cloud", "user_name": "Admin", "changed_at": "2026-06-12 10:00 WIB",
+	})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if rendered.Action != nil {
+		t.Fatalf("Action = %+v, want nil", *rendered.Action)
+	}
+}
+
+func TestRendererActionSkipsInvalidURLValues(t *testing.T) {
+	renderer := NewRenderer(nil)
+	tpl := domain.NotificationTemplate{
+		Code:            "lead.created",
+		Name:            "Lead Created",
+		Channel:         domain.ChannelEmail,
+		Locale:          "id-ID",
+		SubjectTemplate: "Lead {{lead_name}}",
+		BodyTemplate:    "Lead {{lead_name}}: {{crm_url}}",
+		AvailableVariables: []domain.NotificationVariable{
+			{Key: "app_name", Required: true},
+			{Key: "lead_name", Required: true},
+			{Key: "lead_source", Required: true},
+			{Key: "crm_url", Required: false},
+		},
+	}
+	rendered, err := renderer.Render(tpl, map[string]any{"app_name": "Zyad Cloud", "lead_name": "A", "lead_source": "web", "crm_url": "javascript:x"})
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if rendered.Action != nil {
+		t.Fatalf("Action = %+v, want nil for non-http value", *rendered.Action)
+	}
+}
