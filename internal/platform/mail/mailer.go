@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"net"
 	netmail "net/mail"
@@ -17,10 +18,24 @@ import (
 )
 
 type Message struct {
-	To       string
-	Subject  string
-	Body     string
+	To      string
+	Subject string
+	Body    string
+	// HTMLBody, when set, sends multipart/alternative with Body as the
+	// text/plain part. Empty keeps the legacy text/plain-only message.
+	HTMLBody string
 	Metadata map[string]any
+
+	// From, when set, overrides the mailer's configured sender for both the
+	// SMTP envelope and the From header. FromName is its display name.
+	From     string
+	FromName string
+	// ReplyTo, when set, adds a Reply-To header. ReplyToName is its display name.
+	ReplyTo     string
+	ReplyToName string
+
+	// Attachments, when set, sends multipart/mixed with the files attached.
+	Attachments []Attachment
 }
 
 type Result struct {
@@ -92,6 +107,22 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 	}
 
 	envelopeFrom, headerFrom := resolveSender(cfg)
+	if from := strings.TrimSpace(message.From); from != "" {
+		address, err := netmail.ParseAddress(from)
+		if err != nil || !strings.EqualFold(address.Address, from) {
+			return Result{}, errors.New("mail: invalid from address")
+		}
+		envelopeFrom = address.Address
+		headerFrom = (&netmail.Address{Name: stripNewlines(message.FromName), Address: address.Address}).String()
+	}
+	headerReplyTo := ""
+	if replyTo := strings.TrimSpace(message.ReplyTo); replyTo != "" {
+		address, err := netmail.ParseAddress(replyTo)
+		if err != nil || !strings.EqualFold(address.Address, replyTo) {
+			return Result{}, errors.New("mail: invalid reply-to address")
+		}
+		headerReplyTo = (&netmail.Address{Name: stripNewlines(message.ReplyToName), Address: address.Address}).String()
+	}
 	if envelopeFrom == "" {
 		return Result{}, errors.New("mail from is required")
 	}
@@ -119,19 +150,26 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 		return Result{}, fmt.Errorf("smtp recipient: %w", err)
 	}
 
+	composedMessage, err := composeMessage(headerFrom, headerReplyTo, to, message.Subject, message.Body, message.HTMLBody, message.Attachments)
+	if err != nil {
+		return Result{}, fmt.Errorf("compose message: %w", err)
+	}
+
 	writer, err := client.Data()
 	if err != nil {
 		return Result{}, fmt.Errorf("smtp data: %w", err)
 	}
-	if _, err := writer.Write(buildMessage(headerFrom, to, message.Subject, message.Body)); err != nil {
+	if _, err := writer.Write(composedMessage); err != nil {
 		_ = writer.Close()
 		return Result{}, fmt.Errorf("smtp write message: %w", err)
 	}
 	if err := writer.Close(); err != nil {
 		return Result{}, fmt.Errorf("smtp close message: %w", err)
 	}
+	// Setelah DATA diterima server pesan sudah terkirim; kegagalan QUIT tidak boleh membuat
+	// pemanggil menganggap gagal lalu mengirim ulang.
 	if err := client.Quit(); err != nil {
-		return Result{}, fmt.Errorf("smtp quit: %w", err)
+		slog.Warn("mail: QUIT gagal setelah pesan diterima server", "error", err)
 	}
 
 	sentAt := time.Now().UTC()
@@ -146,22 +184,43 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 	}, nil
 }
 
+// smtpDefaultIOTimeout bounds the whole SMTP session when the caller's context
+// has no deadline, so a server that never answers cannot block a worker.
+const smtpDefaultIOTimeout = 60 * time.Second
+
 func dialSMTP(ctx context.Context, cfg SMTPConfig, address string) (*smtp.Client, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: cfg.DialControl}
-	if cfg.Secure {
-		conn, err := tls.DialWithDialer(dialer, "tcp", address, &tls.Config{
-			ServerName: cfg.Host,
-			MinVersion: tls.VersionTLS12,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("smtp tls dial: %w", err)
-		}
-		return smtp.NewClient(conn, cfg.Host)
-	}
-
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("smtp dial: %w", err)
+	}
+
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(smtpDefaultIOTimeout)
+	}
+	// The deadline covers every later read/write on this connection (greeting,
+	// STARTTLS, AUTH, DATA), which net.Dialer.Timeout alone does not.
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("smtp set deadline: %w", err)
+	}
+
+	if cfg.Secure {
+		tlsConn := tls.Client(conn, &tls.Config{
+			ServerName: cfg.Host,
+			MinVersion: tls.VersionTLS12,
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("smtp tls dial: %w", err)
+		}
+		client, err := smtp.NewClient(tlsConn, cfg.Host)
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("smtp client: %w", err)
+		}
+		return client, nil
 	}
 
 	client, err := smtp.NewClient(conn, cfg.Host)
@@ -188,15 +247,89 @@ func dialSMTP(ctx context.Context, cfg SMTPConfig, address string) (*smtp.Client
 	return client, nil
 }
 
+// composeMessage builds the raw message. Without html it is the legacy
+// text/plain message, byte for byte. With html it is multipart/alternative;
+// if the addresses cannot be parsed for that path it falls back to the plain
+// message, because a broken HTML layout must never block delivery. With
+// attachments there is no fallback: an unparsable address is an error, so the
+// recipient never gets a message that silently lacks its attachment.
+func composeMessage(headerFrom, headerReplyTo, to, subject, text, html string, attachments []Attachment) ([]byte, error) {
+	plain := func() ([]byte, error) {
+		return buildMessageWithReplyTo(headerFrom, headerReplyTo, to, subject, text), nil
+	}
+	if html == "" && len(attachments) == 0 {
+		return plain()
+	}
+	hasAttachments := len(attachments) > 0
+	invalid := func(field string) ([]byte, error) {
+		if hasAttachments {
+			return nil, fmt.Errorf("mail: alamat %s tidak valid untuk lampiran", field)
+		}
+		return plainFallback(plain, field)
+	}
+
+	from, err := netmail.ParseAddress(headerFrom)
+	if err != nil {
+		return invalid("from")
+	}
+	recipient, err := netmail.ParseAddress(to)
+	if err != nil {
+		return invalid("to")
+	}
+	var replyTo *netmail.Address
+	if headerReplyTo != "" {
+		replyTo, err = netmail.ParseAddress(headerReplyTo)
+		if err != nil {
+			return invalid("reply_to")
+		}
+	}
+
+	domain := ""
+	if at := strings.LastIndex(from.Address, "@"); at >= 0 {
+		domain = from.Address[at+1:]
+	}
+	messageID, err := NewMessageID(domain)
+	if err != nil {
+		return nil, err
+	}
+	return BuildMIME(MIMEMessage{
+		From:        *from,
+		ReplyTo:     replyTo,
+		To:          []netmail.Address{*recipient},
+		Subject:     subject,
+		TextBody:    text,
+		HTMLBody:    html,
+		Attachments: attachments,
+		MessageID:   messageID,
+		Date:        time.Now().UTC(),
+	})
+}
+
+// plainFallback logs why the HTML part was dropped. Only the field name is
+// logged, never the address itself.
+func plainFallback(plain func() ([]byte, error), field string) ([]byte, error) {
+	slog.Warn("mail: alamat tidak bisa di-parse untuk MIME, kirim teks", "field", field)
+	return plain()
+}
+
 func buildMessage(from, to, subject, body string) []byte {
-	headers := []string{
-		"From: " + from,
-		"To: " + to,
-		"Subject: " + mime.QEncoding.Encode("UTF-8", subject),
+	return buildMessageWithReplyTo(from, "", to, subject, body)
+}
+
+// buildMessageWithReplyTo adds a Reply-To header only when replyTo is
+// non-empty. Header values never contain CR/LF.
+func buildMessageWithReplyTo(from, replyTo, to, subject, body string) []byte {
+	headers := []string{"From: " + stripNewlines(from)}
+	if replyTo != "" {
+		headers = append(headers, "Reply-To: "+stripNewlines(replyTo))
+	}
+	headers = append(headers,
+		"To: "+stripNewlines(to),
+		"Subject: "+mime.QEncoding.Encode("UTF-8", stripNewlines(subject)),
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=UTF-8",
 		"Content-Transfer-Encoding: 8bit",
-	}
+	)
 	return []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + body)
 }
 

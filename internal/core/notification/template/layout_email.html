@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Subject}}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F4F6F8;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F4F6F8" style="background-color:#F4F6F8;">
+<tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;">
+<tr><td style="padding:0 0 16px 0;font-family:Arial,Helvetica,sans-serif;">
+{{if .LogoURL}}<img src="{{.LogoURL}}" width="120" alt="{{.Brand.AppName}}" style="display:block;border:0;outline:none;text-decoration:none;height:auto;font-family:Arial,Helvetica,sans-serif;font-size:20px;font-weight:bold;color:#0B1F3A;">{{else}}<span style="font-family:Arial,Helvetica,sans-serif;font-size:22px;font-weight:bold;color:#0B1F3A;">{{.Brand.AppName}}</span>{{end}}
+</td></tr>
+<tr><td bgcolor="#FFFFFF" style="background-color:#FFFFFF;border-radius:8px;padding:32px 28px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:24px;color:#191C1E;">
+<h1 style="margin:0 0 20px 0;font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:28px;font-weight:bold;color:#0B1F3A;">{{.Subject}}</h1>
+{{.BodyHTML}}
+{{if .ActionURL}}<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 0 0;">
+<tr><td data-role="action" bgcolor="#0058BE" align="center" height="44" style="background-color:#0058BE;border-radius:6px;height:44px;"><a href="{{.ActionURL}}" style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:20px;font-weight:bold;color:#FFFFFF;text-decoration:none;">{{.ActionText}}</a></td></tr>
+</table>{{end}}
+</td></tr>
+<tr><td style="padding:20px 8px 0 8px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:20px;color:#5B6470;">
+<p style="margin:0 0 8px 0;">Email ini dikirim otomatis oleh {{.Brand.AppName}}.</p>
+{{if .ReplyTo}}<p style="margin:0 0 8px 0;">Ada pertanyaan? Balas email ini atau tulis ke <a href="mailto:{{.ReplyTo}}" style="color:#5B6470;">{{.ReplyTo}}</a>.</p>
+{{end}}<p style="margin:0;">© {{.Year}} {{.Brand.CompanyName}}{{if .PrivacyURL}} | <a href="{{.PrivacyURL}}" style="color:#5B6470;">Kebijakan Privasi</a>{{end}}</p>
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

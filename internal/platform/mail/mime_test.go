@@ -78,3 +78,28 @@ func TestBuildMIMERequiresRecipient(t *testing.T) {
 		t.Fatal("BuildMIME() without recipients error = nil")
 	}
 }
+
+func TestBuildMIMEWritesReplyTo(t *testing.T) {
+	base := MIMEMessage{
+		From:     netmail.Address{Address: "sales@example.test"},
+		To:       []netmail.Address{{Address: "lisa@example.test"}},
+		Subject:  "Halo",
+		TextBody: "Halo",
+	}
+	raw, err := BuildMIME(base)
+	if err != nil {
+		t.Fatalf("BuildMIME() error = %v", err)
+	}
+	if strings.Contains(string(raw), "Reply-To:") {
+		t.Fatalf("unexpected Reply-To header:\n%s", raw)
+	}
+
+	base.ReplyTo = &netmail.Address{Name: "Dukungan", Address: "support@example.test"}
+	raw, err = BuildMIME(base)
+	if err != nil {
+		t.Fatalf("BuildMIME() error = %v", err)
+	}
+	if want := `Reply-To: "Dukungan" <support@example.test>`; !strings.Contains(string(raw), want) {
+		t.Fatalf("missing %q in:\n%s", want, raw)
+	}
+}

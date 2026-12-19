@@ -6,6 +6,7 @@ type CreateTemplateRequest struct {
 	Description        string         `json:"description" binding:"max=1000"`
 	Channel            string         `json:"channel" binding:"required,oneof=email whatsapp in_app discord"`
 	Locale             string         `json:"locale" binding:"omitempty,max=20"`
+	Category           string         `json:"category" binding:"omitempty,oneof=account billing support info"`
 	SubjectTemplate    string         `json:"subject_template"`
 	BodyTemplate       string         `json:"body_template" binding:"required"`
 	AvailableVariables []VariableItem `json:"available_variables"`
@@ -19,6 +20,7 @@ type UpdateTemplateRequest struct {
 	Name               *string        `json:"name" binding:"omitempty,min=3,max=150"`
 	Description        *string        `json:"description" binding:"omitempty,max=1000"`
 	Locale             *string        `json:"locale" binding:"omitempty,max=20"`
+	Category           *string        `json:"category" binding:"omitempty,oneof=account billing support info"`
 	SubjectTemplate    *string        `json:"subject_template"`
 	BodyTemplate       *string        `json:"body_template" binding:"omitempty"`
 	AvailableVariables []VariableItem `json:"available_variables"`

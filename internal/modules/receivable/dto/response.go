@@ -172,6 +172,14 @@ type SettingsResponse struct {
 	DefaultChannels     []string `json:"default_channels"`
 	DefaultSenderUserID *string  `json:"default_sender_user_id"`
 	DefaultBillingDay   *int     `json:"default_billing_day"`
+	// PlatformEmailSender terisi bila email invoice org ini dikirim lewat pengirim Tagihan platform.
+	PlatformEmailSender *EmailSenderResponse `json:"platform_email_sender"`
+}
+
+type EmailSenderResponse struct {
+	FromEmail    string `json:"from_email"`
+	FromName     string `json:"from_name"`
+	ReplyToEmail string `json:"reply_to_email"`
 }
 
 type SenderResponse struct {

@@ -10,9 +10,11 @@ import (
 
 	"zyad.cloud/internal/config"
 	coreauth "zyad.cloud/internal/core/auth"
+	"zyad.cloud/internal/core/middleware"
 	notificationdispatcher "zyad.cloud/internal/core/notification/dispatcher"
 	"zyad.cloud/internal/core/notification/domain"
 	notificationhandler "zyad.cloud/internal/core/notification/handler"
+	"zyad.cloud/internal/core/notification/mailsender"
 	notificationpublisher "zyad.cloud/internal/core/notification/publisher"
 	notificationrepo "zyad.cloud/internal/core/notification/repository"
 	notificationservice "zyad.cloud/internal/core/notification/service"
@@ -127,19 +129,42 @@ func New(ctx context.Context) (*App, error) {
 	templateRegistry := notificationtemplate.NewVariableRegistry()
 	templateValidator := notificationtemplate.NewValidator(templateRegistry)
 	templateRenderer := notificationtemplate.NewRenderer(templateRegistry)
-	templateService := notificationservice.NewTemplateService(templateRepo, templateValidator, templateRenderer)
-	templateHandler := notificationhandler.NewTemplateHandler(templateService, permService)
 	variableHandler := notificationhandler.NewVariableHandler(templateRegistry, permService)
 	logRepo := notificationrepo.NewNotificationLogRepository(db)
 	preferenceRepo := notificationrepo.NewPreferenceRepository(db)
 	outboxRepo := notificationrepo.NewOutboxRepository(db)
 	preferenceService := notificationservice.NewPreferenceService(preferenceRepo)
+	mailsenderRepo := mailsender.NewRepository(db.Pool)
+	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+	// Resolver yang sama dipakai dispatcher dan service agar simpan pengaturan meng-invalidasi cache proses ini.
+	mailsenderService := mailsender.NewService(mailsenderRepo, mailsenderResolver, cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+	emailLayout, err := notificationtemplate.NewEmailLayout(EmailBrandFromConfig(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("build email layout: %w", err)
+	}
+	templateService := notificationservice.NewTemplateService(
+		templateRepo,
+		templateValidator,
+		templateRenderer,
+		notificationservice.WithTemplateEmailPreview(emailLayout, func(ctx context.Context, category string) string {
+			c := mailsender.Category(category)
+			if !c.Valid() {
+				c = mailsender.CategorySupport
+			}
+			return mailsenderResolver.Resolve(ctx, c).ReplyTo
+		}),
+	)
+	templateHandler := notificationhandler.NewTemplateHandler(templateService, permService)
 	notificationService := notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,
 		preferenceRepo,
 		templateRenderer,
-		notificationdispatcher.NewEmailDispatcher(mail.NewMailerFromConfig(cfg.Mail)),
+		notificationdispatcher.NewEmailDispatcher(
+			mail.NewMailerFromConfig(cfg.Mail),
+			notificationdispatcher.WithSenderResolver(mailsenderResolver),
+			notificationdispatcher.WithEmailLayout(emailLayout),
+		),
 		notificationdispatcher.NewWhatsAppDispatcher(NewWhatsAppNotificationClient(cfg, db, log)),
 		notificationdispatcher.NewNoopDispatcher(domain.ChannelInApp),
 		notificationdispatcher.NewNoopDispatcher(domain.ChannelDiscord),
@@ -188,6 +213,7 @@ func New(ctx context.Context) (*App, error) {
 	}
 	userService.SetNotificationPublisher(notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts))
 	userHandler := userhandler.NewUserHandler(userService, authService, permService)
+	userHandler.SetStaffGuard(userservice.NewPlatformStaffGuard(userRepo))
 	organizationResolverRepo := organizationrepo.NewAuthenticatedResolverRepository(db)
 	organizationResolver := organizationservice.NewAuthenticatedResolver(organizationResolverRepo)
 	publicHostResolverRepo := organizationrepo.NewPublicHostResolverRepository(db)
@@ -410,6 +436,11 @@ func New(ctx context.Context) (*App, error) {
 	platformFinanceCoAHandler := financehandler.NewPlatformCoAHandler(financeAccountSvc, financeFiscalSvc, permService)
 	platformFinanceJournalHandler := financehandler.NewPlatformJournalHandler(financeJournalSvc, permService)
 	platformFinanceReportHandler := financehandler.NewPlatformReportHandler(financeLedgerSvc, financeReportSvc, permService)
+	var mailsenderCounter middleware.RateCounter
+	if redisClient != nil {
+		mailsenderCounter = redisClient
+	}
+	platformMailHandler := mailsender.NewHandler(mailsenderService, permService, mailsenderCounter)
 	platformFinanceCashBankHandler := financehandler.NewPlatformCashBankHandler(financeCashBankSvc, permService)
 	platformFinanceARAPHandler := financehandler.NewPlatformARAPHandler(financeARAPSvc, permService)
 	platformFinanceFixedAssetHandler := financehandler.NewPlatformFixedAssetHandler(financeFixedAssetSvc, permService)
@@ -584,6 +615,7 @@ func New(ctx context.Context) (*App, error) {
 		InvoiceQuota:       crmQuotaEnforcer,
 		ActivationInvoices: activationInvoiceChecker{activations: landingActivationRepo},
 		ManualCreation:     cfg.App.ReceivableManualCreation,
+		BillingSenders:     mailsenderResolver, Organizations: organizationrepo.NewOrganizationRepository(db),
 	})
 	// Aktivasi halaman (2C): reseller menagih klien lewat invoice receivable di organisasinya sendiri.
 	landingActivationHandler := landinghandler.NewActivationHandler(landingservice.NewActivationService(landingservice.ActivationServiceDeps{
@@ -836,6 +868,7 @@ func New(ctx context.Context) (*App, error) {
 		PlatformFinanceJournalHandler:    platformFinanceJournalHandler,
 		PlatformFinanceReportHandler:     platformFinanceReportHandler,
 		PlatformFinanceCashBankHandler:   platformFinanceCashBankHandler,
+		PlatformMailHandler:              platformMailHandler,
 		PlatformFinanceARAPHandler:       platformFinanceARAPHandler,
 		PlatformFinanceFixedAssetHandler: platformFinanceFixedAssetHandler,
 		PlatformFinanceTaxHandler:        platformFinanceTaxHandler,

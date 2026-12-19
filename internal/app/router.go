@@ -298,6 +298,9 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.PlatformFinanceFixedAssetHandler != nil {
 		deps.PlatformFinanceFixedAssetHandler.RegisterRoutes(protected)
 	}
+	if deps.PlatformMailHandler != nil {
+		deps.PlatformMailHandler.RegisterRoutes(protected)
+	}
 	if deps.PlatformFinanceTaxHandler != nil {
 		deps.PlatformFinanceTaxHandler.RegisterRoutes(protected)
 	}

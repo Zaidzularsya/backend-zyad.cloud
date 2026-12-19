@@ -19,7 +19,10 @@ import (
 
 type fakeSendRepo struct{ records []domain.Send }
 
-func (f *fakeSendRepo) Record(_ context.Context, _ coretenant.Scope, p repository.RecordSendParams) (domain.Send, error) {
+func (f *fakeSendRepo) Record(c context.Context, _ coretenant.Scope, p repository.RecordSendParams) (domain.Send, error) {
+	if err := c.Err(); err != nil {
+		return domain.Send{}, err
+	}
 	if p.ClientRequestID != "" {
 		for _, r := range f.records {
 			if r.InvoiceID == p.InvoiceID && r.ClientRequestID == p.ClientRequestID {
@@ -32,7 +35,10 @@ func (f *fakeSendRepo) Record(_ context.Context, _ coretenant.Scope, p repositor
 	f.records = append(f.records, s)
 	return s, nil
 }
-func (f *fakeSendRepo) FindByClientRequest(_ context.Context, _ coretenant.Scope, invoiceID, crid string) (domain.Send, error) {
+func (f *fakeSendRepo) FindByClientRequest(c context.Context, _ coretenant.Scope, invoiceID, crid string) (domain.Send, error) {
+	if err := c.Err(); err != nil {
+		return domain.Send{}, err
+	}
 	for _, r := range f.records {
 		if r.InvoiceID == invoiceID && r.ClientRequestID == crid {
 			return r, nil
@@ -440,5 +446,140 @@ func TestWhatsAppFallbackToTextOnlyWithLink(t *testing.T) {
 	}
 	if h.wa.calls[1].FallbackToText {
 		t.Fatal("FallbackToText must stay off without an invoice link")
+	}
+}
+
+// emailNoSenderPolicy: EmailSender yang menyatakan tidak menuntut pengirim (pengirim Tagihan platform).
+type emailNoSenderPolicy struct {
+	*fakeEmail
+	requires bool
+}
+
+func (p emailNoSenderPolicy) RequiresSenderUser(context.Context, coretenant.Scope) bool {
+	return p.requires
+}
+
+func noSenderHarness(t *testing.T, channels []string) *sendHarness {
+	t.Helper()
+	h := newSendHarness(t)
+	h.invoice.PICUserID = ""
+	h.invoice.Channels = channels
+	h.settings.s.DefaultSenderUserID = ""
+	return h
+}
+
+func TestSendEmailWithoutSenderWhenPolicyAllows(t *testing.T) {
+	h := noSenderHarness(t, []string{"email"})
+	h.rebuild(false)
+	h.svc = NewSendService(SendDeps{
+		Invoices: h.reader, Sends: h.sends, Settings: h.settings, Docs: h.docs, Issuers: fakeIssuer{},
+		Email: emailNoSenderPolicy{fakeEmail: h.email}, WhatsApp: h.wa, Notifier: h.notifier, Members: h.members,
+		Entitlements: fakeEntitlements{},
+	})
+	rec, err := h.svc.Send(ctx, scope, "inv-1", SendInput{Channel: "email", ClientRequestID: "r1"}, "")
+	var chErr *ChannelError
+	if errors.As(err, &chErr) || err != nil || rec.Status != "sent" {
+		t.Fatalf("rec=%+v err=%v", rec, err)
+	}
+	if len(h.email.calls) != 1 || h.email.calls[0].SenderUserID != "" {
+		t.Fatalf("calls = %+v", h.email.calls)
+	}
+	if h.email.calls[0].Text == "" || !strings.Contains(h.email.calls[0].Text, "INV-2026-0001") {
+		t.Fatalf("text = %q", h.email.calls[0].Text)
+	}
+}
+
+func TestSendEmailWithoutSenderStillRejectedByDefault(t *testing.T) {
+	h := noSenderHarness(t, []string{"email"})
+	h.rebuild(false)
+	_, err := h.svc.Send(ctx, scope, "inv-1", SendInput{Channel: "email", ClientRequestID: "r1"}, "")
+	var chErr *ChannelError
+	if !errors.As(err, &chErr) || chErr.Reason != reasonNoSender || len(h.email.calls) != 0 {
+		t.Fatalf("err = %v calls=%d", err, len(h.email.calls))
+	}
+}
+
+func TestSendWhatsAppWithoutSenderIgnoresEmailPolicy(t *testing.T) {
+	h := noSenderHarness(t, []string{"whatsapp"})
+	h.invoice.Account.SourceType, h.invoice.Account.SourceID = domain.SourceTypeCRMContact, "contact-1"
+	h.rebuild(false)
+	h.svc = NewSendService(SendDeps{
+		Invoices: h.reader, Sends: h.sends, Settings: h.settings, Docs: h.docs, Issuers: fakeIssuer{},
+		Email: emailNoSenderPolicy{fakeEmail: h.email}, WhatsApp: h.wa, Notifier: h.notifier, Members: h.members,
+		Entitlements: fakeEntitlements{},
+	})
+	_, err := h.svc.Send(ctx, scope, "inv-1", SendInput{Channel: "whatsapp", ClientRequestID: "r1"}, "")
+	var chErr *ChannelError
+	if !errors.As(err, &chErr) || chErr.Reason != reasonNoSender || len(h.wa.calls) != 0 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// cancellingEmail membatalkan context pemanggil setelah mengirim, meniru klien HTTP yang putus
+// saat sesi SMTP sudah selesai.
+type cancellingEmail struct {
+	*fakeEmail
+	cancel context.CancelFunc
+}
+
+func (c cancellingEmail) SendInvoiceEmail(cx context.Context, sc coretenant.Scope, in EmailInput) (string, error) {
+	id, err := c.fakeEmail.SendInvoiceEmail(cx, sc, in)
+	c.cancel()
+	return id, err
+}
+
+func cancelHarness(t *testing.T, cancel context.CancelFunc, channels []string) *sendHarness {
+	t.Helper()
+	h := newSendHarness(t)
+	h.invoice.Channels = channels
+	h.rebuild(false)
+	h.svc = NewSendService(SendDeps{
+		Invoices: h.reader, Sends: h.sends, Settings: h.settings, Docs: h.docs, Issuers: fakeIssuer{},
+		Email: cancellingEmail{fakeEmail: h.email, cancel: cancel}, WhatsApp: h.wa, Notifier: h.notifier, Members: h.members,
+		Entitlements: fakeEntitlements{},
+	})
+	return h
+}
+
+func TestSendRecordsSentEvenWhenCallerContextCancelled(t *testing.T) {
+	cx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := cancelHarness(t, cancel, []string{"email"})
+	rec, err := h.svc.Send(cx, scope, "inv-1", SendInput{Channel: "email", ClientRequestID: "r1"}, "u-pic")
+	if err != nil || rec.Status != "sent" {
+		t.Fatalf("rec=%+v err=%v", rec, err)
+	}
+	if len(h.sends.records) != 1 || h.sends.records[0].Status != "sent" {
+		t.Fatalf("records = %+v", h.sends.records)
+	}
+}
+
+func TestAutoSendRecordsSentEvenWhenCallerContextCancelled(t *testing.T) {
+	cx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := cancelHarness(t, cancel, []string{"email"})
+	h.svc.AutoSend(cx, scope, h.invoice, "")
+	if len(h.sends.records) != 1 || h.sends.records[0].Status != "sent" || h.sends.records[0].Trigger != "auto" {
+		t.Fatalf("records = %+v", h.sends.records)
+	}
+}
+
+func TestAutoSendEmailWithoutSenderWhenPolicyAllows(t *testing.T) {
+	h := noSenderHarness(t, []string{"email"})
+	h.rebuild(false)
+	h.svc = NewSendService(SendDeps{
+		Invoices: h.reader, Sends: h.sends, Settings: h.settings, Docs: h.docs, Issuers: fakeIssuer{},
+		Email: emailNoSenderPolicy{fakeEmail: h.email}, WhatsApp: h.wa, Notifier: h.notifier, Members: h.members,
+		Entitlements: fakeEntitlements{},
+	})
+	h.svc.AutoSend(ctx, scope, h.invoice, "")
+	if len(h.email.calls) != 1 || h.email.calls[0].SenderUserID != "" {
+		t.Fatalf("calls = %+v", h.email.calls)
+	}
+	if len(h.sends.records) != 1 || h.sends.records[0].Status != "sent" || h.sends.records[0].Trigger != "auto" {
+		t.Fatalf("records = %+v", h.sends.records)
+	}
+	if len(h.notifier.events) != 0 {
+		t.Fatalf("notify = %+v", h.notifier.events)
 	}
 }

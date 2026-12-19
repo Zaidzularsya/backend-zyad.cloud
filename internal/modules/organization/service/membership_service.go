@@ -408,6 +408,12 @@ func mapMembershipError(code, message string, err error) error {
 			"one or more roles were not found",
 			http.StatusUnprocessableEntity,
 		)
+	case errors.Is(err, repository.ErrRoleNotAssignable):
+		return coreerrors.New(
+			"MEMBERSHIP_ROLE_NOT_ASSIGNABLE",
+			"platform roles cannot be assigned to organization members",
+			http.StatusUnprocessableEntity,
+		)
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" {

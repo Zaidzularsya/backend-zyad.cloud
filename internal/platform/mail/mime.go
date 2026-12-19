@@ -28,7 +28,9 @@ type Attachment struct {
 // alternative, optional attachments), as opposed to the plain-text system
 // notifications sent through Mailer.Send.
 type MIMEMessage struct {
-	From       netmail.Address
+	From netmail.Address
+	// ReplyTo, when non-nil, adds a Reply-To header.
+	ReplyTo    *netmail.Address
 	To         []netmail.Address
 	Cc         []netmail.Address
 	Subject    string
@@ -72,6 +74,9 @@ func BuildMIME(message MIMEMessage) ([]byte, error) {
 		buf.WriteString(name + ": " + stripNewlines(value) + "\r\n")
 	}
 	writeHeader("From", message.From.String())
+	if message.ReplyTo != nil {
+		writeHeader("Reply-To", message.ReplyTo.String())
+	}
 	writeHeader("To", joinAddresses(message.To))
 	if len(message.Cc) > 0 {
 		writeHeader("Cc", joinAddresses(message.Cc))

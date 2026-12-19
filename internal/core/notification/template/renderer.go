@@ -13,6 +13,9 @@ var ErrMissingRequiredVariable = errors.New("missing required template variable"
 type RenderedTemplate struct {
 	Subject string
 	Body    string
+	// Action is the primary button derived from the first usable *_url
+	// variable of the body; nil when there is none.
+	Action *EmailAction
 }
 
 type Renderer struct {
@@ -54,10 +57,35 @@ func (r *Renderer) Render(template domain.NotificationTemplate, payload map[stri
 		return RenderedTemplate{}, err
 	}
 
+	action, err := r.primaryAction(template.Code, template.BodyTemplate, payload)
+	if err != nil {
+		return RenderedTemplate{}, err
+	}
+
 	return RenderedTemplate{
 		Subject: subject,
 		Body:    body,
+		Action:  action,
 	}, nil
+}
+
+// primaryAction picks the first *_url variable (in order of appearance in the
+// body) whose payload value is an http(s) URL.
+func (r *Renderer) primaryAction(templateCode string, bodyTemplate string, payload map[string]any) (*EmailAction, error) {
+	variables, err := r.parser.ParseForTemplate(templateCode, bodyTemplate)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range variables {
+		if !strings.HasSuffix(key, "_url") {
+			continue
+		}
+		value := strings.TrimSpace(valueToString(payload[key]))
+		if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
+			return &EmailAction{URL: value, Label: ActionLabel(key)}, nil
+		}
+	}
+	return nil, nil
 }
 
 func (r *Renderer) Preview(template domain.NotificationTemplate, payload map[string]any) (RenderedTemplate, error) {

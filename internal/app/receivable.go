@@ -179,6 +179,19 @@ type receivableBuild struct {
 	// ActivationInvoices: landing activation invoices are payable online with landing.page_activation
 	// (no receivable.online_payment needed). Nil = existing rule only.
 	ActivationInvoices receivableservice.ActivationInvoiceChecker
+	// BillingSenders + Organizations: invoice organisasi platform dikirim lewat pengirim Tagihan.
+	// Keduanya harus nil-interface (bukan typed-nil) bila tidak dirakit; nil = hanya mailbox pribadi.
+	BillingSenders billingSenderResolver
+	Organizations  organizationTypeReader
+}
+
+// receivableEmailSender membungkus mailbox pribadi dengan platformInvoiceEmail hanya bila kedua dependensi terisi.
+func receivableEmailSender(b receivableBuild) receivableservice.EmailSender {
+	mailbox := mailboxservice.NewInvoiceMailer(b.Mailboxes, b.Messages)
+	if b.BillingSenders == nil || b.Organizations == nil {
+		return mailbox
+	}
+	return platformInvoiceEmail{orgs: b.Organizations, senders: b.BillingSenders, fallback: mailbox}
 }
 
 // receivableModule menampung handler untuk router dan service yang dibagikan ke modul lain
@@ -218,11 +231,12 @@ func buildReceivable(b receivableBuild) receivableModule {
 	members := receivableMembers{members: b.Members, perms: b.Permissions}
 	listeners := receivableservice.NewRegistry()
 
+	email := receivableEmailSender(b)
 	var invoiceSvc receivableservice.InvoiceService
 	sendSvc := receivableservice.NewSendService(receivableservice.SendDeps{
 		Invoices: invoiceRepo, Sends: sendRepo, Settings: settingsRepo, Docs: lazyInvoiceDocs{svc: &invoiceSvc}, Issuers: issuer,
 		// Kanal kirim: adapter di modul mailbox & whatsapp (receivable tidak mengimpor mereka).
-		Email:              mailboxservice.NewInvoiceMailer(b.Mailboxes, b.Messages),
+		Email:              email,
 		WhatsApp:           whatsappservice.NewInvoiceSender(b.WhatsApp, b.Entitlements),
 		Notifier:           receivableNotifier{publisher: b.Publisher, appName: b.AppName, frontendURL: b.FrontendURL, locale: b.NotificationLocale},
 		Members:            members,
@@ -239,6 +253,10 @@ func buildReceivable(b receivableBuild) receivableModule {
 		Payments: paymentRepo, Invoices: invoiceSvc, Listeners: listeners,
 	})
 	settingsSvc := receivableservice.NewSettingsService(settingsRepo, members)
+	var settingsOpts []receivablehandler.SettingsHandlerOption
+	if src, ok := email.(receivableservice.EmailIdentitySource); ok {
+		settingsOpts = append(settingsOpts, receivablehandler.WithEmailIdentity(src))
+	}
 	contractSvc := receivableservice.NewContractService(contractRepo, listeners, nil)
 	overviewSvc := receivableservice.NewOverviewService(receivablerepo.NewOverviewRepository(db), settingsRepo, nil)
 	// Tunggakan (Gelombang 3): one summary message via the send service; trigger products are
@@ -281,7 +299,7 @@ func buildReceivable(b receivableBuild) receivableModule {
 		AccountHandler:    receivablehandler.NewAccountHandler(accountSvc).WithManualCreation(b.ManualCreation),
 		InvoiceHandler:    receivablehandler.NewInvoiceHandler(invoiceSvc, sendSvc).WithManualCreation(b.ManualCreation),
 		PaymentHandler:    receivablehandler.NewPaymentHandler(paymentSvc),
-		SettingsHandler:   receivablehandler.NewSettingsHandler(settingsSvc),
+		SettingsHandler:   receivablehandler.NewSettingsHandler(settingsSvc, settingsOpts...),
 		PublicHandler:     receivablehandler.NewPublicInvoiceHandler(publicSvc, b.RateCounter).WithPayments(onlinePayment),
 		OnlinePayment:     onlinePayment,
 		ContractHandler:   receivablehandler.NewContractHandler(contractSvc).WithUpcoming(overviewSvc),

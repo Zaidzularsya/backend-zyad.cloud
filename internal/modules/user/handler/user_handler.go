@@ -48,6 +48,12 @@ type UserHandler struct {
 	authService *service.AuthService
 	checker     permissionmiddleware.PermissionChecker
 	counter     middleware.RateCounter
+	staffGuard  StaffGuard
+}
+
+// StaffGuard rejects changes to platform staff accounts by non-super-admins.
+type StaffGuard interface {
+	CheckTarget(ctx context.Context, actorUserID, targetUserID string) error
 }
 
 func NewUserHandler(userService UserListService, authService *service.AuthService, checker permissionmiddleware.PermissionChecker) *UserHandler {
@@ -56,6 +62,23 @@ func NewUserHandler(userService UserListService, authService *service.AuthServic
 
 // SetRateCounter enables the per-user rate limit on PUT /users/me/region (nil = no limit).
 func (h *UserHandler) SetRateCounter(counter middleware.RateCounter) { h.counter = counter }
+
+// SetStaffGuard enables protection of platform staff accounts on admin mutation endpoints (nil = no guard).
+func (h *UserHandler) SetStaffGuard(guard StaffGuard) { h.staffGuard = guard }
+
+// checkStaffTargets runs the staff guard (if any) against every target; the first rejection aborts.
+func (h *UserHandler) checkStaffTargets(c *gin.Context, targetUserIDs ...string) error {
+	if h.staffGuard == nil {
+		return nil
+	}
+	actor := permissionmiddleware.UserID(c)
+	for _, id := range targetUserIDs {
+		if err := h.staffGuard.CheckTarget(c.Request.Context(), actor, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (h *UserHandler) RegisterRoutes(router *gin.RouterGroup) {
 	group := router.Group("/admin/users")
@@ -181,6 +204,10 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 }
 
 func (h *UserHandler) DeleteUser(c *gin.Context) {
+	if err := h.checkStaffTargets(c, c.Param("id")); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
 	if err := h.service.DeleteUser(c.Request.Context(), c.Param("id"), lifecycleMetadata(c)); err != nil {
 		corehttp.Fail(c, err)
 		return
@@ -218,6 +245,11 @@ func (h *UserHandler) BulkAction(c *gin.Context) {
 		return
 	}
 	if err := h.checker.Can(c.Request.Context(), permissionmiddleware.UserID(c), []string{permission}); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+
+	if err := h.checkStaffTargets(c, req.UserIDs...); err != nil {
 		corehttp.Fail(c, err)
 		return
 	}
@@ -262,6 +294,10 @@ func (h *UserHandler) BanUser(c *gin.Context) {
 }
 
 func (h *UserHandler) changeUserStatus(c *gin.Context, req dto.UpdateUserStatusRequest) {
+	if err := h.checkStaffTargets(c, c.Param("id")); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
 	user, err := h.service.ChangeUserStatus(c.Request.Context(), c.Param("id"), req, lifecycleMetadata(c))
 	if err != nil {
 		corehttp.Fail(c, err)
@@ -408,6 +444,10 @@ func (h *UserHandler) ListUserSessions(c *gin.Context) {
 func (h *UserHandler) RevokeUserSession(c *gin.Context) {
 	userID := c.Param("id")
 	sessionID := c.Param("sessionId")
+	if err := h.checkStaffTargets(c, userID); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
 	if err := h.authService.RevokeSession(c.Request.Context(), sessionID, userID); err != nil {
 		corehttp.Fail(c, err)
 		return

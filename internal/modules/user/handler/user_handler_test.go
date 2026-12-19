@@ -670,3 +670,106 @@ func TestUserRegionRoutes(t *testing.T) {
 		t.Fatalf("DELETE status = %d cleared = %v", rec.Code, del.regionCleared)
 	}
 }
+
+type fakeStaffGuard struct {
+	denied map[string]bool
+	checks []string
+}
+
+func (g *fakeStaffGuard) CheckTarget(_ context.Context, _, targetUserID string) error {
+	g.checks = append(g.checks, targetUserID)
+	if g.denied[targetUserID] {
+		return coreerrors.New("PLATFORM_STAFF_PROTECTED", "platform staff accounts can only be changed by a super admin", http.StatusForbidden)
+	}
+	return nil
+}
+
+const (
+	guardActorID  = "a73d7c06-96e9-4ab2-bb32-e025dde5660c"
+	guardStaffID  = "7ea7b1cb-04eb-456a-a19f-e41d590d2a3b"
+	guardTenantID = "11111111-04eb-456a-a19f-e41d590d2a3b"
+)
+
+func newGuardedRouter(svc *fakeUserListService, guard *fakeStaffGuard) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	handler := NewUserHandler(svc, nil, &fakePermissionChecker{})
+	handler.SetStaffGuard(guard)
+	router := gin.New()
+	group := router.Group("")
+	group.Use(seedUserContext(guardActorID))
+	handler.RegisterRoutes(group)
+	return router
+}
+
+func assertStaffProtected(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "PLATFORM_STAFF_PROTECTED") {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+}
+
+func TestUserHandlerStaffGuardBlocksStatusChange(t *testing.T) {
+	cases := []struct{ name, method, path, body string }{
+		{"patch status", http.MethodPatch, "/admin/users/" + guardStaffID + "/status", `{"status":"inactive"}`},
+		{"activate", http.MethodPost, "/admin/users/" + guardStaffID + "/activate", ``},
+		{"suspend", http.MethodPost, "/admin/users/" + guardStaffID + "/suspend", `{"reason":"x"}`},
+		{"ban", http.MethodPost, "/admin/users/" + guardStaffID + "/ban", `{"reason":"x"}`},
+		{"delete", http.MethodDelete, "/admin/users/" + guardStaffID, ``},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeUserListService{}
+			guard := &fakeStaffGuard{denied: map[string]bool{guardStaffID: true}}
+			router := newGuardedRouter(svc, guard)
+			req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			assertStaffProtected(t, rec)
+			if svc.deleteCalled || svc.statusCalled {
+				t.Fatalf("service must not be called: delete=%v status=%v", svc.deleteCalled, svc.statusCalled)
+			}
+		})
+	}
+}
+
+func TestUserHandlerStaffGuardAllowsTenantUser(t *testing.T) {
+	svc := &fakeUserListService{}
+	guard := &fakeStaffGuard{denied: map[string]bool{guardStaffID: true}}
+	router := newGuardedRouter(svc, guard)
+	req := httptest.NewRequest(http.MethodDelete, "/admin/users/"+guardTenantID, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !svc.deleteCalled {
+		t.Fatalf("status = %d deleteCalled=%v body=%s", rec.Code, svc.deleteCalled, rec.Body.String())
+	}
+}
+
+func TestUserHandlerStaffGuardBlocksSessionRevoke(t *testing.T) {
+	svc := &fakeUserListService{}
+	guard := &fakeStaffGuard{denied: map[string]bool{guardStaffID: true}}
+	router := newGuardedRouter(svc, guard)
+	// authService is nil: reaching RevokeSession would panic, so a 403 proves the guard ran first.
+	req := httptest.NewRequest(http.MethodDelete, "/admin/users/"+guardStaffID+"/sessions/sess-1", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	assertStaffProtected(t, rec)
+}
+
+func TestUserHandlerStaffGuardBulkActionRejectsWholeBatch(t *testing.T) {
+	svc := &fakeUserListService{}
+	guard := &fakeStaffGuard{denied: map[string]bool{guardStaffID: true}}
+	router := newGuardedRouter(svc, guard)
+	body := `{"action":"update_status","user_ids":["` + guardTenantID + `","` + guardStaffID + `"],"payload":{"status":"inactive"}}`
+	req := httptest.NewRequest(http.MethodPost, "/admin/users/bulk-action", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	assertStaffProtected(t, rec)
+	if svc.bulkCalled {
+		t.Fatal("bulk service must not be called when any target is protected")
+	}
+}

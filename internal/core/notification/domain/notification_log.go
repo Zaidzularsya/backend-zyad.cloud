@@ -30,6 +30,8 @@ type NotificationLog struct {
 	Destination            string
 	Subject                string
 	Body                   string
+	ActionURL              string
+	ActionLabel            string
 	Status                 LogStatus
 	Provider               string
 	ProviderMessageID      string

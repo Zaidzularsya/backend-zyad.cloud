@@ -351,6 +351,7 @@ func NewMikrotikIsolationRunner(cfg config.Config, db *database.Pool, log *slog.
 		Executor: mikrotikservice.NewExecutor(routers), Locker: mikrotikrepo.NewAdvisoryLocker(db),
 		Customer: &mikrotikCustomerNotifier{
 			settings: receivablerepo.NewSettingsRepository(db), accounts: module.Accounts, links: module.Invoices,
+			// Alur ISP tenant (bukan invoice platform): tetap mailbox pribadi, di luar spec 12.
 			email:    mailboxservice.NewInvoiceMailer(b.Mailboxes, b.Messages),
 			whatsapp: whatsappservice.NewInvoiceSender(b.WhatsApp, b.Entitlements),
 			issuer:   receivableIssuer{repo: crmrepo.NewQuotationIssuerRepository(db)},
