@@ -8176,6 +8176,11 @@ paths:
           enum:
           - 'true'
           - 'false'
+      - name: exclude_packages
+        in: query
+        description: Leave out products managed as packages
+        schema:
+          type: boolean
       - name: page
         in: query
         schema:
@@ -8430,6 +8435,280 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found (PRODUCT_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/app/catalog/packages:
+    get:
+      summary: List packages and base access sets
+      operationId: listCatalogPackages
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.read`. A package is a prepaid monthly product with a listing code, plus the annual product that shares that code.'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      packages:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/CatalogPackage'
+                      base_sets:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/CatalogPackage'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      summary: Create a package
+      operationId: createCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.create`. SKU, listing code, category and order are assigned by the server.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogPackageInput'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    $ref: '#/components/schemas/CatalogPackage'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/app/catalog/packages/{id}:
+    put:
+      summary: Replace a package
+      operationId: updateCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.update`. Existing contracts keep the features they were bought with. Saving a base access set applies it to every matching workspace and returns `synced`.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID of the monthly product
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogPackageInput'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    $ref: '#/components/schemas/CatalogPackage'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Package not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Delete a package
+      operationId: deleteCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.delete`. System packages (Free and base access) cannot be deleted.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID of the monthly product
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      product_ids:
+                        type: array
+                        items:
+                          type: string
+                          format: uuid
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Package not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: System package (SYSTEM_PRODUCT)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/app/catalog/packages/restore:
+    post:
+      summary: Undo a package deletion
+      operationId: restoreCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.delete`. Send the `product_ids` returned by the delete.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - product_ids
+              properties:
+                product_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    nullable: true
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Package not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: SKU or listing code already used
           content:
             application/json:
               schema:
@@ -23603,6 +23882,103 @@ components:
           description: Computed display text; empty when the feature is hidden (boolean false without display_label)
         position:
           type: integer
+    CatalogPackageInput:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          maxLength: 60
+        description:
+          type: string
+          maxLength: 160
+        tax_percent:
+          type: string
+          example: '12'
+        monthly_price:
+          type: string
+          description: Before tax. Must be above 0 to publish.
+          example: '100000'
+        annual_price:
+          type: string
+          nullable: true
+          description: Before tax. Null means not sold yearly.
+        is_public:
+          type: boolean
+        features:
+          type: array
+          maxItems: 60
+          items:
+            type: object
+            required:
+            - feature_key
+            - value
+            properties:
+              feature_key:
+                type: string
+              value:
+                description: Boolean, number or string, following the feature registry
+        card_texts:
+          type: object
+          description: Text shown on the price card instead of the generated line, by feature key
+          additionalProperties:
+            type: string
+            maxLength: 80
+    CatalogPackage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        system:
+          type: string
+          enum:
+          - ''
+          - free
+          - base_tenant
+          - base_customer
+        synced:
+          type: integer
+          description: Workspaces updated; only when a base access set is saved
+        name:
+          type: string
+          maxLength: 60
+        description:
+          type: string
+          maxLength: 160
+        tax_percent:
+          type: string
+          example: '12'
+        monthly_price:
+          type: string
+          description: Before tax. Must be above 0 to publish.
+          example: '100000'
+        annual_price:
+          type: string
+          nullable: true
+          description: Before tax. Null means not sold yearly.
+        is_public:
+          type: boolean
+        features:
+          type: array
+          maxItems: 60
+          items:
+            type: object
+            required:
+            - feature_key
+            - value
+            properties:
+              feature_key:
+                type: string
+              value:
+                description: Boolean, number or string, following the feature registry
+        card_texts:
+          type: object
+          description: Text shown on the price card instead of the generated line, by feature key
+          additionalProperties:
+            type: string
+            maxLength: 80
     CatalogFeatureDef:
       type: object
       properties:
@@ -23693,7 +24069,7 @@ components:
           type: integer
         features:
           type: array
-          maxItems: 30
+          maxItems: 60
           description: 'Platform catalog is unrestricted by tenant caps. Non-platform organizations may send `features` only with permission `catalog_product.manage_entitlements` (otherwise 403 FORBIDDEN), limited to features marked `tenant_offerable` in the registry: boolean `true`/`false`, integer `1..tenant_max`; decimal/string features are rejected. Violations are 422 VALIDATION_ERROR (feature not offerable, value above `tenant_max`, invalid value).'
           items:
             $ref: '#/components/schemas/CatalogProductFeatureInput'
@@ -23739,7 +24115,7 @@ components:
           type: integer
         features:
           type: array
-          maxItems: 30
+          maxItems: 60
           nullable: true
           description: 'Omit/null leaves features unchanged (no extra permission needed); `[]` removes all. Non-platform organizations may send `features` only with permission `catalog_product.manage_entitlements` (otherwise 403 FORBIDDEN), limited to features marked `tenant_offerable` in the registry: boolean `true`/`false`, integer `1..tenant_max`; decimal/string features are rejected. Violations are 422 VALIDATION_ERROR (feature not offerable, value above `tenant_max`, invalid value).'
           items:

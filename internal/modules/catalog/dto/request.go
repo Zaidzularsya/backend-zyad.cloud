@@ -29,6 +29,8 @@ type ProductListQuery struct {
 	IsActive   string `form:"is_active" binding:"omitempty,oneof=true false"`
 	Page       int    `form:"page"`
 	PerPage    int    `form:"per_page"`
+	// ExcludePackages: hanya produk di luar halaman paket.
+	ExcludePackages bool `form:"exclude_packages"`
 }
 
 type CreateProductRequest struct {

@@ -303,3 +303,27 @@ func TestPlatformListingsStillRequireFeatures(t *testing.T) {
 		t.Fatal("platform product without features must not be checkout_enabled")
 	}
 }
+
+type fakeBase struct{ BaseAccess }
+
+func (fakeBase) Features(context.Context, string) ([]domain.ProductFeature, error) {
+	return []domain.ProductFeature{{FeatureKey: "users.max_users", Value: json.RawMessage("2")}}, nil
+}
+
+// Kartu paket memuat angka dasar untuk batas yang tidak ditulis paket; produk lain tetap seperti semula.
+func TestPlatformPackageCardsIncludeBaseAccess(t *testing.T) {
+	pkg := pub("m", "Paket", 0, "bisnis", 0, pricing.Monthly, "100000.00", domain.ProductFeature{FeatureKey: "crm.max_contacts", Value: json.RawMessage("500")})
+	pkg.CardTexts = map[string]string{"crm.max_contacts": "500 pelanggan"}
+	daily := pub("d", "Paket", 0, "harian", 1, pricing.Daily, "1000.00", boolFeat("crm", true))
+	got, err := NewPublicListingService(fakePublicRepo{products: []domain.Product{pkg, daily}}, newFakeRegistry(), fakeScopes{}).WithBaseAccess(fakeBase{}).Listings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := got.Categories[0].Listings
+	if len(cards) != 2 || len(cards[0].Benefits) != 14 || cards[0].Benefits[0].Label != "Hingga 2 user" || cards[0].Benefits[1].Label != "500 pelanggan" {
+		t.Fatalf("package card = %+v", cards)
+	}
+	if len(cards[1].Benefits) != 1 || cards[1].Benefits[0].Label != "CRM" {
+		t.Fatalf("other card = %+v", cards[1])
+	}
+}

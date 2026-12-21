@@ -278,7 +278,7 @@ func (s baseAccessSyncer) SyncBaseAccess(ctx context.Context, sku string) (int, 
 	}
 	done := 0
 	for _, w := range workspaces {
-		if setSKU, _, ok := baseSetFor(w.Kind); !ok || setSKU != sku {
+		if setSKU, _, ok := baseSetFor(w.Kind); !ok || setSKU != sku { // termasuk pelanggan tenant yang memakai paket Zyad
 			continue
 		}
 		if err := s.provisioner.provisionBase(ctx, w.ID, w.Kind); err != nil {

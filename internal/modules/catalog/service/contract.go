@@ -18,7 +18,8 @@ var (
 	ErrInvalidListing      = errors.New("listing_code wajib (huruf kecil, angka, tanda -, maks 50) dan kategori wajib bila produk dipublikasikan")
 	ErrFeatureNotOfferable = domain.ErrFeatureNotOfferable
 	ErrFeatureAboveMax     = domain.ErrFeatureAboveMax
-	ErrInvalidFeature      = errors.New("fitur tidak dikenal/nonaktif, nilai tidak sesuai tipe, label > 200, atau lebih dari 30 fitur")
+	ErrSystemProduct       = errors.New("Produk sistem hanya bisa diubah isinya: tidak bisa dihapus, dinonaktifkan, diganti SKU, atau (untuk akses dasar) dipublikasikan")
+	ErrInvalidFeature      = errors.New("fitur tidak dikenal/nonaktif, nilai tidak sesuai tipe, label > 200, atau lebih dari 60 fitur")
 )
 
 // FeatureRegistry membaca registry fitur (modul product); dirangkai di internal/app.

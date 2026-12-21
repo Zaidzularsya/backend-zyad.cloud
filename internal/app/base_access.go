@@ -111,6 +111,21 @@ func baseSetFeatures(ctx context.Context, products defaultAccessProducts, scope 
 	return product.Features, nil
 }
 
+// catalogBaseAccess memenuhi catalogservice.BaseAccess: isi set dasar dan penerapannya ke semua workspace.
+type catalogBaseAccess struct{ baseAccessSyncer }
+
+func (a catalogBaseAccess) Features(ctx context.Context, sku string) ([]catalogdomain.ProductFeature, error) {
+	fallback := BaseTenantFeatures()
+	if sku == BaseCustomerSKU {
+		fallback = BaseCustomerFeatures()
+	}
+	scope, err := a.provisioner.scopes.PlatformScope(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return baseSetFeatures(ctx, a.provisioner.products, scope, sku, fallback)
+}
+
 type workspaceKinds interface {
 	WorkspaceKind(ctx context.Context, organizationID string) (workspaceKind, error)
 }
