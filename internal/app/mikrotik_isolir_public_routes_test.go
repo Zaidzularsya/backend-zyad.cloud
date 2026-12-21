@@ -122,9 +122,12 @@ func (routesInvoiceSvc) Resolve(context.Context, string) (receivableservice.Reso
 // The provisioning endpoint exists on the fully built router only when the
 // mikrotik adapter is wired into the receivable handler (as app.go does).
 func TestPublicInvoiceProvisioningRouteWiring(t *testing.T) {
-	m := buildMikrotik(config.Config{}, nil, mikrotikBuild{
+	m, err := buildMikrotik(config.Config{}, nil, mikrotikBuild{
 		Accounts: &fakeAccounts{}, Contacts: &fakeContacts{}, Products: fakeProducts{},
 	})
+	if err != nil {
+		t.Fatalf("buildMikrotik: %v", err)
+	}
 	const route = "GET /api/v1/public/invoices/:token/provisioning"
 	for _, wired := range []bool{true, false} {
 		h := receivablehandler.NewPublicInvoiceHandler(routesInvoiceSvc{}, nil)

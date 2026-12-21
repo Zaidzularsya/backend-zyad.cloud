@@ -25,6 +25,10 @@ Semua di bawah `/api/v1/app/mikrotik`, memakai envelope standar. Detail skema ad
 | POST | `/routers/{id}/setup/preview` | `mikrotik_router.setup` | Rencana tindakan + `hash` (read-only) |
 | POST | `/routers/{id}/setup/apply` | `mikrotik_router.setup` | Terapkan rencana (`plan_hash` wajib) |
 | POST | `/routers/{id}/setup/cleanup` | `mikrotik_router.setup` | Hapus objek `zyad-managed` |
+| GET | `/vpn` | `mikrotik_router.read` | `{enabled}`: apakah onboarding VPN tersedia |
+| POST | `/routers/vpn` | `mikrotik_router.create` | Router tanpa IP publik + script onboarding (201) |
+| POST | `/routers/{id}/vpn/script` | `mikrotik_router.update` | Script baru, kredensial lama dicabut (200) |
+| GET | `/routers/{id}/vpn/cleanup-script` | `mikrotik_router.read` | Script pembersih tanpa rahasia (tetap ada saat flag mati) |
 
 Registrasi (`POST /routers`) mewajibkan `port` >= 1 (maksimal 65535) di lapisan HTTP. **RouterOS v6** (tanpa REST)
 wajib didaftarkan dengan port API: `8728`, atau `8729` untuk API-SSL. Deteksi transport mencoba REST dan binary pada
@@ -118,6 +122,32 @@ organization aktif bertipe customer atau platform.
   host/TLS) dan tidak di-cache. Tidak menulis `last_check_status` atau state router apa pun.
 - Rate limit stats terpisah dari bucket probe: 10 panggilan per menit per organization (429 `RATE_LIMITED`).
 - Status stats pada router nyata: belum terbukti di router nyata; jalankan `TestStatsLab` (tag `mikrotiklab`) dengan env lab.
+
+## Router tanpa IP publik (VPN hub)
+
+Router yang tidak punya IP publik dihubungkan ke VPN hub lewat satu script RouterOS. Fitur di belakang
+`MIKROTIK_VPN_ENABLED` (default mati; lihat `.env.example`). Kontrak:
+
+- `POST /routers/vpn` `{name, version: v6|v7, protocol?: openvpn|wireguard, port?}` -> 201 `{router, script}`;
+  `POST /routers/{id}/vpn/script` `{version, protocol?, port?}` -> 200 `{router, script}`. `script` memuat rahasia dan
+  hanya dikirim sekali; respons memakai `Cache-Control: no-store`. Kedua POST memakai bucket rate limit yang sama dengan
+  route yang menghubungi router (20/menit/organization).
+- `router.vpn` pada respons router: `{protocol, connected, last_seen_at?, last_connected_at?}` atau `null`. Tidak pernah
+  memuat nama peer, kredensial, atau script. `connected` dihitung dari laporan agent paling lama 60 detik.
+- Flag mati: `GET /vpn` memberi `{enabled:false}`, kedua POST memberi 409 `MIKROTIK_VPN_DISABLED`, route hub tidak
+  terdaftar (404). `RouterService` tetap diberi pembaca VPN (API dan worker) supaya router VPN yang sudah ada tetap
+  boleh dihubungi di alamat `/32`-nya. Alamat/port endpoint router VPN tidak bisa diubah lewat `PATCH`.
+- Flag hidup: API membaca dan memvalidasi `MIKROTIK_VPN_OPENVPN_CA_FILE` saat start (gagal start dengan pesan yang
+  menyebut variabelnya). Worker tidak membutuhkan file CA maupun token hub.
+- Agent hub (tanpa JWT/tenant, `Authorization: Bearer <MIKROTIK_VPN_HUB_TOKEN>`, dibandingkan lewat SHA-256 +
+  `subtle.ConstantTimeCompare`; semua kegagalan 401 dengan body identik):
+  `GET /api/v1/internal/vpn/peers` -> `{openvpn:[{name,password_sha256,address}], wireguard:[{name,public_key,address}]}`
+  (selalu array); `POST /api/v1/internal/vpn/status` `{peers:[{name,connected,last_seen_at?}]}` -> 204. Batas 20000 peer
+  dan 1 MiB (lebih -> 422), nama tak dikenal/kosong dilewati, `last_seen_at` masa depan dianggap sekarang.
+- Header `Authorization`, body status, dan script tidak dicatat: `AccessLogger` hanya mencatat metode, path, status.
+
+Kode error baru: `MIKROTIK_VPN_DISABLED` (409), `MIKROTIK_NOT_VPN_ROUTER` (409),
+`MIKROTIK_VPN_ADDRESS_EXHAUSTED` (503).
 
 ## Kode error
 

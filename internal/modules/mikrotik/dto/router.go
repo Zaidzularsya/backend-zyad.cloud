@@ -51,8 +51,10 @@ type RouterResponse struct {
 	LastCheckAt       *time.Time             `json:"last_check_at,omitempty"`
 	LastCheckStatus   string                 `json:"last_check_status,omitempty"`
 	RouterOSVersion   string                 `json:"routeros_version,omitempty"`
-	CreatedAt         time.Time              `json:"created_at"`
-	UpdatedAt         time.Time              `json:"updated_at"`
+	// VPN is null for a router with its own reachable address.
+	VPN       *RouterVPNResponse `json:"vpn"`
+	CreatedAt time.Time          `json:"created_at"`
+	UpdatedAt time.Time          `json:"updated_at"`
 }
 
 // SetupSnapshotResponse is the last applied setup input (no hosts), or null.
@@ -78,6 +80,7 @@ func RouterFromDomain(r domain.Router) RouterResponse {
 		IsolirProfileName: r.IsolirProfileName, IsolirRedirectURL: r.IsolirRedirectURL,
 		LastCheckAt: r.LastCheckAt, LastCheckStatus: r.LastCheckStatus,
 		RouterOSVersion: r.RouterOSVersion, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		VPN: routerVPNFromDomain(r.VPN),
 	}
 }
 

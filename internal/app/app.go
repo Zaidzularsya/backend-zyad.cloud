@@ -757,7 +757,7 @@ func New(ctx context.Context) (*App, error) {
 		Locker:         crmrepo.NewAdvisoryLocker(db),
 	}), redisClient)
 
-	mikrotikModule := buildMikrotik(cfg, db, mikrotikBuild{
+	mikrotikModule, err := buildMikrotik(cfg, db, mikrotikBuild{
 		Accounts:    receivableModule.Accounts,
 		Contacts:    crmContactSvc,
 		Products:    catalogProductService,
@@ -773,6 +773,9 @@ func New(ctx context.Context) (*App, error) {
 		},
 		OnboardPermissions: mikrotikOnboardingPermissions{checker: permService},
 	})
+	if err != nil {
+		return nil, fmt.Errorf("build mikrotik: %w", err)
+	}
 
 	// Receivable must not import mikrotik: the public invoice page gets the
 	// recovery stage through this port.
@@ -851,6 +854,8 @@ func New(ctx context.Context) (*App, error) {
 		CRMTenantCheckoutHandler:         crmTenantCheckoutHandler,
 		ReceivableAccountHandler:         receivableModule.AccountHandler,
 		MikrotikRouterHandler:            mikrotikModule.Router,
+		MikrotikVPNHandler:               mikrotikModule.VPN,
+		MikrotikVPNHubHandler:            mikrotikModule.VPNHub,
 		MikrotikSetupHandler:             mikrotikModule.Setup,
 		MikrotikSecretHandler:            mikrotikModule.Secret,
 		MikrotikSecretOnboardingHandler:  mikrotikModule.SecretOnboarding,

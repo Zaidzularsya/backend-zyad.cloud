@@ -16222,6 +16222,234 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/vpn:
+    get:
+      summary: Status VPN router tanpa IP publik
+      operationId: getMikrotikVPNStatus
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Memberi tahu frontend apakah onboarding router tanpa IP publik tersedia (`MIKROTIK_VPN_ENABLED`). Permission: `mikrotik_router.read`. Mewajibkan entitlement `mikrotik.enabled`."
+      responses:
+        '200':
+          description: "Success"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNStatusEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/vpn:
+    post:
+      summary: Daftarkan router tanpa IP publik dan buat script onboarding
+      operationId: createMikrotikVPNRouter
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Membuat router yang dijangkau lewat VPN hub (alamat tunnel dialokasikan otomatis) dan mengembalikan script RouterOS satu kali. Script memuat rahasia: simpan hanya di sisi pengguna; respons memakai `Cache-Control: no-store` dan script tidak bisa diambil lagi (buat script baru lewat `POST /routers/{id}/vpn/script`). Router tidak diuji koneksinya saat dibuat. `protocol` kosong berarti `wireguard` untuk v7 dan `openvpn` untuk v6 (v6 tidak mendukung wireguard). `port` adalah port API router (default 8728). Permission: `mikrotik_router.create`. Mewajibkan entitlement `mikrotik.enabled`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikCreateVPNRouterRequest'}
+      responses:
+        '201':
+          description: "Created"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_VPN_DISABLED | MIKROTIK_ROUTER_NAME_TAKEN"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '429':
+          description: "RATE_LIMITED (bucket 20 panggilan per menit per organization, dipakai bersama route yang menghubungi router)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '503':
+          description: "MIKROTIK_VPN_ADDRESS_EXHAUSTED (alamat tunnel untuk protokol itu habis; alamat tidak pernah dipakai ulang)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/{id}/vpn/script:
+    post:
+      summary: Buat script VPN baru untuk router
+      operationId: rotateMikrotikVPNScript
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Mengganti seluruh kredensial tunnel router dan mengembalikan script baru satu kali; tunnel lama berhenti bekerja. Status isolir tidak berubah. Endpoint router tidak bisa diubah lewat `PATCH`. Respons memakai `Cache-Control: no-store`. Permission: `mikrotik_router.update`. Mewajibkan entitlement `mikrotik.enabled`."
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikRotateVPNScriptRequest'}
+      responses:
+        '200':
+          description: "Success"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '404':
+          description: "MIKROTIK_ROUTER_NOT_FOUND"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_VPN_DISABLED | MIKROTIK_NOT_VPN_ROUTER"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '429':
+          description: "RATE_LIMITED (bucket 20 panggilan per menit per organization, dipakai bersama route yang menghubungi router)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '503':
+          description: "MIKROTIK_VPN_ADDRESS_EXHAUSTED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/{id}/vpn/cleanup-script:
+    get:
+      summary: Script pembersih VPN untuk router
+      operationId: getMikrotikVPNCleanupScript
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Script RouterOS tanpa rahasia yang menghapus semua objek yang dibuat script onboarding. Versi mayor dipilih 7 bila versi RouterOS tersimpan diawali 7 atau protokol peer wireguard, selain itu 6. Tetap tersedia saat `MIKROTIK_VPN_ENABLED=false` supaya router VPN lama masih bisa dihapus. Permission: `mikrotik_router.read`. Mewajibkan entitlement `mikrotik.enabled`."
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: "Success"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNCleanupScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '404':
+          description: "MIKROTIK_ROUTER_NOT_FOUND"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_NOT_VPN_ROUTER"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/internal/vpn/peers:
+    get:
+      summary: Daftar peer VPN aktif (agent hub)
+      operationId: listMikrotikVPNHubPeers
+      tags:
+      - Mikrotik
+      security:
+      - MikrotikVPNHubToken: []
+      description: "Hanya untuk agent di VPN hub: seluruh peer aktif lintas tenant. Autentikasi `Authorization: Bearer <MIKROTIK_VPN_HUB_TOKEN>`; route ini tidak terdaftar (404) saat `MIKROTIK_VPN_ENABLED=false`. Semua kegagalan autentikasi memberi 401 dengan body identik. Respons memuat hash password dan `Cache-Control: no-store`; kedua daftar selalu berupa array."
+      responses:
+        '200':
+          description: "Success"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNHubPeersEnvelope'}
+        '401':
+          description: "UNAUTHORIZED (token tidak ada atau salah)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/internal/vpn/status:
+    post:
+      summary: Laporan status peer VPN (agent hub)
+      operationId: reportMikrotikVPNHubStatus
+      tags:
+      - Mikrotik
+      security:
+      - MikrotikVPNHubToken: []
+      description: "Agent melaporkan peer yang sedang terhubung. Nama peer yang tidak dikenal atau kosong dilewati. Maksimal 20000 peer dan 1 MiB per request (lebih dari itu 422). `last_seen_at` di masa depan dianggap sekarang. Autentikasi sama dengan `GET /internal/vpn/peers`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikVPNHubStatusRequest'}
+      responses:
+        '204':
+          description: "Disimpan"
+        '401':
+          description: "UNAUTHORIZED (token tidak ada atau salah)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR (body bukan JSON valid, lebih dari 1 MiB, atau lebih dari 20000 peer)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
   /api/v1/app/mikrotik/routers/{id}:
     get:
       summary: Get a Mikrotik router
@@ -20055,6 +20283,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    MikrotikVPNHubToken:
+      type: http
+      scheme: bearer
+      description: "Token bersama agent VPN hub (`MIKROTIK_VPN_HUB_TOKEN`), bukan JWT."
   schemas:
     StorageObjectClass:
       type: string
@@ -27588,6 +27820,97 @@ components:
         routeros_version: {type: string}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    MikrotikVPNStatusEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [enabled]
+          properties:
+            enabled: {type: boolean}
+    MikrotikCreateVPNRouterRequest:
+      type: object
+      required: [name, version]
+      properties:
+        name: {type: string, maxLength: 100}
+        version: {type: string, enum: [v6, v7]}
+        protocol: {type: string, enum: [openvpn, wireguard], description: "Kosong = wireguard (v7) atau openvpn (v6)."}
+        port: {type: integer, minimum: 1, maximum: 65535, description: "Port API router, default 8728."}
+    MikrotikRotateVPNScriptRequest:
+      type: object
+      required: [version]
+      properties:
+        version: {type: string, enum: [v6, v7]}
+        protocol: {type: string, enum: [openvpn, wireguard]}
+        port: {type: integer, minimum: 1, maximum: 65535, description: "Kosong/0 = pertahankan port saat ini."}
+    MikrotikVPNScriptEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [router, script]
+          properties:
+            router: {$ref: '#/components/schemas/MikrotikRouter'}
+            script: {type: string, description: "Script RouterOS dengan rahasia; hanya dikirim sekali."}
+    MikrotikVPNCleanupScriptEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [script]
+          properties:
+            script: {type: string}
+    MikrotikVPNHubPeersEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [openvpn, wireguard]
+          properties:
+            openvpn:
+              type: array
+              items:
+                type: object
+                required: [name, password_sha256, address]
+                properties:
+                  name: {type: string}
+                  password_sha256: {type: string}
+                  address: {type: string}
+            wireguard:
+              type: array
+              items:
+                type: object
+                required: [name, public_key, address]
+                properties:
+                  name: {type: string}
+                  public_key: {type: string}
+                  address: {type: string}
+    MikrotikVPNHubStatusRequest:
+      type: object
+      required: [peers]
+      properties:
+        peers:
+          type: array
+          maxItems: 20000
+          items:
+            type: object
+            required: [name, connected]
+            properties:
+              name: {type: string}
+              connected: {type: boolean}
+              last_seen_at: {type: string, format: date-time}
     MikrotikRouterEnvelope:
       type: object
       required: [success, message, data]

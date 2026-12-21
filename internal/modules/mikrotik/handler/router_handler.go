@@ -254,6 +254,13 @@ func failRouter(c *gin.Context, err error) {
 			"Router tidak dapat dihapus karena masih ada pelanggan yang terisolir atau tugas isolir/pemulihan yang belum selesai. Pulihkan pelanggan dan tunggu tugas selesai terlebih dahulu.")
 	case errors.Is(err, mikrotik.ErrSecretNotPairable):
 		response.Error(c, http.StatusConflict, "MIKROTIK_SECRET_NOT_PAIRABLE", err.Error())
+	case errors.Is(err, mikrotik.ErrVPNDisabled):
+		response.Error(c, http.StatusConflict, "MIKROTIK_VPN_DISABLED", "Fitur router tanpa IP publik (VPN) belum diaktifkan di platform ini.")
+	case errors.Is(err, mikrotik.ErrNotVPNRouter):
+		response.Error(c, http.StatusConflict, "MIKROTIK_NOT_VPN_ROUTER", "Router ini tidak memakai VPN, jadi tidak punya script VPN.")
+	case errors.Is(err, mikrotik.ErrVPNAddressExhausted):
+		response.Error(c, http.StatusServiceUnavailable, "MIKROTIK_VPN_ADDRESS_EXHAUSTED",
+			"Alamat VPN untuk protokol ini sudah habis. Coba protokol lain atau hubungi admin platform.")
 	case errors.Is(err, mikrotik.ErrRouterNameTaken):
 		response.Error(c, http.StatusConflict, "MIKROTIK_ROUTER_NAME_TAKEN", "router name is already used")
 	case errors.Is(err, mikrotik.ErrModeInvalid):

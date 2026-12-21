@@ -221,9 +221,12 @@ func TestProductCatalog(t *testing.T) {
 
 func TestBuildMikrotik_WiresAllHandlers(t *testing.T) {
 	// Repositories only keep the pool pointer; nothing touches the database here.
-	m := buildMikrotik(config.Config{}, nil, mikrotikBuild{
+	m, err := buildMikrotik(config.Config{}, nil, mikrotikBuild{
 		Accounts: &fakeAccounts{}, Contacts: &fakeContacts{}, Products: fakeProducts{},
 	})
+	if err != nil {
+		t.Fatalf("buildMikrotik: %v", err)
+	}
 	if m.Router == nil || m.Setup == nil || m.Secret == nil || m.Policy == nil || m.Onboarding == nil || m.Public == nil {
 		t.Fatalf("handlers must all be built: %+v", m)
 	}

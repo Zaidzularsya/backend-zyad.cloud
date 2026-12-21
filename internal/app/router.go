@@ -119,6 +119,11 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		deps.WhatsAppWebhookHandler.RegisterRoutes(api)
 	}
 
+	// The VPN hub agent authenticates with a shared token (not JWT/tenant host).
+	if deps.MikrotikVPNHubHandler != nil {
+		deps.MikrotikVPNHubHandler.RegisterRoutes(api)
+	}
+
 	// Link penawaran publik: akses lewat token (bukan JWT/tenant host), dengan
 	// rate limit per IP dan per token. Detail di handler.
 	if deps.CRMPublicQuotationHandler != nil {
