@@ -154,15 +154,123 @@ func TestVPNOtherTenantCannotSeeOrRotate(t *testing.T) {
 	}
 }
 
-func TestVPNRotateNotFoundForRegularRouter(t *testing.T) {
+func TestVPNRotateRefusesRegularRouter(t *testing.T) {
 	e := setupRouter(t)
 	regular := e.create(t, e.tenants.A.Scope, "regular")
 	_, err := vpnRepo(e).Rotate(e.ctx, e.tenants.A.Scope, regular.ID, repository.RotateVPNParams{
 		Port: 8728, PasswordEncrypted: "x", Protocol: domain.VPNOpenVPN, PeerName: "t-" + uniqueSuffix(),
 		Credential: repository.VPNCredential{PasswordSHA256: strings.Repeat("b", 64)},
 	})
-	if !errors.Is(err, mikrotik.ErrRouterNotFound) {
+	if !errors.Is(err, mikrotik.ErrNotVPNRouter) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestVPNRotateKeepsPortAndRestoresUsername(t *testing.T) {
+	e := setupRouter(t)
+	scope := e.tenants.A.Scope
+	p := openVPNParams("defaults")
+	p.Port = 8730
+	r := createVPN(t, e, scope, p)
+	rotated, err := vpnRepo(e).Rotate(e.ctx, scope, r.ID, repository.RotateVPNParams{
+		Username: "zyad-vpn-api", PasswordEncrypted: "enc:new", Protocol: domain.VPNOpenVPN, PeerName: "t-" + uniqueSuffix(),
+		Credential: repository.VPNCredential{PasswordSHA256: strings.Repeat("b", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Port != 8730 || rotated.Username != "zyad-vpn-api" {
+		t.Fatalf("port %d username %q", rotated.Port, rotated.Username)
+	}
+}
+
+// Rotate and SoftDelete must lock the router row first, or they can deadlock.
+func TestVPNRotateLocksRouterBeforePeer(t *testing.T) {
+	e := setupRouter(t)
+	scope := e.tenants.A.Scope
+	r := createVPN(t, e, scope, openVPNParams("locks"))
+
+	holder, err := e.db.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(e.ctx) }()
+	if _, err := holder.Exec(e.ctx, "SELECT set_config('app.organization_id', $1, true)", scope.OrganizationID()); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := holder.QueryRow(e.ctx, `SELECT id FROM mikrotik_routers WHERE id = $1 FOR UPDATE`, r.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := vpnRepo(e).Rotate(e.ctx, scope, r.ID, repository.RotateVPNParams{
+			Port: 8728, PasswordEncrypted: "enc:new", Protocol: domain.VPNOpenVPN, PeerName: "t-" + uniqueSuffix(),
+			Credential: repository.VPNCredential{PasswordSHA256: strings.Repeat("b", 64)},
+		})
+		done <- err
+	}()
+	waiting := false
+	for deadline := time.Now().Add(5 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := e.db.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%mikrotik_routers%')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !waiting {
+		t.Fatal("Rotate did not wait for the router row")
+	}
+	// While Rotate waits for the router, the peer row must still be free.
+	if err := holder.QueryRow(e.ctx, `SELECT router_id FROM mikrotik_router_vpns WHERE router_id = $1 FOR UPDATE NOWAIT`, r.ID).Scan(&id); err != nil {
+		t.Errorf("peer row is locked before the router row: %v", err)
+	}
+	if err := holder.Rollback(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("rotate after release: %v", err)
+	}
+}
+
+func TestVPNAddressPoolExhausted(t *testing.T) {
+	e := setupRouter(t)
+	scope := e.tenants.A.Scope
+	existing := createVPN(t, e, scope, openVPNParams("last"))
+	for _, c := range []struct {
+		sequence string
+		params   repository.CreateVPNRouterParams
+	}{
+		{"mikrotik_vpn_openvpn_seq", openVPNParams("full-ovpn")},
+		{"mikrotik_vpn_wireguard_seq", wireGuardParams("full-wg")},
+	} {
+		var last int64
+		var called bool
+		if err := e.db.QueryRow(e.ctx, "SELECT last_value, is_called FROM "+c.sequence).Scan(&last, &called); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := e.db.Exec(e.ctx, "SELECT setval($1::regclass, $2, $3)", c.sequence, last, called); err != nil {
+				t.Errorf("restore %s: %v", c.sequence, err)
+			}
+		})
+		if _, err := e.db.Exec(e.ctx, "SELECT setval($1::regclass, 16382, true)", c.sequence); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := vpnRepo(e).CreateRouter(e.ctx, scope, c.params); !errors.Is(err, mikrotik.ErrVPNAddressExhausted) {
+			t.Errorf("%s: err = %v", c.sequence, err)
+		}
+	}
+	// Changing protocol needs a new address too; the old peer must survive the failure.
+	wg := wireGuardParams("x")
+	_, err := vpnRepo(e).Rotate(e.ctx, scope, existing.ID, repository.RotateVPNParams{
+		Port: 8728, PasswordEncrypted: "x", Protocol: wg.Protocol, PeerName: wg.PeerName, Credential: wg.Credential,
+	})
+	if !errors.Is(err, mikrotik.ErrVPNAddressExhausted) {
+		t.Errorf("rotate: err = %v", err)
+	}
+	if _, ok := activePeer(t, e, existing.VPN.PeerName); !ok {
+		t.Error("peer must be unchanged after a failed rotate")
 	}
 }
 

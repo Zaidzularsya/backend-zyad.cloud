@@ -91,7 +91,8 @@ type RouterService struct {
 	secret         string
 	allowedPrivate []netip.Prefix
 	validateHost   func(ctx context.Context, host string, allowed []netip.Prefix) ([]netip.Addr, bool, error)
-	now            func() time.Time // injectable clock for the stats cache
+	vpns           VPNReader        // nil until SetVPNReader
+	now            func() time.Time // injectable clock
 
 	statsMu    sync.Mutex
 	statsCache map[string]statsCacheEntry
@@ -107,6 +108,38 @@ func NewRouterService(repo repository.RouterRepository, factory ClientFactory, s
 		now:            time.Now,
 		statsCache:     map[string]statsCacheEntry{},
 	}
+}
+
+// VPNReader reads the VPN peers of routers; satisfied by repository.VPNRepository.
+type VPNReader interface {
+	ByRouterIDs(ctx context.Context, scope coretenant.Scope, ids []string, now time.Time) (map[string]domain.RouterVPN, error)
+}
+
+// SetVPNReader makes every loaded router carry its VPN peer. Without a reader a
+// VPN router is treated as a regular one, whose address the host policy refuses.
+func (s *RouterService) SetVPNReader(r VPNReader) { s.vpns = r }
+
+// attachVPN fills VPN on routers loaded from the repository. A read error is
+// returned: guessing would apply the wrong host policy.
+func (s *RouterService) attachVPN(ctx context.Context, scope coretenant.Scope, routers []domain.Router) error {
+	if s.vpns == nil || len(routers) == 0 {
+		return nil
+	}
+	ids := make([]string, len(routers))
+	for i, r := range routers {
+		ids[i] = r.ID
+	}
+	vpns, err := s.vpns.ByRouterIDs(ctx, scope, ids, s.now().UTC())
+	if err != nil {
+		return fmt.Errorf("load router vpn: %w", err)
+	}
+	for i := range routers {
+		routers[i].VPN = nil
+		if v, ok := vpns[routers[i].ID]; ok {
+			routers[i].VPN = &v
+		}
+	}
+	return nil
 }
 
 func invalid(msg string) error { return &mikrotik.InvalidInputError{Message: msg} }
@@ -244,8 +277,12 @@ func translateClientError(err error, secrets ...string) error {
 // storeError keeps known repository sentinels and replaces anything else with a
 // fixed message, since the raw error could echo the values we tried to store.
 func storeError(err error, secrets ...string) error {
-	if errors.Is(err, mikrotik.ErrRouterNotFound) || errors.Is(err, mikrotik.ErrRouterNameTaken) {
-		return err
+	for _, known := range []error{
+		mikrotik.ErrRouterNotFound, mikrotik.ErrRouterNameTaken, mikrotik.ErrNotVPNRouter, mikrotik.ErrVPNAddressExhausted,
+	} {
+		if errors.Is(err, known) {
+			return err
+		}
 	}
 	slog.Warn("mikrotik: router store failed", "error", scrub(err.Error(), secrets...), "type", fmt.Sprintf("%T", err))
 	return errors.New("store router failed")
@@ -351,7 +388,15 @@ func (s *RouterService) Get(ctx context.Context, scope coretenant.Scope, id stri
 	if !validID(id) {
 		return domain.Router{}, mikrotik.ErrRouterNotFound
 	}
-	return s.repo.FindByID(ctx, scope, id)
+	router, err := s.repo.FindByID(ctx, scope, id)
+	if err != nil {
+		return domain.Router{}, err
+	}
+	routers := []domain.Router{router}
+	if err := s.attachVPN(ctx, scope, routers); err != nil {
+		return domain.Router{}, err
+	}
+	return routers[0], nil
 }
 
 // Summary returns the database-only secret and task counts of one router.
@@ -363,7 +408,14 @@ func (s *RouterService) Summary(ctx context.Context, scope coretenant.Scope, id 
 }
 
 func (s *RouterService) List(ctx context.Context, scope coretenant.Scope, limit, offset int) ([]domain.Router, int64, error) {
-	return s.repo.List(ctx, scope, limit, offset)
+	routers, total, err := s.repo.List(ctx, scope, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.attachVPN(ctx, scope, routers); err != nil {
+		return nil, 0, err
+	}
+	return routers, total, nil
 }
 
 // Check probes the stored router and records the outcome. On a failed probe it
@@ -379,7 +431,7 @@ func (s *RouterService) Check(ctx context.Context, scope coretenant.Scope, id st
 	if err := s.repo.RecordCheck(ctx, scope, id, checkStatusFor(checkErr), version); err != nil {
 		return domain.Router{}, err
 	}
-	refreshed, err := s.repo.FindByID(ctx, scope, id)
+	refreshed, err := s.Get(ctx, scope, id)
 	if err != nil {
 		return domain.Router{}, err
 	}
@@ -522,6 +574,7 @@ func (s *RouterService) Update(ctx context.Context, scope coretenant.Scope, id s
 	if err != nil {
 		return domain.Router{}, storeError(err, newPassword, s.storedPassword(current), derefStr(params.PasswordEncrypted), current.PasswordEncrypted)
 	}
+	updated.VPN = current.VPN // the endpoint is locked, so the peer is unchanged
 	s.dropStats(scope, id)
 	if connectionChanged {
 		// Bookkeeping after a committed update (no shared transaction): log, do not fail.

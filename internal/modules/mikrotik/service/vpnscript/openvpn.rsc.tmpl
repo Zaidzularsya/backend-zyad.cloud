@@ -1,0 +1,11 @@
+{{template "version-block" .}}{
+{{template "version" .}}{{template "preconditions" .}}{{template "remove-old" . -}}
+/file print file=zyad-vpn-ca
+:delay 2
+/file set zyad-vpn-ca.txt contents="{{.CA}}"
+:delay 1
+/certificate import file-name=zyad-vpn-ca.txt passphrase=""
+:delay 1
+/file remove [find where name~"^zyad-vpn-ca.txt"]
+/interface ovpn-client add name=zyad-vpn comment=zyad-vpn connect-to={{.Endpoint}} port={{.Port}} user={{.PeerName}} password="{{.Password}}" auth=sha1 mode=ip {{if eq .Major 7}}protocol=tcp cipher=aes256-cbc{{else}}cipher=aes256{{end}} verify-server-certificate=yes add-default-route=no disabled=no
+{{template "access" .}}}

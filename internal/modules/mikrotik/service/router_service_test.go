@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	corecrypto "zyad.cloud/internal/core/crypto"
 	coretenant "zyad.cloud/internal/core/tenant"
@@ -757,5 +758,106 @@ func TestUpdateVPNRouterLocksEndpoint(t *testing.T) {
 	}
 	if factory.detectCalls != 0 {
 		t.Fatal("unchanged endpoint must not probe")
+	}
+}
+
+type fakeVPNReader struct {
+	vpns map[string]domain.RouterVPN
+	err  error
+	ids  [][]string
+}
+
+func (f *fakeVPNReader) ByRouterIDs(_ context.Context, _ coretenant.Scope, ids []string, _ time.Time) (map[string]domain.RouterVPN, error) {
+	f.ids = append(f.ids, ids)
+	return f.vpns, f.err
+}
+
+// storedVPNRouter stores the router as the repository returns it: without VPN.
+func storedVPNRouter(t *testing.T, svc *RouterService, repo *fakeRepo) (domain.Router, *fakeVPNReader) {
+	t.Helper()
+	r := vpnRouter(t, repo, "198.18.0.10")
+	reader := &fakeVPNReader{vpns: map[string]domain.RouterVPN{r.ID: *r.VPN}}
+	r.VPN = nil
+	repo.routers[r.ID] = r
+	svc.SetVPNReader(reader)
+	return r, reader
+}
+
+func TestVPNReaderFillsEveryLoadedRouter(t *testing.T) {
+	ctx, scope := context.Background(), testScope(t)
+	own := netip.MustParsePrefix("198.18.0.10/32")
+	svc, repo, factory := newTestService(t)
+	r, reader := storedVPNRouter(t, svc, repo)
+	regular := r
+	regular.ID, regular.Name, regular.Host = "00000000-0000-0000-0000-0000000000f2", "Regular", "10.8.0.2"
+	repo.routers[regular.ID] = regular
+
+	if got, err := svc.Get(ctx, scope, r.ID); err != nil || got.VPN == nil || got.VPN.Address.String() != "198.18.0.10" {
+		t.Fatalf("Get: %+v %v", got.VPN, err)
+	}
+	if got, err := svc.Get(ctx, scope, regular.ID); err != nil || got.VPN != nil {
+		t.Fatalf("Get regular: %+v %v", got.VPN, err)
+	}
+	calls := len(reader.ids)
+	list, total, err := svc.List(ctx, scope, 10, 0)
+	if err != nil || total != 2 || len(reader.ids) != calls+1 {
+		t.Fatalf("List: %d %v, %d reads", total, err, len(reader.ids)-calls)
+	}
+	for _, item := range list {
+		if (item.VPN != nil) != (item.ID == r.ID) {
+			t.Fatalf("List: %s VPN = %+v", item.Name, item.VPN)
+		}
+	}
+
+	// Paths that dial must use the /32, and return the router with its VPN.
+	dialed := func(name string) {
+		t.Helper()
+		if got := factory.lastEndpoint.AllowedPrivate; len(got) != 1 || got[0] != own {
+			t.Fatalf("%s: AllowedPrivate = %v", name, got)
+		}
+		factory.lastEndpoint = pmk.Endpoint{}
+	}
+	if _, _, _, err := svc.openClient(ctx, scope, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	dialed("openClient")
+	checked, _ := svc.Check(ctx, scope, r.ID)
+	if checked.VPN == nil {
+		t.Fatal("Check must return the VPN")
+	}
+	dialed("Check")
+	_, _ = svc.Stats(ctx, scope, r.ID)
+	dialed("Stats")
+	password := "new-password"
+	updated, err := svc.Update(ctx, scope, r.ID, UpdateInput{Password: &password})
+	if err != nil || updated.VPN == nil {
+		t.Fatalf("Update: %+v %v", updated.VPN, err)
+	}
+	dialed("Update")
+	host := "10.8.0.9"
+	if _, err := svc.Update(ctx, scope, r.ID, UpdateInput{Host: &host}); !errors.Is(err, mikrotik.ErrInvalidInput) {
+		t.Fatalf("endpoint lock: %v", err)
+	}
+}
+
+func TestVPNReaderErrorIsReturned(t *testing.T) {
+	ctx, scope := context.Background(), testScope(t)
+	svc, repo, factory := newTestService(t)
+	r, reader := storedVPNRouter(t, svc, repo)
+	reader.err = errors.New("db down")
+	if _, err := svc.Get(ctx, scope, r.ID); !errors.Is(err, reader.err) {
+		t.Errorf("Get: %v", err)
+	}
+	if _, _, err := svc.List(ctx, scope, 10, 0); !errors.Is(err, reader.err) {
+		t.Errorf("List: %v", err)
+	}
+	if _, err := svc.Check(ctx, scope, r.ID); !errors.Is(err, reader.err) {
+		t.Errorf("Check: %v", err)
+	}
+	if err := svc.Delete(ctx, scope, r.ID, testActor); !errors.Is(err, reader.err) {
+		t.Errorf("Delete: %v", err)
+	}
+	if factory.newCalls != 0 || len(repo.routers) != 1 {
+		t.Error("nothing may be dialed or deleted")
 	}
 }

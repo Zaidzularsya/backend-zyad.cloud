@@ -210,3 +210,13 @@ var (
 	// ErrSecretHasContract: the secret's customer already has a contract.
 	ErrSecretHasContract = errors.New("ppp secret is already onboarded with a contract")
 )
+
+// Router tanpa IP publik lewat VPN hub.
+var (
+	// ErrVPNDisabled: MIKROTIK_VPN_ENABLED is off, so no VPN script can be created.
+	ErrVPNDisabled = errors.New("the vpn for routers without a public ip is not enabled")
+	// ErrNotVPNRouter: the router exists but is not connected through the VPN hub.
+	ErrNotVPNRouter = errors.New("this router does not use the vpn")
+	// ErrVPNAddressExhausted: every address of the protocol was handed out; addresses are never reused.
+	ErrVPNAddressExhausted = errors.New("no vpn address is left for this protocol")
+)

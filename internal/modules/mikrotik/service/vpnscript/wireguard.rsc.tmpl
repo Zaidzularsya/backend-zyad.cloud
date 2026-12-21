@@ -1,0 +1,7 @@
+{{- /* listen-port: the RouterOS default 13231 may already be taken by another WireGuard interface. */ -}}
+{{template "version-block" .}}{
+{{template "version" .}}{{template "preconditions" .}}{{template "remove-old" . -}}
+/interface wireguard add name=zyad-vpn comment=zyad-vpn listen-port=51998 private-key="{{.PrivateKey}}" disabled=no
+/interface wireguard peers add interface=zyad-vpn comment=zyad-vpn public-key="{{.HubPublicKey}}" endpoint-address={{.Endpoint}} endpoint-port={{.Port}} allowed-address={{.HubIP}}/32 persistent-keepalive=25s
+/ip address add address={{.Address}}/32 network={{.HubIP}} interface=zyad-vpn comment=zyad-vpn
+{{template "access" .}}}

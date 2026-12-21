@@ -1,0 +1,89 @@
+{{- /*
+Shared parts of the RouterOS scripts. Rules for everything in this directory:
+- A script is two top-level blocks. RouterOS parses a whole block before running
+  it, so commands unknown to the other major version would hide the version
+  message; block 1 therefore holds only the version check.
+- Every check (:error) runs before the first change.
+- Text is pasted into a terminal: no tab and no question mark (completion, help).
+- Objects we create carry comment=zyad-vpn, and only those are removed. User
+  groups have no comment on v6 and imported certificates and files have none at
+  all, so these are matched by their reserved names.
+*/ -}}
+
+{{define "version" -}}
+:local zyVer [/system resource get version]
+:if ([:pick $zyVer 0 1] != "{{.Major}}") do={ :error ("ZYAD: script ini untuk RouterOS v{{.Major}}, router ini " . $zyVer . ". Pilih versi yang sesuai di zyad lalu buat script baru.") }
+{{end}}
+
+{{define "version-block" -}}
+{
+{{template "version" .}}}
+{{end}}
+
+{{- /* The date is "dec/21/2026" on v6 and early v7, "2026-12-21" on newer v7. */ -}}
+{{define "preconditions" -}}
+:local zyDate [:tostr [/system clock get date]]
+:local zyYear [:tonum [:pick $zyDate 7 11]]
+:if ([:pick $zyDate 4 5] = "-") do={ :set zyYear [:tonum [:pick $zyDate 0 4]] }
+:if ([:typeof $zyYear] != "num") do={ :set zyYear 0 }
+:if ($zyYear < 2026) do={ :error "ZYAD: jam router belum benar, aktifkan NTP lalu tempel ulang" }
+{{template "service" .}}:local zyPort [:tostr [/ip service get $zyApi port]]
+:if ($zyPort != "{{.APIPort}}") do={ :error ("ZYAD: port API di router ini " . $zyPort . ", sedangkan script ini memakai {{.APIPort}}. Buat script baru di zyad dengan port API " . $zyPort . ".") }
+{{end}}
+
+{{- /*
+Reads the API service: zyKeep = allowed addresses that are not ours, each with a
+trailing comma; zyOwn and zyAll count our entries and all entries. The address is
+an array or a comma separated string depending on the version; :toarray takes both.
+*/ -}}
+{{define "service" -}}
+:local zyApi [:pick [/ip service find where name="api"] 0]
+:local zyKeep ""
+:local zyOwn 0
+:local zyAll 0
+:foreach zyItem in=[:toarray [/ip service get $zyApi address]] do={
+  :local zyText [:tostr $zyItem]
+  :if ([:len $zyText] > 0) do={
+    :set zyAll ($zyAll + 1)
+    :if ({{range $i, $ip := .HubIPs}}{{if $i}} || {{end}}($zyText = "{{$ip}}") || ($zyText = "{{$ip}}/32"){{end}}) do={
+      :set zyOwn ($zyOwn + 1)
+    } else={
+      :set zyKeep ($zyKeep . $zyText . ",")
+    }
+  }
+}
+{{end}}
+
+{{define "remove-old" -}}
+/ip firewall filter remove [find where comment="zyad-vpn"]
+/user remove [find where comment="zyad-vpn"]
+:do { /user group remove [find where name="{{.APIUser}}"] } on-error={}
+/ip address remove [find where comment="zyad-vpn"]
+{{if eq .Major 7 -}}
+/interface wireguard peers remove [find where comment="zyad-vpn"]
+/interface wireguard remove [find where comment="zyad-vpn"]
+{{end -}}
+/interface ovpn-client remove [find where comment="zyad-vpn"]
+/certificate remove [find where name~"^zyad-vpn-ca.txt"]
+/file remove [find where name~"^zyad-vpn-ca.txt"]
+{{end}}
+
+{{define "filter-rule"}}/ip firewall filter add chain=input action=accept protocol=tcp dst-port={{.APIPort}} src-address={{.HubIP}} in-interface=zyad-vpn comment=zyad-vpn{{end}}
+
+{{- /* A service that is on without an address list already accepts the hub. */ -}}
+{{define "access" -}}
+:if ([:len [/user group find where name="{{.APIUser}}"]] = 0) do={ /user group add name={{.APIUser}} policy=api,read,write,test }
+/user add name={{.APIUser}} group={{.APIUser}} address={{.HubIP}}/32 password="{{.APIPassword}}" comment=zyad-vpn
+:if ([/ip service get $zyApi disabled] = true) do={
+  /ip service set $zyApi address={{.HubIP}}/32 disabled=no
+} else={
+  :if ($zyAll > 0) do={ /ip service set $zyApi address=($zyKeep . "{{.HubIP}}/32") }
+}
+:local zyRules [/ip firewall filter find where dynamic=no]
+:if ([:len $zyRules] = 0) do={
+  {{template "filter-rule" .}}
+} else={
+  {{template "filter-rule" .}} place-before=[:pick $zyRules 0]
+}
+:put "ZYAD: selesai. Kembali ke zyad, status akan berubah menjadi Tersambung."
+{{end}}

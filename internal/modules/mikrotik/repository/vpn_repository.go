@@ -2,13 +2,16 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	coretenant "zyad.cloud/internal/core/tenant"
+	"zyad.cloud/internal/modules/mikrotik"
 	"zyad.cloud/internal/modules/mikrotik/domain"
 	"zyad.cloud/internal/platform/database"
 )
@@ -50,8 +53,11 @@ type CreateVPNRouterParams struct {
 	CreatedBy         string
 }
 
+// RotateVPNParams: a zero Port keeps the current port and an empty Username the
+// current username.
 type RotateVPNParams struct {
 	Port              int
+	Username          string
 	PasswordEncrypted string
 	Protocol          domain.VPNProtocol
 	PeerName          string
@@ -79,7 +85,7 @@ type VPNRepository interface {
 	CreateRouter(ctx context.Context, scope coretenant.Scope, p CreateVPNRouterParams) (domain.Router, error)
 	// Rotate replaces the peer credential (and protocol/address when the protocol
 	// changes) without resetting isolir state; ErrRouterNotFound when the router is
-	// not a live VPN router in the scope.
+	// not live in the scope, ErrNotVPNRouter when it has no active peer.
 	Rotate(ctx context.Context, scope coretenant.Scope, routerID string, p RotateVPNParams) (domain.Router, error)
 	// ByRouterIDs returns the active peers of the given routers, keyed by router id.
 	ByRouterIDs(ctx context.Context, scope coretenant.Scope, ids []string, now time.Time) (map[string]domain.RouterVPN, error)
@@ -97,6 +103,9 @@ func NewVPNRepository(db *database.Pool) VPNRepository {
 	return &vpnRepository{db: db}
 }
 
+// sequenceLimitExceeded is the SQLSTATE of nextval() past MAXVALUE.
+const sequenceLimitExceeded = "2200H"
+
 // Addresses are base + nextval, so they are unique and never reused: sequences only move forward.
 func allocateVPNAddress(ctx context.Context, tx pgx.Tx, protocol domain.VPNProtocol) (netip.Addr, error) {
 	var query string
@@ -110,6 +119,10 @@ func allocateVPNAddress(ctx context.Context, tx pgx.Tx, protocol domain.VPNProto
 	}
 	var s string
 	if err := tx.QueryRow(ctx, query).Scan(&s); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == sequenceLimitExceeded {
+			return netip.Addr{}, mikrotik.ErrVPNAddressExhausted
+		}
 		return netip.Addr{}, err
 	}
 	return netip.ParseAddr(s)
@@ -168,18 +181,27 @@ func (r *vpnRepository) Rotate(ctx context.Context, scope coretenant.Scope, rout
 	orgID := scope.OrganizationID()
 	var out domain.Router
 	err := withScopedTx(ctx, r.db, scope, func(tx pgx.Tx) error {
-		// Lock the peer row; the join guarantees the router is live and in this organization.
+		// Router row first, peer row second: the order SoftDelete uses, so the two cannot deadlock.
+		var found bool
+		if err := tx.QueryRow(ctx, `
+			SELECT true FROM mikrotik_routers
+			WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
+			FOR NO KEY UPDATE`, routerID, orgID).Scan(&found); err != nil {
+			return err // pgx.ErrNoRows -> ErrRouterNotFound
+		}
 		var oldProtocol string
 		var addr netip.Addr
 		var lastConnected *time.Time
 		err := tx.QueryRow(ctx, `
-			SELECT v.protocol, v.address, v.last_connected_at
-			FROM mikrotik_router_vpns v
-			JOIN mikrotik_routers rt ON rt.organization_id = v.organization_id AND rt.id = v.router_id
-			WHERE v.router_id = $1 AND v.organization_id = $2 AND v.revoked_at IS NULL AND rt.deleted_at IS NULL
-			FOR UPDATE OF v`, routerID, orgID).Scan(&oldProtocol, &addr, &lastConnected)
+			SELECT protocol, address, last_connected_at
+			FROM mikrotik_router_vpns
+			WHERE router_id = $1 AND organization_id = $2 AND revoked_at IS NULL
+			FOR UPDATE`, routerID, orgID).Scan(&oldProtocol, &addr, &lastConnected)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mikrotik.ErrNotVPNRouter
+		}
 		if err != nil {
-			return err // pgx.ErrNoRows -> ErrRouterNotFound
+			return err
 		}
 		if domain.VPNProtocol(oldProtocol) != p.Protocol {
 			if addr, err = allocateVPNAddress(ctx, tx, p.Protocol); err != nil {
@@ -198,11 +220,12 @@ func (r *vpnRepository) Rotate(ctx context.Context, scope coretenant.Scope, rout
 		// Own UPDATE instead of RouterRepository.Update: a new tunnel address must not reset isolir_ready.
 		out, err = scanRouter(tx.QueryRow(ctx, `
 			UPDATE mikrotik_routers
-			SET host = $3, port = $4, password_encrypted = $5, updated_at = now(),
-				updated_by = COALESCE($6, updated_by)
+			SET host = $3, port = COALESCE(NULLIF($4::integer, 0), port), password_encrypted = $5, updated_at = now(),
+				updated_by = COALESCE($6, updated_by), username = COALESCE($7, username)
 			WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
 			RETURNING `+routerColumns,
-			routerID, orgID, addr.String(), p.Port, p.PasswordEncrypted, nullableString(p.UpdatedBy)))
+			routerID, orgID, addr.String(), p.Port, p.PasswordEncrypted, nullableString(p.UpdatedBy),
+			nullableString(p.Username)))
 		if err != nil {
 			return err
 		}
