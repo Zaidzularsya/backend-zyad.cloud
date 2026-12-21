@@ -33,7 +33,7 @@ func TestEntitlementSourcesAccepted(t *testing.T) {
 		_, _ = db.Exec(context.Background(), `DELETE FROM organizations WHERE id = $1`, organization.ID)
 	})
 
-	for _, source := range []string{"contract", "default"} {
+	for _, source := range []string{"contract", "default", "base", "tenant_contract"} {
 		if _, err := db.Exec(ctx, `
 			INSERT INTO organization_entitlements (organization_id, feature_key, source, limits)
 			VALUES ($1, 'user.max', $2, '{}'::jsonb)`, organization.ID, source); err != nil {
@@ -99,14 +99,31 @@ func TestFindEffectivePrefersContractOverPlanAndDefault(t *testing.T) {
 		return effective.Source, effective.Limits["value"].(float64)
 	}
 
-	put(model.EntitlementSourcePlan, "sub-1", 10, nil)
+	put(model.EntitlementSourceBase, "", 7, nil)
+	if source, value := valueOf(); source != model.EntitlementSourceBase || value != 7 {
+		t.Fatalf("base only winner = %s/%v", source, value)
+	}
 	put(model.EntitlementSourceDefault, "", 1, nil)
+	if source, value := valueOf(); source != model.EntitlementSourceDefault || value != 1 {
+		t.Fatalf("default vs base winner = %s/%v", source, value)
+	}
+	put(model.EntitlementSourceTenantContract, "tenant-ctr", 3, nil)
+	if source, value := valueOf(); source != model.EntitlementSourceTenantContract || value != 3 {
+		t.Fatalf("tenant contract vs default winner = %s/%v", source, value)
+	}
+	put(model.EntitlementSourcePlan, "sub-1", 10, nil)
 	if source, value := valueOf(); source != model.EntitlementSourcePlan || value != 10 {
 		t.Fatalf("plan vs default winner = %s/%v", source, value)
 	}
 	put(model.EntitlementSourceContract, "ctr-1", 50, nil)
 	if source, value := valueOf(); source != model.EntitlementSourceContract || value != 50 {
 		t.Fatalf("contract winner = %s/%v", source, value)
+	}
+	// Baris contract tenant yang lebih baru tetap kalah dari contract platform.
+	put(model.EntitlementSourceTenantContract, "tenant-ctr", 4, nil)
+	put(model.EntitlementSourceTenantContract, "tenant-ctr", 5, nil)
+	if source, value := valueOf(); source != model.EntitlementSourceContract || value != 50 {
+		t.Fatalf("contract vs newer tenant contract winner = %s/%v", source, value)
 	}
 	until := now.Add(time.Hour)
 	put(model.EntitlementSourcePlatformOverride, "", 99, &until)
