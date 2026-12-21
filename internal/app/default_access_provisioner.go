@@ -49,30 +49,17 @@ func (p defaultAccessProvisioner) ProvisionDefaultAccess(ctx context.Context, or
 	if err != nil {
 		return fmt.Errorf("read workspace kind: %w", err)
 	}
-	baseSKU, fallback, ok := baseSetFor(kind)
-	if !ok {
+	// Dasar ditulis dulu: workspace tetap bisa dipakai walau paket Free gagal diberikan.
+	if err := p.provisionBase(ctx, organizationID, kind); err != nil {
+		return err
+	}
+	if kind != workspaceTenant {
 		return nil
 	}
 	scope, err := p.scopes.PlatformScope(ctx)
 	if err != nil {
 		return fmt.Errorf("resolve platform scope: %w", err)
 	}
-	// Dasar ditulis dulu: workspace tetap bisa dipakai walau paket Free gagal diberikan.
-	base, err := baseSetFeatures(ctx, p.products, scope, baseSKU, fallback)
-	if err != nil {
-		return fmt.Errorf("read base access %q: %w", baseSKU, err)
-	}
-	baseGrants, err := p.grants(ctx, base)
-	if err != nil {
-		return err
-	}
-	if err := p.writer.GrantBase(ctx, organizationID, baseGrants, ""); err != nil {
-		return fmt.Errorf("grant base access: %w", err)
-	}
-	if kind == workspaceTenantCustomer {
-		return nil
-	}
-
 	product, err := p.products.FindBySKU(ctx, scope, p.sku)
 	if err != nil {
 		if isProductNotFound(err) {
@@ -85,6 +72,30 @@ func (p defaultAccessProvisioner) ProvisionDefaultAccess(ctx context.Context, or
 		return err
 	}
 	return p.writer.GrantDefault(ctx, organizationID, grants, "")
+}
+
+// provisionBase menyamakan akses dasar satu workspace dengan set untuk jenisnya. Idempoten.
+func (p defaultAccessProvisioner) provisionBase(ctx context.Context, organizationID string, kind workspaceKind) error {
+	sku, fallback, ok := baseSetFor(kind)
+	if !ok {
+		return nil
+	}
+	scope, err := p.scopes.PlatformScope(ctx)
+	if err != nil {
+		return fmt.Errorf("resolve platform scope: %w", err)
+	}
+	features, err := baseSetFeatures(ctx, p.products, scope, sku, fallback)
+	if err != nil {
+		return fmt.Errorf("read base access %q: %w", sku, err)
+	}
+	grants, err := p.grants(ctx, features)
+	if err != nil {
+		return err
+	}
+	if err := p.writer.GrantBase(ctx, organizationID, grants, ""); err != nil {
+		return fmt.Errorf("grant base access: %w", err)
+	}
+	return nil
 }
 
 func isProductNotFound(err error) bool {

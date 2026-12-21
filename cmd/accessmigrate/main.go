@@ -11,6 +11,8 @@
 //	accessmigrate free-plan --apply    # selaraskan produk FREE + re-provision workspace ber-akses default
 //	accessmigrate reseller-bundle      # DRY-RUN (default): fitur bundle reseller yang belum aktif (landing.enabled, max_pages, ...)
 //	accessmigrate reseller-bundle --apply  # lengkapi bundle untuk workspace yang sudah memegang landing.page_activation
+//	accessmigrate base-access          # DRY-RUN (default): siapa yang mendapat akses baru, siapa yang melewati batas dasar
+//	accessmigrate base-access --apply  # buat set dasar, pensiunkan fitur yang belum bekerja, beri akses dasar ke semua workspace
 //	accessmigrate audit-quota          # baca-saja, informasional: produk/contract tanpa key kuota baru (uncapped)
 package main
 
@@ -30,12 +32,12 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: accessmigrate preflight|backfill-default|free-plan [--apply]|reseller-bundle [--apply]|audit-quota")
+		fmt.Fprintln(os.Stderr, "usage: accessmigrate preflight|backfill-default|free-plan [--apply]|reseller-bundle [--apply]|base-access [--apply]|audit-quota")
 		os.Exit(2)
 	}
 	// Flag diparse sebelum koneksi DB supaya salah pakai gagal tanpa menyentuh database.
 	apply := false
-	if os.Args[1] == "free-plan" || os.Args[1] == "reseller-bundle" {
+	if os.Args[1] == "free-plan" || os.Args[1] == "reseller-bundle" || os.Args[1] == "base-access" {
 		fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 		dryRun := fs.Bool("dry-run", false, "cetak rencana saja (perilaku default)")
 		fs.BoolVar(&apply, "apply", false, "tulis perubahan (tanpa flag ini selalu dry-run)")
@@ -89,6 +91,11 @@ func main() {
 	case "reseller-bundle":
 		if err := app.RunResellerBundle(ctx, db, apply, os.Stdout); err != nil {
 			logger.Error("reseller-bundle failed", "error", err)
+			os.Exit(1)
+		}
+	case "base-access":
+		if err := app.RunBaseAccess(ctx, cfg, db, apply, os.Stdout); err != nil {
+			logger.Error("base-access failed", "error", err)
 			os.Exit(1)
 		}
 	case "audit-quota":
