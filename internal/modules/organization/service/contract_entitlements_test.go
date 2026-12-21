@@ -228,3 +228,75 @@ func TestGrantDefaultSkippedWhenContractActive(t *testing.T) {
 		t.Fatalf("default active = %v", got)
 	}
 }
+
+func TestGrantTenantContractKeepsDefault(t *testing.T) {
+	svc, store := newContractEntitlementTest()
+	ctx := context.Background()
+	_ = svc.GrantDefault(ctx, "org1", []FeatureGrant{grant("user.max", "integer", `1`)}, "")
+	if err := svc.GrantTenantContract(ctx, "org1", "ctr1", "CTR-1", []FeatureGrant{grant("user.max", "integer", `5`)}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.active(model.EntitlementSourceDefault); !reflect.DeepEqual(got, []string{"user.max"}) {
+		t.Fatalf("default active = %v, tenant contract must not revoke it", got)
+	}
+	if got := store.active(model.EntitlementSourceTenantContract); !reflect.DeepEqual(got, []string{"user.max"}) {
+		t.Fatalf("tenant contract active = %v", got)
+	}
+}
+
+// Contract tenant lama tersimpan sebagai 'contract'; sinkron ulang memindahkannya.
+func TestGrantTenantContractMovesLegacyContractRows(t *testing.T) {
+	svc, store := newContractEntitlementTest()
+	ctx := context.Background()
+	grants := []FeatureGrant{grant("user.max", "integer", `5`)}
+	_ = svc.GrantContract(ctx, "org1", "ctr1", "CTR-1", grants, "")
+	_ = svc.GrantContract(ctx, "org1", "ctr2", "CTR-2", []FeatureGrant{grant("crm.enabled", "boolean", `true`)}, "")
+	if err := svc.GrantTenantContract(ctx, "org1", "ctr1", "CTR-1", grants, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.active(model.EntitlementSourceContract); !reflect.DeepEqual(got, []string{"crm.enabled"}) {
+		t.Fatalf("contract active = %v, only the other contract must stay", got)
+	}
+	if got := store.active(model.EntitlementSourceTenantContract); !reflect.DeepEqual(got, []string{"user.max"}) {
+		t.Fatalf("tenant contract active = %v", got)
+	}
+}
+
+func TestRevokeContractRevokesTenantContract(t *testing.T) {
+	svc, store := newContractEntitlementTest()
+	ctx := context.Background()
+	_ = svc.GrantTenantContract(ctx, "org1", "ctr1", "CTR-1", []FeatureGrant{grant("user.max", "integer", `5`)}, "")
+	_ = svc.GrantTenantContract(ctx, "org1", "ctr2", "CTR-2", []FeatureGrant{grant("user.max", "integer", `6`)}, "")
+	remaining, err := svc.RevokeContract(ctx, "org1", "ctr1", "CTR-1", "")
+	if err != nil || remaining {
+		t.Fatalf("remaining=%v err=%v, tenant contracts must not block the free plan", remaining, err)
+	}
+	if got := store.active(model.EntitlementSourceTenantContract); !reflect.DeepEqual(got, []string{"user.max"}) {
+		t.Fatalf("tenant contract active = %v, want only CTR-2", got)
+	}
+}
+
+func TestGrantBaseIsIndependentOfContracts(t *testing.T) {
+	svc, store := newContractEntitlementTest()
+	ctx := context.Background()
+	_ = svc.GrantContract(ctx, "org1", "ctr1", "CTR-1", []FeatureGrant{grant("user.max", "integer", `5`)}, "")
+	set := []FeatureGrant{grant("user.max", "integer", `2`), grant("crm.enabled", "boolean", `true`)}
+	for i := 0; i < 2; i++ {
+		if err := svc.GrantBase(ctx, "org1", set, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if store.upserts != 3 {
+		t.Fatalf("upserts = %d, want 3 (second GrantBase must be a no-op)", store.upserts)
+	}
+	_ = svc.GrantContract(ctx, "org1", "ctr1", "CTR-1", []FeatureGrant{grant("user.max", "integer", `9`)}, "")
+	if got := store.active(model.EntitlementSourceBase); !reflect.DeepEqual(got, []string{"crm.enabled", "user.max"}) {
+		t.Fatalf("base active = %v", got)
+	}
+	if err := svc.GrantBase(ctx, "org1", set[:1], ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.active(model.EntitlementSourceBase); !reflect.DeepEqual(got, []string{"user.max"}) {
+		t.Fatalf("base active = %v, dropped key must be revoked", got)
+	}
+}
