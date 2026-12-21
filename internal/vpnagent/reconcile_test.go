@@ -160,13 +160,53 @@ func TestReconcileSkipsInvalidEntries(t *testing.T) {
 }
 
 func TestReconcileReportsManySkipsBriefly(t *testing.T) {
-	api := &fakeAPI{}
+	api := &fakeAPI{peers: Peers{OpenVPN: []OpenVPNPeer{ovpnPeer("a", "a", "198.18.0.10")}}}
 	for range 5000 {
 		api.peers.OpenVPN = append(api.peers.OpenVPN, OpenVPNPeer{})
 	}
 	err := Reconcile(testContext(t), api, []Backend{&fakeBackend{}})
 	if err == nil || len(err.Error()) > 4096 || !strings.Contains(err.Error(), fmt.Sprint(5000-maxSkipDetails)+" more") {
 		t.Errorf("err = %.200v", err)
+	}
+}
+
+// A list without one usable entry points at a broken API, not at peers that
+// were all revoked, so it must not disconnect anyone.
+func TestReconcileListWithoutValidEntries(t *testing.T) {
+	ovpn, wg := ovpnPeer("a", "a", "198.18.0.10"), wgPeer("b", 1, "198.18.64.10")
+	badOVPN, badWG := ovpnPeer("c", "c", "192.0.2.1"), wgPeer("d", 2, "192.0.2.2")
+	for _, c := range []struct {
+		name  string
+		in    Peers
+		want  *Peers // nil: nothing may be applied
+		clean bool
+	}{
+		{"all openvpn invalid", Peers{[]OpenVPNPeer{badOVPN, {}}, []WireGuardPeer{wg}}, nil, false},
+		{"all wireguard invalid", Peers{[]OpenVPNPeer{ovpn}, []WireGuardPeer{badWG}}, nil, false},
+		{"openvpn invalid, wireguard empty", Peers{[]OpenVPNPeer{badOVPN}, []WireGuardPeer{}}, nil, false},
+		{"one valid among invalid", Peers{[]OpenVPNPeer{badOVPN, ovpn}, []WireGuardPeer{badWG, wg}},
+			&Peers{[]OpenVPNPeer{ovpn}, []WireGuardPeer{wg}}, false},
+		{"one list empty", Peers{[]OpenVPNPeer{}, []WireGuardPeer{wg}}, &Peers{nil, []WireGuardPeer{wg}}, true},
+		{"both lists empty", Peers{[]OpenVPNPeer{}, []WireGuardPeer{}}, &Peers{}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first, second, api := &fakeBackend{}, &fakeBackend{}, &fakeAPI{peers: c.in}
+			err := Reconcile(testContext(t), api, []Backend{first, second})
+			if (err == nil) != c.clean {
+				t.Errorf("err = %v, want clean=%v", err, c.clean)
+			}
+			for _, b := range []*fakeBackend{first, second} {
+				if c.want == nil && len(b.applied) != 0 {
+					t.Errorf("applied = %+v, want nothing", b.applied)
+				}
+				if c.want != nil && (len(b.applied) != 1 || !reflect.DeepEqual(b.applied[0], *c.want)) {
+					t.Errorf("applied = %+v, want %+v", b.applied, *c.want)
+				}
+			}
+			if c.want == nil && api.posted != nil {
+				t.Errorf("posted = %+v, want none, as for any API failure", api.posted)
+			}
+		})
 	}
 }
 

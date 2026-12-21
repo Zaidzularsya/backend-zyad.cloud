@@ -65,19 +65,24 @@ var (
 )
 
 // Reconcile runs one cycle: read the desired peers, apply them, report status.
-// If the list cannot be read, nothing is applied. Everything that went wrong,
-// skipped entries included, is in the returned error; the rest is still done.
+// If the lists cannot be read or trusted, nothing is applied or reported.
+// Otherwise everything that went wrong, skipped entries included, is in the
+// returned error and the rest is still done.
 func Reconcile(ctx context.Context, api API, backends []Backend) error {
-	desired, err := api.Peers(ctx)
+	received, err := api.Peers(ctx)
 	if err != nil {
 		return fmt.Errorf("get peers: %w", err)
 	}
-	desired, skipped := validPeers(desired)
-	var errs []error
+	desired, skipped := validPeers(received)
 	if n := len(skipped); n > maxSkipDetails {
 		skipped = append(skipped[:maxSkipDetails:maxSkipDetails], fmt.Errorf("skipped %d more", n-maxSkipDetails))
 	}
-	errs = append(errs, skipped...)
+	// Entries but no valid one means a broken API, not that every peer was
+	// revoked: applying it would disconnect all routers.
+	if len(received.OpenVPN) > 0 && len(desired.OpenVPN) == 0 || len(received.WireGuard) > 0 && len(desired.WireGuard) == 0 {
+		return fmt.Errorf("get peers: a list has no valid entry, nothing applied: %w", errors.Join(skipped...))
+	}
+	errs := skipped
 
 	var statuses []PeerStatus
 	readable := false
