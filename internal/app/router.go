@@ -439,6 +439,9 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		deps.CatalogProductHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
 		deps.CatalogCategoryHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
 		deps.CatalogFeatureHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
+		if deps.CatalogPackageHandler != nil {
+			deps.CatalogPackageHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
+		}
 		if deps.CatalogPublicListingHandler != nil {
 			deps.CatalogPublicListingHandler.RegisterAppRoutes(catalogGroup, deps.PermissionChecker)
 		}

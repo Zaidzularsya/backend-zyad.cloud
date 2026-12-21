@@ -70,8 +70,11 @@ func (h *ProductHandler) List(c *gin.Context) {
 		Search:     query.Q,
 		CategoryID: query.CategoryID,
 		IsActive:   isActive,
-		Limit:      perPage,
-		Offset:     (page - 1) * perPage,
+
+		ExcludePackages: query.ExcludePackages,
+
+		Limit:  perPage,
+		Offset: (page - 1) * perPage,
 	})
 	if err != nil {
 		failCatalog(c, err)

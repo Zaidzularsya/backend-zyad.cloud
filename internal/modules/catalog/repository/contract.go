@@ -35,8 +35,13 @@ type ProductListFilter struct {
 	Search     string // nama atau SKU
 	CategoryID string
 	IsActive   *bool
-	Limit      int
-	Offset     int
+	// ExcludePackages menyembunyikan produk yang diurus lewat halaman paket.
+	ExcludePackages bool
+	ExcludeSKUs     []string
+	// IncludeBaseSets: hanya halaman paket yang melihat set akses dasar.
+	IncludeBaseSets bool
+	Limit           int
+	Offset          int
 }
 
 type CreateProductParams struct {

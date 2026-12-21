@@ -79,6 +79,7 @@ type Dependencies struct {
 	CRMContactAttachmentHandler      *crmhandler.ContactAttachmentHandler
 	MailboxHandler                   *mailboxhandler.Handler
 	CatalogProductHandler            *cataloghandler.ProductHandler
+	CatalogPackageHandler            *cataloghandler.PackageHandler
 	CatalogCategoryHandler           *cataloghandler.CategoryHandler
 	CatalogFeatureHandler            *cataloghandler.FeatureHandler
 	CatalogPublicListingHandler      *cataloghandler.PublicListingHandler

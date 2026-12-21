@@ -197,3 +197,19 @@ func TestCanTransitionOrganizationStatus(t *testing.T) {
 		t.Fatal("archived organization must not be restored through normal lifecycle")
 	}
 }
+
+func TestLifecycleServiceCreateProvisionsDefaultAccess(t *testing.T) {
+	store := &fakeLifecycleStore{bundle: repository.OrganizationBundle{Organization: model.Organization{ID: "organization-1"}}}
+	provisioner := &fakeDefaultAccessProvisioner{err: errors.New("catalog unavailable")}
+	service := NewLifecycleService(store)
+	service.SetDefaultAccessProvisioner(provisioner)
+	_, err := service.Create(context.Background(), CreateOrganizationInput{
+		Type: coretenant.OrganizationTypeCustomer, Slug: "acme", Name: "Acme", OwnerUserID: "11111111-1111-1111-1111-111111111111",
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v, provisioning must be non-fatal", err)
+	}
+	if len(provisioner.organizationIDs) != 1 || provisioner.organizationIDs[0] != "organization-1" {
+		t.Fatalf("provisioner calls = %v", provisioner.organizationIDs)
+	}
+}

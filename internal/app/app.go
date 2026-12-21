@@ -540,22 +540,30 @@ func New(ctx context.Context) (*App, error) {
 	catalogProductService := catalogservice.NewProductService(
 		catalogrepo.NewProductRepository(db),
 		catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
+		catalogservice.WithFreeSKU(cfg.SelfServe.FreeProductSKU),
 	)
 	// Paket gratis workspace = fitur produk FREE di katalog platform (R4-S3); tidak lagi customer_subscriptions.
 	defaultAccess := defaultAccessProvisioner{
 		scopes: newPlatformScopeResolver(organizationrepo.NewOrganizationRepository(db)), products: catalogProductService,
 		features: catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
 		writer:   organizationservice.NewContractEntitlementService(organizationrepo.NewEntitlementRepository(db)),
+		kinds:    organizationKinds{db: db},
 		sku:      cfg.SelfServe.FreeProductSKU,
 	}
 	organizationOnboardingService.SetDefaultAccessProvisioner(defaultAccess)
+	organizationLifecycleService.SetDefaultAccessProvisioner(defaultAccess)
 	catalogProductHandler := cataloghandler.NewProductHandler(catalogProductService)
 	catalogFeatureHandler := cataloghandler.NewFeatureHandler(catalogProductService)
+	catalogBase := catalogBaseAccess{baseAccessSyncer{store: dbBaseAccessStore{db: db}, provisioner: defaultAccess}}
+	catalogPackageHandler := cataloghandler.NewPackageHandler(catalogservice.NewPackageService(
+		catalogrepo.NewPackageRepository(db), catalogProductService,
+		catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)}, catalogBase, cfg.SelfServe.FreeProductSKU,
+	))
 	catalogPublicListingHandler := cataloghandler.NewPublicListingHandler(catalogservice.NewPublicListingService(
 		catalogrepo.NewProductRepository(db),
 		catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
 		newPlatformScopeResolver(organizationrepo.NewOrganizationRepository(db)),
-	).WithEntitlements(crmEntitlementChecker))
+	).WithEntitlements(crmEntitlementChecker).WithBaseAccess(catalogBase))
 	catalogCategoryHandler := cataloghandler.NewCategoryHandler(catalogservice.NewCategoryService(catalogrepo.NewCategoryRepository(db)))
 	mailboxRepo := mailboxrepo.NewMailboxRepository(db)
 	mailMessageRepo := mailboxrepo.NewMessageRepository(db)
@@ -822,6 +830,7 @@ func New(ctx context.Context) (*App, error) {
 		CatalogProductHandler:            catalogProductHandler,
 		CatalogCategoryHandler:           catalogCategoryHandler,
 		CatalogFeatureHandler:            catalogFeatureHandler,
+		CatalogPackageHandler:            catalogPackageHandler,
 		CatalogPublicListingHandler:      catalogPublicListingHandler,
 		CRMLeadDashboardHandler:          crmLeadDashboardHandler,
 		CRMSettingsHandler:               crmSettingsHandler,

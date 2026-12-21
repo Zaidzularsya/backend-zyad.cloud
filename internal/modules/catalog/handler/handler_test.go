@@ -271,3 +271,42 @@ func TestCatalogRoutesRequirePermission(t *testing.T) {
 		}
 	}
 }
+
+type fakePackageService struct {
+	service.PackageService
+	saved []service.PackageInput
+}
+
+func (f *fakePackageService) List(context.Context, coretenant.Scope) ([]domain.Package, []domain.Package, error) {
+	return []domain.Package{{ID: "k1", Name: "Bisnis"}}, []domain.Package{{ID: "b1", System: domain.PackageBaseTenant}}, nil
+}
+
+func (f *fakePackageService) Save(_ context.Context, _ coretenant.Scope, id string, in service.PackageInput, _ string) (domain.Package, int, error) {
+	f.saved = append(f.saved, in)
+	if id == "bad" {
+		return domain.Package{}, 0, domain.ErrMikrotikWithoutReceivable
+	}
+	return domain.Package{ID: id, System: domain.PackageBaseTenant}, 3, nil
+}
+
+func TestPackageRoutesArePlatformOnly(t *testing.T) {
+	svc := &fakePackageService{}
+	tenant := routerFor(t, coretenant.OrganizationTypeCustomer)
+	NewPackageHandler(svc).RegisterRoutes(tenant.Group(""), allowAll{})
+	for method, path := range map[string]string{http.MethodGet: "/packages", http.MethodPost: "/packages", http.MethodPut: "/packages/p1", http.MethodDelete: "/packages/p1"} {
+		if code, _ := doBody(tenant, method, path, `{}`); code != http.StatusForbidden {
+			t.Fatalf("%s %s as tenant = %d", method, path, code)
+		}
+	}
+	platform := routerFor(t, coretenant.OrganizationTypePlatform)
+	NewPackageHandler(svc).RegisterRoutes(platform.Group(""), allowAll{})
+	if code, body := doBody(platform, http.MethodGet, "/packages", ""); code != http.StatusOK || !strings.Contains(body, `"base_sets":[{"id":"b1"`) || !strings.Contains(body, `"card_texts":{}`) {
+		t.Fatalf("list = %d %s", code, body)
+	}
+	if code, body := doBody(platform, http.MethodPut, "/packages/b1", `{"name":"Dasar","annual_price":null,"features":[{"feature_key":"users.max_users","value":3}]}`); code != http.StatusOK || !strings.Contains(body, `"synced":3`) {
+		t.Fatalf("save = %d %s", code, body)
+	}
+	if code, body := doBody(platform, http.MethodPut, "/packages/bad", `{"name":"X"}`); code != http.StatusUnprocessableEntity || !strings.Contains(body, "modul tagihan") {
+		t.Fatalf("invalid = %d %s", code, body)
+	}
+}

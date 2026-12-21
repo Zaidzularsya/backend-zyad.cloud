@@ -47,7 +47,9 @@ type ContractAccessReader interface {
 // TenantEntitlementWriter menulis entitlement di workspace pelanggan (diadaptasi di internal/app di atas
 // organization.ContractEntitlementService). Semua metode idempoten.
 type TenantEntitlementWriter interface {
-	GrantContract(ctx context.Context, tenantOrgID, contractID, contractNumber string, features []domain.FeatureSnapshot, actorUserID string) error
+	// platform = contract milik CRM org platform. Contract tenant tidak mencabut paket Free dan selalu
+	// kalah dari contract platform untuk fitur yang sama.
+	GrantContract(ctx context.Context, tenantOrgID, contractID, contractNumber string, features []domain.FeatureSnapshot, actorUserID string, platform bool) error
 	// RevokeContract mencabut fitur contract. Bila restoreDefault dan workspace tidak punya contract lain,
 	// paket default (Free platform) dikembalikan. restoreDefault hanya true untuk contract CRM platform:
 	// workspace pelanggan tenant tidak pernah menerima paket Free platform.
@@ -85,8 +87,9 @@ func (a *TenantAccess) WithPlatformScope(p PlatformScopeProvider) *TenantAccess 
 	return a
 }
 
-// restoreDefaultFor: paket default dikembalikan hanya bila contract berasal dari CRM org platform.
-func (a *TenantAccess) restoreDefaultFor(ctx context.Context, scope coretenant.Scope) (bool, error) {
+// isPlatformContract: contract berasal dari CRM org platform. Hanya contract itu yang mencabut dan
+// mengembalikan paket default.
+func (a *TenantAccess) isPlatformContract(ctx context.Context, scope coretenant.Scope) (bool, error) {
 	if a.platforms == nil {
 		return true, nil
 	}
@@ -140,7 +143,7 @@ func (a *TenantAccess) SyncContract(ctx context.Context, scope coretenant.Scope,
 	slog.DebugContext(ctx, "tenant access sync", "contract_id", contractID, "reason", string(reason), "tenant_organization_id", tenantOrgID)
 	switch receivabledomain.ContractStatus(info.Status) {
 	case receivabledomain.ContractEnded, receivabledomain.ContractCancelled:
-		restore, err := a.restoreDefaultFor(ctx, scope)
+		restore, err := a.isPlatformContract(ctx, scope)
 		if err != nil {
 			return err
 		}
@@ -161,7 +164,11 @@ func (a *TenantAccess) SyncContract(ctx context.Context, scope coretenant.Scope,
 	if len(features) == 0 {
 		return nil
 	}
-	return a.writer.GrantContract(ctx, tenantOrgID, info.ID, info.Number, features, "")
+	platform, err := a.isPlatformContract(ctx, scope)
+	if err != nil {
+		return err
+	}
+	return a.writer.GrantContract(ctx, tenantOrgID, info.ID, info.Number, features, "", platform)
 }
 
 // prepaidSettled: invoice contract lunas, dilihat dari invoice periode/awal berkontrak atau invoice awal SO.
@@ -244,7 +251,7 @@ var _ WorkspaceLinkHook = (*TenantAccess)(nil)
 // lain, hanya untuk scope platform) dan diberikan ke workspace baru sesuai status bayarnya.
 func (a *TenantAccess) OnWorkspaceLinkChanged(ctx context.Context, scope coretenant.Scope, companyID string, oldTenantOrgID, newTenantOrgID *string) error {
 	const pageSize = 200
-	restore, err := a.restoreDefaultFor(ctx, scope)
+	restore, err := a.isPlatformContract(ctx, scope)
 	if err != nil {
 		return err
 	}

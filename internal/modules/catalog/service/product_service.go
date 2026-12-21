@@ -32,10 +32,39 @@ func ValidPercent(v string) bool {
 type productService struct {
 	repo     repository.ProductRepository
 	features FeatureRegistry
+	freeSKU  string
 }
 
-func NewProductService(repo repository.ProductRepository, features FeatureRegistry) ProductService {
-	return &productService{repo: repo, features: features}
+type ProductOption func(*productService)
+
+// WithFreeSKU menjaga produk paket Free (SKU-nya dari konfigurasi) seperti produk sistem lain.
+func WithFreeSKU(sku string) ProductOption {
+	return func(s *productService) { s.freeSKU = strings.TrimSpace(sku) }
+}
+
+func NewProductService(repo repository.ProductRepository, features FeatureRegistry, opts ...ProductOption) ProductService {
+	s := &productService{repo: repo, features: features}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+func isPlatformCaller(ctx context.Context) bool {
+	tc, err := coretenant.RequireContext(ctx)
+	return err == nil && tc.OrganizationType() == coretenant.OrganizationTypePlatform
+}
+
+// checkSystemProduct menolak perubahan yang memutus akses workspace: provisioning mencari produk ini lewat SKU.
+func (s *productService) checkSystemProduct(ctx context.Context, scope coretenant.Scope, id string, breaks func(domain.Product, string) bool) error {
+	cur, err := s.repo.FindByID(ctx, scope, id)
+	if err != nil {
+		return catalogmodule.MapNotFound(err, "PRODUCT_NOT_FOUND", "product not found or already deleted")
+	}
+	if system := domain.SystemPackage(cur.SKU, s.freeSKU); system != "" && breaks(cur, system) {
+		return ErrSystemProduct
+	}
+	return nil
 }
 
 func validText(v string, max int, required bool) bool {
@@ -126,6 +155,10 @@ func (s *productService) FindBySKU(ctx context.Context, scope coretenant.Scope, 
 }
 
 func (s *productService) List(ctx context.Context, scope coretenant.Scope, f repository.ProductListFilter) ([]domain.Product, int64, error) {
+	if isPlatformCaller(ctx) && !f.IncludeBaseSets {
+		// Set akses dasar bukan barang dagangan: tidak boleh terpilih di penawaran.
+		f.ExcludeSKUs = []string{domain.SKUBaseTenant, domain.SKUBaseCustomer}
+	}
 	list, total, err := s.repo.List(ctx, scope, f)
 	if err != nil {
 		return list, total, err
@@ -244,6 +277,14 @@ func (s *productService) Update(ctx context.Context, scope coretenant.Scope, id 
 			return domain.Product{}, err
 		}
 	}
+	if platform && (in.SKU != nil || in.IsActive != nil || in.Listing != nil) {
+		if err := s.checkSystemProduct(ctx, scope, id, func(cur domain.Product, system string) bool {
+			return (in.SKU != nil && strings.TrimSpace(*in.SKU) != cur.SKU) || (in.IsActive != nil && !*in.IsActive) ||
+				(in.Listing != nil && in.Listing.IsPublic && domain.IsBaseSet(system))
+		}); err != nil {
+			return domain.Product{}, err
+		}
+	}
 	if err := s.validateListingUpdate(ctx, scope, id, in, platform); err != nil {
 		return domain.Product{}, err
 	}
@@ -258,5 +299,10 @@ func (s *productService) Update(ctx context.Context, scope coretenant.Scope, id 
 }
 
 func (s *productService) Delete(ctx context.Context, scope coretenant.Scope, id, userID string) error {
+	if isPlatformCaller(ctx) {
+		if err := s.checkSystemProduct(ctx, scope, id, func(domain.Product, string) bool { return true }); err != nil {
+			return err
+		}
+	}
 	return catalogmodule.MapNotFound(s.repo.Delete(ctx, scope, id, userID), "PRODUCT_NOT_FOUND", "product not found or already deleted")
 }

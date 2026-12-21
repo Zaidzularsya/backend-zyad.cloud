@@ -109,6 +109,7 @@ type subscriptionInvoiceResponse struct {
 
 type subscriptionResponse struct {
 	Status          string                        `json:"status"`
+	BaseAccess      bool                          `json:"base_access"`
 	Product         *subscriptionProductResponse  `json:"product"`
 	ContractNumber  string                        `json:"contract_number"`
 	NextInvoiceDate string                        `json:"next_invoice_date"`
@@ -150,7 +151,7 @@ func (h *SelfServeHandler) Subscription(c *gin.Context) {
 		return
 	}
 	out := subscriptionResponse{
-		Status: view.Status, ContractNumber: view.ContractNumber, NextInvoiceDate: dateString(view.NextInvoiceDate),
+		Status: view.Status, BaseAccess: view.BaseAccess, ContractNumber: view.ContractNumber, NextInvoiceDate: dateString(view.NextInvoiceDate),
 		OverdueDays: view.OverdueDays, SuspendInDays: view.SuspendInDays,
 		Features: make([]subscriptionFeatureResponse, 0, len(view.Features)),
 		Invoices: make([]subscriptionInvoiceResponse, 0, len(view.Invoices)),

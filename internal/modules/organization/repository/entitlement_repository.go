@@ -35,13 +35,17 @@ const entitlementSelectColumns = `
 `
 
 // entitlementSourcePriority: sumber yang lebih tinggi menang atas yang lebih rendah untuk fitur yang sama.
+// Sumber yang tidak dikenal ditaruh paling bawah: NULL akan naik ke atas pada urutan DESC.
 const entitlementSourcePriority = `CASE source
-	WHEN 'platform_override' THEN 5
-	WHEN 'addon' THEN 4
-	WHEN 'contract' THEN 3
-	WHEN 'trial' THEN 2
-	WHEN 'plan' THEN 1
-	WHEN 'default' THEN 0
+	WHEN 'platform_override' THEN 7
+	WHEN 'addon' THEN 6
+	WHEN 'contract' THEN 5
+	WHEN 'trial' THEN 4
+	WHEN 'plan' THEN 3
+	WHEN 'tenant_contract' THEN 2
+	WHEN 'default' THEN 1
+	WHEN 'base' THEN 0
+	ELSE -1
 END`
 
 const usageCounterSelectColumns = `

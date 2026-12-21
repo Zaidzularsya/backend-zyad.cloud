@@ -72,26 +72,15 @@ func (s *OnboardingService) CreateWorkspace(
 	if err != nil {
 		return dto.CreateWorkspaceResponse{}, mapOnboardingError(err)
 	}
-	// Non-fatal: the workspace is already committed; a provisioning failure
-	// must not fail onboarding (retrying would hit a slug conflict). Calling the
-	// provisioner again once the default product exists repairs the workspace.
-	if s.defaultAccess != nil {
-		if provisionErr := s.defaultAccess.ProvisionDefaultAccess(ctx, result.Organization.ID); provisionErr != nil {
-			slog.Default().Error(
-				"provision default access after onboarding failed",
-				"organization_id", result.Organization.ID,
-				"error", provisionErr,
-			)
-		}
-	}
+	provisionDefaultAccess(ctx, s.defaultAccess, result.Organization.ID)
 	return dto.CreateWorkspaceResponse{
 		CurrentOrganization: userOrganizationResponse(result, result.Organization.ID),
 	}, nil
 }
 
 // CreateOwnedWorkspace membuat workspace customer dengan user sebagai owner tanpa sesi login, untuk
-// checkout publik pelanggan tenant. Sengaja TIDAK memprovisikan akses default (paket Free): akses
-// workspace pelanggan tenant hanya berasal dari contract tenant (TenantAccess.SyncContract).
+// checkout publik pelanggan tenant. Workspace ini menerima akses dasar pelanggan, bukan paket Free
+// (provisioner membedakannya dari metadata); sisanya berasal dari contract tenant.
 func (s *OnboardingService) CreateOwnedWorkspace(
 	ctx context.Context,
 	userID string,
@@ -109,7 +98,20 @@ func (s *OnboardingService) CreateOwnedWorkspace(
 	if err != nil {
 		return "", mapOnboardingError(err)
 	}
+	provisionDefaultAccess(ctx, s.defaultAccess, result.Organization.ID)
 	return result.Organization.ID, nil
+}
+
+// provisionDefaultAccess is non-fatal: the workspace is already committed, so a
+// provisioning failure must not fail its creation (retrying would hit a slug
+// conflict). Calling the provisioner again once the products exist repairs it.
+func provisionDefaultAccess(ctx context.Context, provisioner DefaultAccessProvisioner, organizationID string) {
+	if provisioner == nil {
+		return
+	}
+	if err := provisioner.ProvisionDefaultAccess(ctx, organizationID); err != nil {
+		slog.Default().Error("provision default access failed", "organization_id", organizationID, "error", err)
+	}
 }
 
 func (s *OnboardingService) workspaceParams(
