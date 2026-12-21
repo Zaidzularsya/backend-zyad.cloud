@@ -27,6 +27,10 @@ var allowLoopbackForTests bool
 
 var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
 
+// vpnRange is the address space the VPN hub hands to routers without a public
+// IP. It is never public: only a per-router /32 allow entry can reach it.
+var vpnRange = netip.MustParsePrefix("198.18.0.0/15")
+
 // dnsLookupBudget bounds the host lookup in ValidateHost so a slow or
 // blackholed resolver cannot eat the request budget. A variable only so tests
 // can shorten it.
@@ -43,7 +47,8 @@ func isPublicAddress(addr netip.Addr) bool {
 		!addr.IsPrivate() &&
 		!addr.IsLoopback() &&
 		!addr.IsLinkLocalUnicast() &&
-		!carrierGradeNAT.Contains(addr)
+		!carrierGradeNAT.Contains(addr) &&
+		!vpnRange.Contains(addr)
 }
 
 func isNeverAllowed(addr netip.Addr) bool {

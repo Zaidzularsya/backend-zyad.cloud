@@ -150,10 +150,20 @@ func defaultPort(port int, useTLS bool) int {
 	return 80
 }
 
+// allowedFor returns the private ranges a router may be dialed in. A VPN router
+// gets only its own /32, so one tenant can never reach another tenant's tunnel
+// address; every other router uses the operator allow list.
+func (s *RouterService) allowedFor(r domain.Router) []netip.Prefix {
+	if r.VPN != nil {
+		return []netip.Prefix{netip.PrefixFrom(r.VPN.Address, r.VPN.Address.BitLen())}
+	}
+	return s.allowedPrivate
+}
+
 // checkHostPolicy resolves the host and applies the network policy: the host
 // must be public or inside the allow list, and a public host requires TLS.
-func (s *RouterService) checkHostPolicy(ctx context.Context, host string, useTLS bool) error {
-	_, public, err := s.validateHost(ctx, host, s.allowedPrivate)
+func (s *RouterService) checkHostPolicy(ctx context.Context, host string, useTLS bool, allowed []netip.Prefix) error {
+	_, public, err := s.validateHost(ctx, host, allowed)
 	if err != nil {
 		if errors.Is(err, pmk.ErrHostNotAllowed) {
 			return mikrotik.ErrHostNotAllowed
@@ -165,6 +175,38 @@ func (s *RouterService) checkHostPolicy(ctx context.Context, host string, useTLS
 		return mikrotik.ErrTLSRequired
 	}
 	return nil
+}
+
+// lockVPNEndpoint enforces that a VPN router keeps its generated endpoint. The
+// form always resends these fields, so equal values are dropped (no probe) and
+// different ones are rejected before anything is dialed.
+func lockVPNEndpoint(current domain.Router, in UpdateInput) (UpdateInput, error) {
+	const msg = "alamat router VPN diatur otomatis; buat script baru untuk mengubahnya"
+	if in.Host != nil {
+		if strings.TrimSpace(*in.Host) != current.Host {
+			return in, invalid(msg)
+		}
+		in.Host = nil
+	}
+	if in.Port != nil {
+		if *in.Port != current.Port {
+			return in, invalid(msg)
+		}
+		in.Port = nil
+	}
+	if in.UseTLS != nil {
+		if *in.UseTLS != current.UseTLS {
+			return in, invalid(msg)
+		}
+		in.UseTLS = nil
+	}
+	if in.TLSFingerprint != nil {
+		if strings.TrimSpace(*in.TLSFingerprint) != current.TLSFingerprint {
+			return in, invalid(msg)
+		}
+		in.TLSFingerprint = nil
+	}
+	return in, nil
 }
 
 // scrub replaces every non-empty secret in msg with "***".
@@ -234,7 +276,7 @@ func checkStatusFor(err error) string {
 	}
 }
 
-func (s *RouterService) endpoint(host string, port int, useTLS bool, fingerprint, username, password string) pmk.Endpoint {
+func (s *RouterService) endpoint(host string, port int, useTLS bool, fingerprint, username, password string, allowed []netip.Prefix) pmk.Endpoint {
 	return pmk.Endpoint{
 		Host:           host,
 		Port:           port,
@@ -242,7 +284,7 @@ func (s *RouterService) endpoint(host string, port int, useTLS bool, fingerprint
 		Password:       password,
 		UseTLS:         useTLS,
 		TLSFingerprint: fingerprint,
-		AllowedPrivate: s.allowedPrivate,
+		AllowedPrivate: allowed,
 	}
 }
 
@@ -273,10 +315,10 @@ func (s *RouterService) Register(ctx context.Context, scope coretenant.Scope, in
 	}
 	in.Port = defaultPort(in.Port, in.UseTLS)
 
-	if err := s.checkHostPolicy(ctx, in.Host, in.UseTLS); err != nil {
+	if err := s.checkHostPolicy(ctx, in.Host, in.UseTLS, s.allowedPrivate); err != nil {
 		return domain.Router{}, err
 	}
-	apiType, version, err := s.factory.Detect(ctx, s.endpoint(in.Host, in.Port, in.UseTLS, in.TLSFingerprint, in.Username, in.Password))
+	apiType, version, err := s.factory.Detect(ctx, s.endpoint(in.Host, in.Port, in.UseTLS, in.TLSFingerprint, in.Username, in.Password, s.allowedPrivate))
 	if err != nil {
 		return domain.Router{}, translateClientError(err, in.Password)
 	}
@@ -365,10 +407,10 @@ func (s *RouterService) dial(ctx context.Context, router domain.Router) (pmk.Rou
 	if err != nil {
 		return nil, "", errors.New("decrypt router password")
 	}
-	if err := s.checkHostPolicy(ctx, router.Host, router.UseTLS); err != nil {
+	if err := s.checkHostPolicy(ctx, router.Host, router.UseTLS, s.allowedFor(router)); err != nil {
 		return nil, "", err
 	}
-	client, err := s.factory.New(string(router.APIType), s.endpoint(router.Host, router.Port, router.UseTLS, router.TLSFingerprint, router.Username, password))
+	client, err := s.factory.New(string(router.APIType), s.endpoint(router.Host, router.Port, router.UseTLS, router.TLSFingerprint, router.Username, password, s.allowedFor(router)))
 	if err != nil {
 		return nil, "", mikrotik.ErrUnreachable
 	}
@@ -395,6 +437,11 @@ func (s *RouterService) Update(ctx context.Context, scope coretenant.Scope, id s
 	current, err := s.Get(ctx, scope, id)
 	if err != nil {
 		return domain.Router{}, err
+	}
+	if current.VPN != nil {
+		if in, err = lockVPNEndpoint(current, in); err != nil {
+			return domain.Router{}, err
+		}
 	}
 	params := repository.UpdateRouterParams{UpdatedBy: in.ActorUserID}
 	next := current
@@ -460,10 +507,10 @@ func (s *RouterService) Update(ctx context.Context, scope coretenant.Scope, id s
 			}
 			params.PasswordEncrypted = &encrypted
 		}
-		if err := s.checkHostPolicy(ctx, next.Host, next.UseTLS); err != nil {
+		if err := s.checkHostPolicy(ctx, next.Host, next.UseTLS, s.allowedFor(next)); err != nil {
 			return domain.Router{}, err
 		}
-		apiType, version, err := s.factory.Detect(ctx, s.endpoint(next.Host, next.Port, next.UseTLS, next.TLSFingerprint, next.Username, password))
+		apiType, version, err := s.factory.Detect(ctx, s.endpoint(next.Host, next.Port, next.UseTLS, next.TLSFingerprint, next.Username, password, s.allowedFor(next)))
 		if err != nil {
 			return domain.Router{}, translateClientError(err, password, current.PasswordEncrypted, derefStr(params.PasswordEncrypted))
 		}

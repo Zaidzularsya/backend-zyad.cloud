@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +67,58 @@ func TestLoadMikrotikIsolationMode(t *testing.T) {
 		if got := LoadMikrotik().IsolationMode; got != tc.want {
 			t.Fatalf("MIKROTIK_ISOLATION_MODE=%q: IsolationMode = %q, want %q", tc.env, got, tc.want)
 		}
+	}
+}
+
+func TestAllowedPrivateCIDRsRejectVPNRange(t *testing.T) {
+	t.Setenv("MIKROTIK_ALLOWED_PRIVATE_CIDRS", "198.18.0.0/16,10.0.12.5/32")
+	got := LoadMikrotik().AllowedPrivateCIDRs
+	if len(got) != 1 || got[0].String() != "10.0.12.5/32" {
+		t.Fatalf("AllowedPrivateCIDRs = %v", got)
+	}
+}
+
+func validVPNConfig() MikrotikVPNConfig {
+	return MikrotikVPNConfig{
+		Enabled: true, Endpoint: "vpn.example.test", OpenVPNPort: 1194, OpenVPNCAFile: "/etc/ca.pem",
+		WireGuardPort: 51820, WireGuardPubKey: "pubkey", HubToken: strings.Repeat("t", 32),
+	}
+}
+
+func TestVPNConfigValidate(t *testing.T) {
+	if err := (MikrotikVPNConfig{}).Validate(); err != nil {
+		t.Fatalf("disabled: %v", err)
+	}
+	if err := validVPNConfig().Validate(); err != nil {
+		t.Fatalf("valid: %v", err)
+	}
+	cases := map[string]func(*MikrotikVPNConfig){
+		"MIKROTIK_VPN_ENDPOINT":             func(c *MikrotikVPNConfig) { c.Endpoint = "" },
+		"MIKROTIK_VPN_OPENVPN_CA_FILE":      func(c *MikrotikVPNConfig) { c.OpenVPNCAFile = "" },
+		"MIKROTIK_VPN_WIREGUARD_PUBLIC_KEY": func(c *MikrotikVPNConfig) { c.WireGuardPubKey = "" },
+		"MIKROTIK_VPN_HUB_TOKEN":            func(c *MikrotikVPNConfig) { c.HubToken = "" },
+	}
+	for name, mutate := range cases {
+		c := validVPNConfig()
+		mutate(&c)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	c := validVPNConfig()
+	c.HubToken = strings.Repeat("s", 31)
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "MIKROTIK_VPN_HUB_TOKEN") {
+		t.Fatalf("short token: err = %v", err)
+	}
+	if strings.Contains(err.Error(), c.HubToken) {
+		t.Fatal("error leaks the token")
+	}
+}
+
+func TestLoadMikrotikVPNDefaults(t *testing.T) {
+	v := LoadMikrotik().VPN
+	if v.Enabled || v.OpenVPNPort != 1194 || v.WireGuardPort != 51820 {
+		t.Fatalf("VPN defaults = %+v", v)
 	}
 }

@@ -21,6 +21,9 @@ func (c Config) ValidateForApp() error {
 	if err := c.MultiTenant.validate(c.App.Env); err != nil {
 		return fmt.Errorf("multi-tenant config: %w", err)
 	}
+	if err := c.Mikrotik.VPN.Validate(); err != nil {
+		return err
+	}
 	return nil
 }
 

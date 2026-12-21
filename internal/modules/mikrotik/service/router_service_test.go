@@ -684,3 +684,78 @@ func TestSummaryReturnsRepoCounts(t *testing.T) {
 		t.Fatalf("summary = %+v", got)
 	}
 }
+
+func vpnRouter(t *testing.T, repo *fakeRepo, addr string) domain.Router {
+	t.Helper()
+	enc, err := corecrypto.EncryptSecret(testSecret, testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := domain.Router{
+		ID: "00000000-0000-0000-0000-0000000000f1", OrganizationID: testScope(t).OrganizationID(),
+		Name: "Vpn", Host: addr, Port: 8728, APIType: domain.APITypeBinary, Username: "api",
+		PasswordEncrypted: enc, TLSFingerprint: "fp",
+		VPN: &domain.RouterVPN{Protocol: domain.VPNOpenVPN, Address: netip.MustParseAddr(addr)},
+	}
+	repo.routers[r.ID] = r
+	return r
+}
+
+func TestVPNRouterDialsOnlyItsOwnAddress(t *testing.T) {
+	svc, repo, factory := newTestService(t)
+	svc.allowedPrivate = []netip.Prefix{netip.MustParsePrefix("10.0.12.0/24")}
+	r := vpnRouter(t, repo, "198.18.0.10")
+	if _, _, err := svc.dial(context.Background(), r); err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	got := factory.lastEndpoint.AllowedPrivate
+	if len(got) != 1 || got[0] != netip.MustParsePrefix("198.18.0.10/32") {
+		t.Fatalf("AllowedPrivate = %v", got)
+	}
+	// A VPN router stored with a neighbour host must be refused.
+	r.Host = "198.18.0.11"
+	if _, _, err := svc.dial(context.Background(), r); !errors.Is(err, mikrotik.ErrHostNotAllowed) {
+		t.Fatalf("neighbour: err = %v", err)
+	}
+}
+
+func TestRegularRouterCannotUseVPNAddress(t *testing.T) {
+	svc, repo, factory := newTestService(t)
+	in := validInput()
+	in.Host = "198.18.0.10"
+	if _, err := svc.Register(context.Background(), testScope(t), in); !errors.Is(err, mikrotik.ErrHostNotAllowed) {
+		t.Fatalf("err = %v", err)
+	}
+	if factory.detectCalls != 0 || len(repo.routers) != 0 {
+		t.Fatal("rejected register must not probe or persist")
+	}
+}
+
+func TestUpdateVPNRouterLocksEndpoint(t *testing.T) {
+	svc, repo, factory := newTestService(t)
+	r := vpnRouter(t, repo, "198.18.0.10")
+	const msg = "alamat router VPN diatur otomatis; buat script baru untuk mengubahnya"
+	host, port, tls, fp := "198.18.0.11", 8729, true, "other"
+	for name, in := range map[string]UpdateInput{
+		"host": {Host: &host}, "port": {Port: &port}, "tls": {UseTLS: &tls}, "fp": {TLSFingerprint: &fp},
+	} {
+		_, err := svc.Update(context.Background(), testScope(t), r.ID, in)
+		var inv *mikrotik.InvalidInputError
+		if !errors.As(err, &inv) || inv.Message != msg {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	if factory.detectCalls != 0 {
+		t.Fatal("rejected updates must not probe")
+	}
+	sameHost, samePort, sameTLS, sameFP, name := r.Host, r.Port, r.UseTLS, r.TLSFingerprint, "Renamed"
+	got, err := svc.Update(context.Background(), testScope(t), r.ID, UpdateInput{
+		Name: &name, Host: &sameHost, Port: &samePort, UseTLS: &sameTLS, TLSFingerprint: &sameFP,
+	})
+	if err != nil || got.Name != name {
+		t.Fatalf("same values: %v %+v", err, got)
+	}
+	if factory.detectCalls != 0 {
+		t.Fatal("unchanged endpoint must not probe")
+	}
+}

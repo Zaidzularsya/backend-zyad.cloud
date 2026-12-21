@@ -254,6 +254,8 @@ type MikrotikConfig struct {
 	SetupPlatformHost string
 	SetupPayHost      string
 	SetupExtraHosts   []string
+	// VPN configures the hub for routers without a public IP (MIKROTIK_VPN_*).
+	VPN MikrotikVPNConfig
 }
 
 // DokuConfig holds DOKU Checkout API credentials. ClientID + SecretKey drive

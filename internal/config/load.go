@@ -252,6 +252,15 @@ func LoadMikrotik() MikrotikConfig {
 		SetupPlatformHost: getEnv("MIKROTIK_SETUP_PLATFORM_HOST", getEnv("APP_URL", "")),
 		SetupPayHost:      getEnv("MIKROTIK_SETUP_PAY_HOST", getEnv("APP_FRONTEND_URL", "")),
 		SetupExtraHosts:   getEnvList("MIKROTIK_SETUP_EXTRA_HOSTS", nil),
+		VPN: MikrotikVPNConfig{
+			Enabled:         getEnvBool("MIKROTIK_VPN_ENABLED", false),
+			Endpoint:        getEnv("MIKROTIK_VPN_ENDPOINT", ""),
+			OpenVPNPort:     getEnvInt("MIKROTIK_VPN_OPENVPN_PORT", 1194),
+			OpenVPNCAFile:   getEnv("MIKROTIK_VPN_OPENVPN_CA_FILE", ""),
+			WireGuardPort:   getEnvInt("MIKROTIK_VPN_WIREGUARD_PORT", 51820),
+			WireGuardPubKey: getEnv("MIKROTIK_VPN_WIREGUARD_PUBLIC_KEY", ""),
+			HubToken:        getEnv("MIKROTIK_VPN_HUB_TOKEN", ""),
+		},
 	}
 }
 
@@ -267,6 +276,8 @@ var forbiddenAllowRanges = []netip.Prefix{
 	netip.MustParsePrefix("::/128"),
 	netip.MustParsePrefix("224.0.0.0/4"),
 	netip.MustParsePrefix("ff00::/8"),
+	// VPN hub range: reachable only per router through its own /32.
+	netip.MustParsePrefix("198.18.0.0/15"),
 }
 
 // parseAllowedPrivateCIDRs parses a comma-separated CIDR list. Invalid entries
