@@ -68,6 +68,7 @@ type ChangeOrganizationStatusInput struct {
 type LifecycleService struct {
 	store                 LifecycleStore
 	notificationPublisher LifecycleNotificationPublisher
+	defaultAccess         DefaultAccessProvisioner
 	now                   func() time.Time
 }
 
@@ -80,6 +81,12 @@ func NewLifecycleService(store LifecycleStore) *LifecycleService {
 
 func (s *LifecycleService) SetNotificationPublisher(publisher LifecycleNotificationPublisher) {
 	s.notificationPublisher = publisher
+}
+
+// SetDefaultAccessProvisioner gives organizations created from the console the
+// same starting access as self-registered workspaces.
+func (s *LifecycleService) SetDefaultAccessProvisioner(provisioner DefaultAccessProvisioner) {
+	s.defaultAccess = provisioner
 }
 
 func (s *LifecycleService) Create(
@@ -123,6 +130,7 @@ func (s *LifecycleService) Create(
 			err,
 		)
 	}
+	provisionDefaultAccess(ctx, s.defaultAccess, bundle.Organization.ID)
 	return bundle, nil
 }
 

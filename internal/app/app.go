@@ -546,9 +546,11 @@ func New(ctx context.Context) (*App, error) {
 		scopes: newPlatformScopeResolver(organizationrepo.NewOrganizationRepository(db)), products: catalogProductService,
 		features: catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
 		writer:   organizationservice.NewContractEntitlementService(organizationrepo.NewEntitlementRepository(db)),
+		kinds:    organizationKinds{db: db},
 		sku:      cfg.SelfServe.FreeProductSKU,
 	}
 	organizationOnboardingService.SetDefaultAccessProvisioner(defaultAccess)
+	organizationLifecycleService.SetDefaultAccessProvisioner(defaultAccess)
 	catalogProductHandler := cataloghandler.NewProductHandler(catalogProductService)
 	catalogFeatureHandler := cataloghandler.NewFeatureHandler(catalogProductService)
 	catalogPublicListingHandler := cataloghandler.NewPublicListingHandler(catalogservice.NewPublicListingService(

@@ -27,48 +27,86 @@ type defaultAccessFeatures interface {
 }
 
 type defaultAccessWriter interface {
+	GrantBase(ctx context.Context, organizationID string, grants []organizationservice.FeatureGrant, actorUserID string) error
 	GrantDefault(ctx context.Context, organizationID string, grants []organizationservice.FeatureGrant, actorUserID string) error
 }
 
-// defaultAccessProvisioner memberi workspace paket gratis dari fitur produk katalog platform ber-SKU
-// SELF_SERVE_FREE_PRODUCT_SKU (default "FREE"). Aman dipanggil ulang: produk yang baru dibuat memperbaiki
-// workspace yang onboarding-nya terlanjur gagal.
+// defaultAccessProvisioner memberi workspace akses dasarnya, lalu paket gratis dari produk katalog
+// platform ber-SKU SELF_SERVE_FREE_PRODUCT_SKU (default "FREE"). Pelanggan produk tenant hanya menerima
+// akses dasar; organisasi platform tidak menerima apa pun karena tidak dibatasi entitlement. Aman
+// dipanggil ulang: produk yang baru dibuat memperbaiki workspace yang onboarding-nya terlanjur gagal.
 type defaultAccessProvisioner struct {
 	scopes   defaultAccessScopes
 	products defaultAccessProducts
 	features defaultAccessFeatures
 	writer   defaultAccessWriter
+	kinds    workspaceKinds
 	sku      string
 }
 
 func (p defaultAccessProvisioner) ProvisionDefaultAccess(ctx context.Context, organizationID string) error {
+	kind, err := p.kinds.WorkspaceKind(ctx, organizationID)
+	if err != nil {
+		return fmt.Errorf("read workspace kind: %w", err)
+	}
+	baseSKU, fallback, ok := baseSetFor(kind)
+	if !ok {
+		return nil
+	}
 	scope, err := p.scopes.PlatformScope(ctx)
 	if err != nil {
 		return fmt.Errorf("resolve platform scope: %w", err)
 	}
+	// Dasar ditulis dulu: workspace tetap bisa dipakai walau paket Free gagal diberikan.
+	base, err := baseSetFeatures(ctx, p.products, scope, baseSKU, fallback)
+	if err != nil {
+		return fmt.Errorf("read base access %q: %w", baseSKU, err)
+	}
+	baseGrants, err := p.grants(ctx, base)
+	if err != nil {
+		return err
+	}
+	if err := p.writer.GrantBase(ctx, organizationID, baseGrants, ""); err != nil {
+		return fmt.Errorf("grant base access: %w", err)
+	}
+	if kind == workspaceTenantCustomer {
+		return nil
+	}
+
 	product, err := p.products.FindBySKU(ctx, scope, p.sku)
 	if err != nil {
-		var appErr *coreerrors.AppError
-		if errors.As(err, &appErr) && appErr.Code == "PRODUCT_NOT_FOUND" {
+		if isProductNotFound(err) {
 			return fmt.Errorf("%w: sku %q", ErrDefaultProductNotFound, p.sku)
 		}
 		return fmt.Errorf("find default product %q: %w", p.sku, err)
 	}
-	snapshots := make([]catalogdomain.ProductFeature, len(product.Features))
-	copy(snapshots, product.Features)
-	keys := make([]string, len(snapshots))
-	for i, f := range snapshots {
+	grants, err := p.grants(ctx, product.Features)
+	if err != nil {
+		return err
+	}
+	return p.writer.GrantDefault(ctx, organizationID, grants, "")
+}
+
+func isProductNotFound(err error) bool {
+	var appErr *coreerrors.AppError
+	return errors.As(err, &appErr) && appErr.Code == "PRODUCT_NOT_FOUND"
+}
+
+// grants melewati fitur yang tidak ada di registry.
+func (p defaultAccessProvisioner) grants(ctx context.Context, features []catalogdomain.ProductFeature) ([]organizationservice.FeatureGrant, error) {
+	keys := make([]string, len(features))
+	for i, f := range features {
 		keys[i] = f.FeatureKey
 	}
 	defs, err := p.features.FindByKeys(ctx, keys)
 	if err != nil {
-		return fmt.Errorf("read feature registry: %w", err)
+		return nil, fmt.Errorf("read feature registry: %w", err)
 	}
-	grants := make([]organizationservice.FeatureGrant, 0, len(snapshots))
-	for _, f := range snapshots {
+	grants := make([]organizationservice.FeatureGrant, 0, len(features))
+	for _, f := range features {
 		if def, ok := defs[f.FeatureKey]; ok {
 			grants = append(grants, organizationservice.FeatureGrant{Key: f.FeatureKey, ValueType: def.ValueType, Value: f.Value})
 		}
 	}
-	return p.writer.GrantDefault(ctx, organizationID, grants, "")
+	return grants, nil
 }

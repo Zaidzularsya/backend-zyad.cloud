@@ -59,9 +59,11 @@ type taWriter struct {
 	orgs     []string
 	revokes  []string
 	restores []bool
+	platform []bool
 }
 
-func (w *taWriter) GrantContract(_ context.Context, org, _, _ string, f []domain.FeatureSnapshot, _ string) error {
+func (w *taWriter) GrantContract(_ context.Context, org, _, _ string, f []domain.FeatureSnapshot, _ string, platform bool) error {
+	w.platform = append(w.platform, platform)
 	w.orgs = append(w.orgs, org)
 	w.grants = append(w.grants, f)
 	return nil
@@ -286,6 +288,27 @@ func TestSyncContractEndedRestoresDefaultOnlyInPlatformScope(t *testing.T) {
 			}
 			if !reflect.DeepEqual(f.writer.revokes, []string{"ws-1/ctr-1"}) || !reflect.DeepEqual(f.writer.restores, []bool{tc.restore}) {
 				t.Fatalf("revokes=%v restores=%v", f.writer.revokes, f.writer.restores)
+			}
+		})
+	}
+}
+
+func TestSyncContractTellsWriterWhoseContractItIs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		scope    string
+		platform bool
+	}{
+		"platform scope": {tcPlatform, true},
+		"tenant scope":   {tcTenantA, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTenantAccessFixture([]ContractAccessItem{{Prepaid: false, Features: []domain.FeatureSnapshot{feature("user.max", "5")}}}, true)
+			f.access.WithPlatformScope(taPlatform{id: tcPlatform})
+			if err := f.access.SyncContract(context.Background(), tcScope(tc.scope), "ctr-1", SyncContractCreated); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(f.writer.platform, []bool{tc.platform}) {
+				t.Fatalf("platform=%v, want %v", f.writer.platform, tc.platform)
 			}
 		})
 	}

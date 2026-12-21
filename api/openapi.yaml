@@ -5478,6 +5478,9 @@ paths:
                       status:
                         type: string
                         enum: [free, awaiting_payment, active, overdue]
+                      base_access:
+                        type: boolean
+                        description: true bila workspace tanpa contract aktif memakai akses dasar pelanggan (bukan paket Free)
                       product:
                         type: object
                         nullable: true

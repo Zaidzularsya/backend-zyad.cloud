@@ -160,7 +160,7 @@ func TestOnboardingServiceCreateWorkspaceProvisioningFailureIsNonFatal(t *testin
 	}
 }
 
-func TestOnboardingServiceCreateOwnedWorkspaceNeedsNoSessionAndSkipsDefaultAccess(t *testing.T) {
+func TestOnboardingServiceCreateOwnedWorkspaceNeedsNoSessionAndProvisionsBaseAccess(t *testing.T) {
 	store := &fakeOnboardingStore{
 		result: repository.MembershipOrganization{
 			Organization: model.Organization{ID: "11111111-1111-1111-1111-111111111111"},
@@ -185,8 +185,8 @@ func TestOnboardingServiceCreateOwnedWorkspaceNeedsNoSessionAndSkipsDefaultAcces
 	if store.params.SessionID != "" || store.params.Name != "Rina" || store.params.Slug != "rina-ab12cd34" || store.params.Metadata["k"] != "v" {
 		t.Fatalf("params = %#v", store.params)
 	}
-	if len(provisioner.organizationIDs) != 0 {
-		t.Fatalf("default (Free) access must not be provisioned for a tenant buyer workspace: %v", provisioner.organizationIDs)
+	if len(provisioner.organizationIDs) != 1 || provisioner.organizationIDs[0] != id {
+		t.Fatalf("tenant buyer workspace must receive its base access: %v", provisioner.organizationIDs)
 	}
 }
 

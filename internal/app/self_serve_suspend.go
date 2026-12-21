@@ -152,6 +152,7 @@ type subscriptionReader struct {
 	contracts receivableservice.ContractService
 	settings  receivablerepo.SettingsRepository
 	products  defaultAccessProducts
+	kinds     workspaceKinds
 	freeSKU   string
 }
 
@@ -209,16 +210,24 @@ func (r subscriptionReader) list(ctx context.Context, scope coretenant.Scope, f 
 	}
 }
 
-func (r subscriptionReader) FreeFeatures(ctx context.Context, scope coretenant.Scope) ([]crmdomain.FeatureSnapshot, error) {
-	product, err := r.products.FindBySKU(ctx, scope, r.freeSKU)
+func (r subscriptionReader) UnpaidFeatures(ctx context.Context, scope coretenant.Scope, tenantOrganizationID string) ([]crmdomain.FeatureSnapshot, bool, error) {
+	kind, err := r.kinds.WorkspaceKind(ctx, tenantOrganizationID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	sku, base := r.freeSKU, kind == workspaceTenantCustomer
+	if base {
+		sku = BaseCustomerSKU
+	}
+	product, err := r.products.FindBySKU(ctx, scope, sku)
+	if err != nil {
+		return nil, base, err
 	}
 	out := make([]crmdomain.FeatureSnapshot, 0, len(product.Features))
 	for _, f := range product.Features {
 		out = append(out, crmdomain.FeatureSnapshot{FeatureKey: f.FeatureKey, Value: f.Value, Label: f.Label})
 	}
-	return out, nil
+	return out, base, nil
 }
 
 func (r subscriptionReader) Link(ctx context.Context, scope coretenant.Scope, invoiceID string) (string, error) {
@@ -231,6 +240,6 @@ func withSubscriptionView(access *crmservice.TenantAccess, cfg config.Config, db
 	contracts receivableservice.ContractService, products defaultAccessProducts) *crmservice.TenantAccess {
 	return access.WithSubscription(subscriptionReader{
 		invoices: invoices, contracts: contracts, settings: receivablerepo.NewSettingsRepository(db),
-		products: products, freeSKU: cfg.SelfServe.FreeProductSKU,
+		products: products, kinds: organizationKinds{db: db}, freeSKU: cfg.SelfServe.FreeProductSKU,
 	})
 }

@@ -108,6 +108,7 @@ func workerDefaultAccess(cfg config.Config, db *database.Pool) defaultAccessProv
 			catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)}),
 		features: catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
 		writer:   organizationservice.NewContractEntitlementService(organizationrepo.NewEntitlementRepository(db)),
+		kinds:    organizationKinds{db: db},
 		sku:      cfg.SelfServe.FreeProductSKU,
 	}
 }

@@ -84,17 +84,20 @@ type tenantEntitlementWriter struct {
 }
 
 func (w tenantEntitlementWriter) GrantContract(
-	ctx context.Context, tenantOrgID, contractID, contractNumber string, features []crmdomain.FeatureSnapshot, actorUserID string,
+	ctx context.Context, tenantOrgID, contractID, contractNumber string, features []crmdomain.FeatureSnapshot, actorUserID string, platform bool,
 ) error {
 	grants, err := w.grants(ctx, withResellerBundle(features))
 	if err != nil {
 		return err
 	}
+	if !platform {
+		return w.svc.GrantTenantContract(ctx, tenantOrgID, contractID, contractNumber, grants, actorUserID)
+	}
 	return w.svc.GrantContract(ctx, tenantOrgID, contractID, contractNumber, grants, actorUserID)
 }
 
-// RevokeContract mengembalikan paket gratis hanya bila restoreDefault (contract CRM platform); workspace
-// pelanggan tenant tidak pernah diberi paket Free platform.
+// RevokeContract mengembalikan paket gratis hanya bila restoreDefault (contract CRM platform). Workspace
+// pelanggan tenant tidak pernah diberi paket Free: provisioner hanya memastikan akses dasarnya.
 func (w tenantEntitlementWriter) RevokeContract(
 	ctx context.Context, tenantOrgID, contractID, contractNumber, actorUserID string, restoreDefault bool,
 ) error {

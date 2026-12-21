@@ -35,6 +35,7 @@ type SubscriptionInvoice struct {
 
 type SubscriptionView struct {
 	Status          string
+	BaseAccess      bool // tanpa contract aktif, workspace memakai akses dasar (bukan paket Free)
 	Product         *SubscriptionProduct
 	ContractNumber  string
 	NextInvoiceDate *time.Time // next_period_start - invoice_lead_days (prabayar)
@@ -62,8 +63,9 @@ type SubscriptionReader interface {
 	Contract(ctx context.Context, scope coretenant.Scope, id string) (SubscriptionContract, error)
 	InvoicesBySource(ctx context.Context, scope coretenant.Scope, sourceType, sourceID string) ([]BillingInvoice, error)
 	InvoicesByContract(ctx context.Context, scope coretenant.Scope, contractID string) ([]BillingInvoice, error)
-	// FreeFeatures: fitur paket gratis (produk SKU FREE) untuk workspace tanpa contract.
-	FreeFeatures(ctx context.Context, scope coretenant.Scope) ([]domain.FeatureSnapshot, error)
+	// UnpaidFeatures: fitur yang berlaku untuk workspace tanpa contract platform. baseAccess true bila
+	// workspace itu pelanggan produk tenant: yang berlaku adalah akses dasar, bukan paket Free.
+	UnpaidFeatures(ctx context.Context, scope coretenant.Scope, tenantOrganizationID string) (features []domain.FeatureSnapshot, baseAccess bool, err error)
 	Link(ctx context.Context, scope coretenant.Scope, invoiceID string) (string, error)
 }
 
@@ -80,11 +82,11 @@ func (a *TenantAccess) Subscription(ctx context.Context, platform coretenant.Sco
 		return SubscriptionView{}, errors.New("tenant access: subscription is not configured")
 	}
 	free := func() (SubscriptionView, error) {
-		features, err := a.subscription.FreeFeatures(ctx, platform)
+		features, base, err := a.subscription.UnpaidFeatures(ctx, platform, tenantOrganizationID)
 		if err != nil {
-			slog.WarnContext(ctx, "subscription: free features unavailable", "error", err)
+			slog.WarnContext(ctx, "subscription: unpaid features unavailable", "error", err)
 		}
-		return SubscriptionView{Status: SubscriptionFree, Features: features, Invoices: []SubscriptionInvoice{}}, nil
+		return SubscriptionView{Status: SubscriptionFree, BaseAccess: base, Features: features, Invoices: []SubscriptionInvoice{}}, nil
 	}
 
 	company, err := a.companies.FindByTenantOrganization(ctx, platform, tenantOrganizationID)
@@ -166,12 +168,12 @@ func (a *TenantAccess) Subscription(ctx context.Context, platform coretenant.Sco
 	}
 
 	if contract == nil {
-		// Belum ada contract aktif: tampilkan paket Free sampai pembayaran selesai.
-		features, err := a.subscription.FreeFeatures(ctx, platform)
+		// Belum ada contract aktif: tampilkan paket Free / akses dasar sampai pembayaran selesai.
+		features, base, err := a.subscription.UnpaidFeatures(ctx, platform, tenantOrganizationID)
 		if err != nil {
-			slog.WarnContext(ctx, "subscription: free features unavailable", "error", err)
+			slog.WarnContext(ctx, "subscription: unpaid features unavailable", "error", err)
 		}
-		view.Features = features
+		view.Features, view.BaseAccess = features, base
 		return view, nil
 	}
 	view.ContractNumber = contract.Number
