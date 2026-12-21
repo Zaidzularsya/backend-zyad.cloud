@@ -143,7 +143,7 @@ Router yang tidak punya IP publik dihubungkan ke VPN hub lewat satu script Route
   `subtle.ConstantTimeCompare`; semua kegagalan 401 dengan body identik):
   `GET /api/v1/internal/vpn/peers` -> `{openvpn:[{name,password_sha256,address}], wireguard:[{name,public_key,address}]}`
   (selalu array); `POST /api/v1/internal/vpn/status` `{peers:[{name,connected,last_seen_at?}]}` -> 204. Batas 20000 peer
-  dan 1 MiB (lebih -> 422), nama tak dikenal/kosong dilewati, `last_seen_at` masa depan dianggap sekarang.
+  dan 4 MiB (lebih -> 422); `peers` hilang atau null -> 422, array kosong -> 204; nama tak dikenal/kosong dilewati, `last_seen_at` masa depan dianggap sekarang.
 - Header `Authorization`, body status, dan script tidak dicatat: `AccessLogger` hanya mencatat metode, path, status.
 
 Kode error baru: `MIKROTIK_VPN_DISABLED` (409), `MIKROTIK_NOT_VPN_ROUTER` (409),

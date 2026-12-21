@@ -16431,7 +16431,7 @@ paths:
       - Mikrotik
       security:
       - MikrotikVPNHubToken: []
-      description: "Agent melaporkan peer yang sedang terhubung. Nama peer yang tidak dikenal atau kosong dilewati. Maksimal 20000 peer dan 1 MiB per request (lebih dari itu 422). `last_seen_at` di masa depan dianggap sekarang. Autentikasi sama dengan `GET /internal/vpn/peers`."
+      description: "Agent melaporkan peer yang sedang terhubung. Nama peer yang tidak dikenal atau kosong dilewati. Maksimal 20000 peer dan 4 MiB per request (lebih dari itu 422); `peers` wajib ada dan bukan null (`{}` atau `{\"peers\":null}` -> 422, array kosong -> 204). `last_seen_at` di masa depan dianggap sekarang. Autentikasi sama dengan `GET /internal/vpn/peers`."
       requestBody:
         required: true
         content:
@@ -16446,7 +16446,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
         '422':
-          description: "VALIDATION_ERROR (body bukan JSON valid, lebih dari 1 MiB, atau lebih dari 20000 peer)"
+          description: "VALIDATION_ERROR (body bukan JSON valid, lebih dari 4 MiB, `peers` hilang/null, atau lebih dari 20000 peer)"
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
@@ -27818,6 +27818,15 @@ components:
         last_check_at: {type: string, format: date-time, nullable: true}
         last_check_status: {type: string, enum: [ok, unreachable, auth_failed, tls_untrusted, host_not_allowed]}
         routeros_version: {type: string}
+        vpn:
+          type: object
+          nullable: true
+          description: "Tunnel router tanpa IP publik; null berarti router biasa. Tidak memuat nama peer atau kredensial."
+          properties:
+            protocol: {type: string, enum: [openvpn, wireguard]}
+            connected: {type: boolean, description: "Berdasarkan laporan agent hub paling lama 60 detik."}
+            last_seen_at: {type: string, format: date-time}
+            last_connected_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
     MikrotikVPNStatusEnvelope:

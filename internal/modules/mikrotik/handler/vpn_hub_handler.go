@@ -25,7 +25,7 @@ const (
 	// maxHubStatusPeers and maxHubStatusBytes bound one agent report so a bad or
 	// hijacked agent cannot make the API allocate without limit.
 	maxHubStatusPeers = 20000
-	maxHubStatusBytes = 1 << 20
+	maxHubStatusBytes = 4 << 20
 )
 
 // VPNHubService is the subset of service.VPNService the hub agent uses.
@@ -108,6 +108,10 @@ func (h *VPNHubHandler) Status(c *gin.Context) {
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		hubStatusInvalid(c, "invalid status body")
+		return
+	}
+	if req.Peers == nil {
+		hubStatusInvalid(c, "peers is required")
 		return
 	}
 	if len(req.Peers) > maxHubStatusPeers {

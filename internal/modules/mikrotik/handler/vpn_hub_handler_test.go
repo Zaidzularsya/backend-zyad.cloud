@@ -108,10 +108,14 @@ func TestHubStatusLimits(t *testing.T) {
 		hub := &fakeHub{}
 		return hubRequest(hubEngine(hub, hubTestToken), http.MethodPost, "/api/v1/internal/vpn/status", "Bearer "+hubTestToken, body), hub
 	}
-	peer := `{"name":"r-a","connected":true}`
+	// Realistic entry: 22-character name plus last_seen_at, ~89 bytes each.
+	peer := `{"name":"r-0123456789abcdef01","connected":true,"last_seen_at":"2026-12-21T10:00:00Z"}`
 	atLimit := `{"peers":[` + strings.TrimSuffix(strings.Repeat(peer+",", maxHubStatusPeers), ",") + `]}`
 	if w, hub := post(atLimit); w.Code != http.StatusNoContent || len(hub.statuses) != maxHubStatusPeers {
 		t.Fatalf("at limit: status %d, saved %d", w.Code, len(hub.statuses))
+	}
+	if len(atLimit) <= 1<<20 || len(atLimit) > maxHubStatusBytes {
+		t.Fatalf("test body is %d bytes, must exceed 1 MiB and fit the limit", len(atLimit))
 	}
 	over := `{"peers":[` + strings.TrimSuffix(strings.Repeat(peer+",", maxHubStatusPeers+1), ",") + `]}`
 	if w, hub := post(over); w.Code != http.StatusUnprocessableEntity || hub.saved != 0 {
@@ -121,10 +125,18 @@ func TestHubStatusLimits(t *testing.T) {
 	if w, hub := post(huge); w.Code != http.StatusUnprocessableEntity || hub.saved != 0 {
 		t.Fatalf("too large: status %d saved %d", w.Code, hub.saved)
 	}
-	for _, bad := range []string{``, `not json`, `{"peers":[{"name":"r-a","connected":true,"last_seen_at":"yesterday"}]}`, `{"peers":[]} {"x":1}`} {
+	for _, bad := range []string{``, `not json`, `{}`, `{"peers":null}`, `{"peers":[{"name":"r-a","connected":true,"last_seen_at":"yesterday"}]}`, `{"peers":[]} {"x":1}`} {
 		if w, hub := post(bad); w.Code != http.StatusUnprocessableEntity || hub.saved != 0 {
 			t.Errorf("%q: status %d saved %d, want 422", bad, w.Code, hub.saved)
 		}
+	}
+}
+
+func TestHubStatusEmptyArrayIsAccepted(t *testing.T) {
+	hub := &fakeHub{}
+	w := hubRequest(hubEngine(hub, hubTestToken), http.MethodPost, "/api/v1/internal/vpn/status", "Bearer "+hubTestToken, `{"peers":[]}`)
+	if w.Code != http.StatusNoContent || hub.saved != 1 {
+		t.Fatalf("status %d saved %d, want 204 and one save", w.Code, hub.saved)
 	}
 }
 
