@@ -33,7 +33,14 @@ const (
 	workspaceTenant   workspaceKind = "tenant"
 	// workspaceTenantCustomer: dibuat oleh checkout publik tenant; tidak pernah menerima paket Free.
 	workspaceTenantCustomer workspaceKind = "tenant_customer"
+	// workspacePaidCustomer: pelanggan tenant yang sedang memakai paket Zyad. Akses dasarnya sama dengan
+	// tenant, karena batas kecil pelanggan tidak boleh mengurangi paket yang ia beli.
+	workspacePaidCustomer workspaceKind = "tenant_customer_paid"
 )
+
+func (k workspaceKind) boughtFromTenant() bool {
+	return k == workspaceTenantCustomer || k == workspacePaidCustomer
+}
 
 func baseBool(key string) catalogdomain.ProductFeature {
 	return catalogdomain.ProductFeature{FeatureKey: key, Value: json.RawMessage("true")}
@@ -82,7 +89,7 @@ func BaseCustomerFeatures() []catalogdomain.ProductFeature {
 // baseSetFor mengembalikan SKU dan definisi kode akses dasar; ok=false untuk organisasi platform.
 func baseSetFor(kind workspaceKind) (sku string, fallback []catalogdomain.ProductFeature, ok bool) {
 	switch kind {
-	case workspaceTenant:
+	case workspaceTenant, workspacePaidCustomer:
 		return BaseTenantSKU, BaseTenantFeatures(), true
 	case workspaceTenantCustomer:
 		return BaseCustomerSKU, BaseCustomerFeatures(), true
@@ -122,6 +129,11 @@ func (k organizationKinds) WorkspaceKind(ctx context.Context, organizationID str
 
 const workspaceKindSQL = `CASE
 	WHEN o.type = 'platform' THEN 'platform'
-	WHEN COALESCE(o.metadata ->> '` + tenantCheckoutMetadataKey + `', '') <> '' THEN 'tenant_customer'
+	WHEN COALESCE(o.metadata ->> '` + tenantCheckoutMetadataKey + `', '') <> '' THEN
+		CASE WHEN EXISTS (
+			SELECT 1 FROM organization_entitlements c
+			WHERE c.organization_id = o.id AND c.source = 'contract' AND c.status = 'active'
+				AND (c.effective_until IS NULL OR c.effective_until > now())
+		) THEN 'tenant_customer_paid' ELSE 'tenant_customer' END
 	ELSE 'tenant'
 END`

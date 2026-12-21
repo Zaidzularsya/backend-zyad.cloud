@@ -127,7 +127,7 @@ func planBaseAccess(workspaces []baseWorkspace, sets map[workspaceKind][]catalog
 	out := make([]workspaceBasePlan, 0, len(workspaces))
 	for _, w := range workspaces {
 		plan := workspaceBasePlan{Workspace: w}
-		for _, f := range sets[w.Kind] {
+		for _, f := range sets[baseKind(w.Kind)] {
 			if w.Active[f.FeatureKey] {
 				continue
 			}
@@ -348,7 +348,8 @@ func RunBaseAccess(ctx context.Context, cfg config.Config, db *database.Pool, ap
 	if err := store.retireUnusedFeatures(ctx, platformID); err != nil {
 		return fmt.Errorf("retire unused features: %w", err)
 	}
-	// Contract tenant dipindah lebih dulu supaya tidak lagi menghalangi paket Free workspace itu.
+	// Contract tenant dipindah lebih dulu supaya tidak lagi menghalangi paket Free workspace itu dan tidak
+	// lagi terbaca sebagai paket Zyad.
 	for _, m := range plan.Moves {
 		if err := store.moveTenantContract(ctx, m); err != nil {
 			return fmt.Errorf("org %s: move tenant contract: %w", m.OrgSlug, err)
@@ -446,9 +447,20 @@ func writeBaseAccessReport(w io.Writer, plan baseAccessPlan, apply bool) {
 	}
 }
 
+// baseKind: jenis yang memiliki set dasar untuk workspace itu.
+func baseKind(kind workspaceKind) workspaceKind {
+	if kind == workspacePaidCustomer {
+		return workspaceTenant
+	}
+	return kind
+}
+
 func kindLabel(kind workspaceKind) string {
-	if kind == workspaceTenantCustomer {
+	switch kind {
+	case workspaceTenantCustomer:
 		return "pelanggan tenant"
+	case workspacePaidCustomer:
+		return "pelanggan tenant dengan paket Zyad"
 	}
 	return "tenant"
 }

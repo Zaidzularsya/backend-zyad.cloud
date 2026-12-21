@@ -64,10 +64,23 @@ func TestTenantCustomerAccessAcrossTwoSellers(t *testing.T) {
 			t.Fatalf("%s: users.max_users = %v, want %v", name, got, want)
 		}
 	}
+	// has: apakah fitur itu punya baris berlaku saat ini.
+	has := func(key string) bool {
+		t.Helper()
+		_, err := repo.FindEffective(ctx, org, key, time.Now().Add(time.Second))
+		return err == nil
+	}
 	step("created", provisioner.ProvisionDefaultAccess(ctx, org), 1)
 	step("zyad package", writer.GrantContract(ctx, org, "ctr-zyad", "Z-1", snap("10"), "", true), 10)
+	// Paket Zyad tidak menulis kuota lead dan modul tagihan: keduanya harus mengikuti Dasar Tenant.
+	if has("crm.max_leads") || !has("receivable.enabled") {
+		t.Fatalf("paid workspace: lead cap = %v, receivable = %v; want no cap and receivable on", has("crm.max_leads"), has("receivable.enabled"))
+	}
 	step("tenant product, bought later", writer.GrantContract(ctx, org, "ctr-tenant", "T-1", snap("3"), "", false), 10)
 	step("zyad ends", writer.RevokeContract(ctx, org, "ctr-zyad", "Z-1", "", true), 3)
+	if !has("crm.max_leads") || has("receivable.enabled") {
+		t.Fatal("after the Zyad contract ends the workspace must be back on the customer base set")
+	}
 	step("tenant ends", writer.RevokeContract(ctx, org, "ctr-tenant", "T-1", "", false), 1)
 
 	var free int

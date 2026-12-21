@@ -93,7 +93,15 @@ func (w tenantEntitlementWriter) GrantContract(
 	if !platform {
 		return w.svc.GrantTenantContract(ctx, tenantOrgID, contractID, contractNumber, grants, actorUserID)
 	}
-	return w.svc.GrantContract(ctx, tenantOrgID, contractID, contractNumber, grants, actorUserID)
+	if err := w.svc.GrantContract(ctx, tenantOrgID, contractID, contractNumber, grants, actorUserID); err != nil || w.defaults == nil {
+		return err
+	}
+	// Pelanggan tenant yang baru membeli paket Zyad naik ke akses dasar tenant. Paket Free tidak ikut
+	// diberikan karena contract sudah aktif. Gagal di sini tidak membatalkan paketnya.
+	if err := w.defaults.ProvisionDefaultAccess(ctx, tenantOrgID); err != nil {
+		slog.WarnContext(ctx, "refresh base access after contract grant failed", "organization_id", tenantOrgID, "error", err)
+	}
+	return nil
 }
 
 // RevokeContract mengembalikan paket gratis hanya bila restoreDefault (contract CRM platform). Workspace

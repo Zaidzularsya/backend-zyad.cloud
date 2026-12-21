@@ -215,7 +215,7 @@ func (r subscriptionReader) UnpaidFeatures(ctx context.Context, scope coretenant
 	if err != nil {
 		return nil, false, err
 	}
-	sku, base := r.freeSKU, kind == workspaceTenantCustomer
+	sku, base := r.freeSKU, kind.boughtFromTenant()
 	if base {
 		sku = BaseCustomerSKU
 	}
