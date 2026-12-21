@@ -54,6 +54,6 @@ func run(getenv func(string) string, log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	vpnagent.Run(ctx, api, []vpnagent.Backend{openVPN, vpnagent.NewWireGuard(cfg.WGInterface, log)}, cfg.Interval, log)
+	vpnagent.Run(ctx, api, []vpnagent.Backend{openVPN, vpnagent.NewWireGuard(cfg.WGInterface, cfg.StateDir, log)}, cfg.Interval, log)
 	return nil
 }

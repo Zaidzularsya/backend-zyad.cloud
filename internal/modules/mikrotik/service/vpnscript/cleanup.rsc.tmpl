@@ -2,14 +2,12 @@
 An empty address list means "everyone". When the hub is the only entry, nobody
 else uses the API, so the service is switched off instead of being opened.
 */ -}}
-{{template "version-block" .}}{
-{{template "version" .}}{{template "service" .}}{{template "remove-old" . -}}
+{{template "service" .}}{{template "remove-old" . -}}
 :if ($zyOwn > 0) do={
   :if ($zyOwn = $zyAll) do={
-    /ip service set $zyApi disabled=yes address=""
+    [[:parse ("/ip service set " . $zyApi . " disabled=yes " . $zyKey . "=\"\"")]]
   } else={
-    /ip service set $zyApi address=[:pick $zyKeep 0 ([:len $zyKeep] - 1)]
+    [[:parse ("/ip service set " . $zyApi . " " . $zyKey . "=" . [:pick $zyKeep 0 ([:len $zyKeep] - 1)])]]
   }
 }
 :put "ZYAD: pembersihan selesai. Semua objek zyad-vpn sudah dihapus dari router ini."
-}

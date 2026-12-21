@@ -122,7 +122,7 @@ func TestCreateChoosesProtocol(t *testing.T) {
 		if !strings.Contains(got.Script, "RouterOS "+c.version+",") {
 			t.Errorf("%+v: wrong version in script", c)
 		}
-		if wg := strings.Contains(got.Script, "address=198.18.64.77/32 network=198.18.64.1 "); wg != (c.want == domain.VPNWireGuard) {
+		if wg := strings.Contains(unpack(t, got.Script), "address=198.18.64.77/32 network=198.18.64.1 "); wg != (c.want == domain.VPNWireGuard) {
 			t.Errorf("%+v: wireguard address in script = %v", c, wg)
 		}
 	}
@@ -131,7 +131,7 @@ func TestCreateChoosesProtocol(t *testing.T) {
 func TestCreateDefaultsPort(t *testing.T) {
 	svc, repo, _ := newVPNTest(t)
 	got, err := svc.Create(context.Background(), testScope(t), VPNCreateInput{Name: "Edge", Version: "v7"})
-	if err != nil || repo.creates[0].Port != 8728 || !strings.Contains(got.Script, "dst-port=8728 ") {
+	if err != nil || repo.creates[0].Port != 8728 || !strings.Contains(unpack(t, got.Script), "dst-port=8728 ") {
 		t.Fatalf("default port: %v %+v", err, repo.creates)
 	}
 	for _, port := range []int{70000, -1} {
@@ -189,7 +189,7 @@ func TestCreateStoresNoPlainSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := repo.creates[0]
-		apiPassword := scriptMatch(t, apiPasswordRe, got.Script, 1)
+		apiPassword := scriptMatch(t, apiPasswordRe, unpack(t, got.Script), 1)
 		if plain, err := corecrypto.DecryptSecret(testSecret, p.PasswordEncrypted); err != nil || plain != apiPassword {
 			t.Fatalf("stored API password does not decrypt to the script password: %v", err)
 		}
@@ -198,17 +198,17 @@ func TestCreateStoresNoPlainSecrets(t *testing.T) {
 		}
 		secrets := []string{apiPassword}
 		if protocol == "openvpn" {
-			if scriptMatch(t, ovpnPasswordRe, got.Script, 1) != p.PeerName {
+			if scriptMatch(t, ovpnPasswordRe, unpack(t, got.Script), 1) != p.PeerName {
 				t.Error("script user must be the stored peer name")
 			}
-			pw := scriptMatch(t, ovpnPasswordRe, got.Script, 2)
+			pw := scriptMatch(t, ovpnPasswordRe, unpack(t, got.Script), 2)
 			sum := sha256.Sum256([]byte(pw))
 			if p.Credential != (repository.VPNCredential{PasswordSHA256: hex.EncodeToString(sum[:])}) {
 				t.Errorf("credential: %+v", p.Credential)
 			}
 			secrets = append(secrets, pw)
 		} else {
-			priv := scriptMatch(t, privateKeyRe, got.Script, 1)
+			priv := scriptMatch(t, privateKeyRe, unpack(t, got.Script), 1)
 			raw, err := base64.StdEncoding.DecodeString(priv)
 			if err != nil {
 				t.Fatal(err)
@@ -235,7 +235,7 @@ func TestCreateStoresNoPlainSecrets(t *testing.T) {
 				}
 			}
 		}
-		if strings.Contains(got.Script, vpnConfig().HubToken) {
+		if strings.Contains(unpack(t, got.Script), vpnConfig().HubToken) {
 			t.Error("hub token in script")
 		}
 		if text := fmt.Sprintf("%+v", audit.audits); strings.Contains(text, p.PeerName) || strings.Contains(text, p.PasswordEncrypted) {
@@ -317,16 +317,16 @@ func TestRotateReplacesEverySecret(t *testing.T) {
 		if a.PeerName == b.PeerName || a.Credential == b.Credential || a.PasswordEncrypted == b.PasswordEncrypted {
 			t.Errorf("%s: stored values repeat", version)
 		}
-		if scriptMatch(t, apiPasswordRe, first.Script, 1) == scriptMatch(t, apiPasswordRe, second.Script, 1) {
+		if scriptMatch(t, apiPasswordRe, unpack(t, first.Script), 1) == scriptMatch(t, apiPasswordRe, unpack(t, second.Script), 1) {
 			t.Errorf("%s: API password repeats", version)
 		}
-		if b.Port != 8729 || b.Username != "zyad-vpn-api" || b.UpdatedBy != testActor || !strings.Contains(second.Script, "dst-port=8729 ") {
+		if b.Port != 8729 || b.Username != "zyad-vpn-api" || b.UpdatedBy != testActor || !strings.Contains(unpack(t, second.Script), "dst-port=8729 ") {
 			t.Errorf("%s: params %+v", version, b)
 		}
 		if len(audit.audits) != 2 || audit.audits[0].Event == "router.created" {
 			t.Errorf("%s: audits %+v", version, audit.audits)
 		}
-		if plain, err := corecrypto.DecryptSecret(testSecret, b.PasswordEncrypted); err != nil || plain != scriptMatch(t, apiPasswordRe, second.Script, 1) {
+		if plain, err := corecrypto.DecryptSecret(testSecret, b.PasswordEncrypted); err != nil || plain != scriptMatch(t, apiPasswordRe, unpack(t, second.Script), 1) {
 			t.Errorf("%s: stored API password differs from script: %v", version, err)
 		}
 	}
@@ -339,7 +339,7 @@ func TestRotateDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repo.rotates[0].Protocol != domain.VPNWireGuard || got.Router.Port != 8730 || !strings.Contains(got.Script, "dst-port=8730 ") {
+	if repo.rotates[0].Protocol != domain.VPNWireGuard || got.Router.Port != 8730 || !strings.Contains(unpack(t, got.Script), "dst-port=8730 ") {
 		t.Fatalf("port must stay the current one: %+v", got.Router)
 	}
 	if _, err := svc.Rotate(context.Background(), testScope(t), testRouterID, VPNRotateInput{Version: "v6", Protocol: "wireguard"}); !isInvalid(err) {

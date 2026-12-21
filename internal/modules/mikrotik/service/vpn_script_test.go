@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/pem"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func scriptInput(major int, protocol domain.VPNProtocol) VPNScriptInput {
 	return in
 }
 
-func mustRender(t *testing.T, in VPNScriptInput) string {
+func mustPaste(t *testing.T, in VPNScriptInput) string {
 	t.Helper()
 	s, err := RenderVPNScript(in)
 	if err != nil {
@@ -35,16 +36,65 @@ func mustRender(t *testing.T, in VPNScriptInput) string {
 	return s
 }
 
-// allScripts returns every script a tenant can receive.
-func allScripts(t *testing.T) map[string]string {
+var (
+	pastedAppend = regexp.MustCompile(`^:set zyS \(\$zyS \. "((?:[^"\\$]|\\["\\$n])*)"\)$`)
+	pastedLast   = regexp.MustCompile(`^\{ :local zyT \$zyS; :set zyS; :local zyVer \[/system resource get version\]; ` +
+		`:if \(\[:pick \$zyVer 0 1\] != "([67])"\) do=\{ :error \("ZYAD: script ini untuk RouterOS v([67]), router ini " \. \$zyVer \. "[^"$\\]*"\) \}; ` +
+		`:if \(\[:len \$zyT\] != ([0-9]+)\) do=\{ :error "ZYAD: [^"$\\]*" \}; \[\[:parse \$zyT\]\] \}$`)
+)
+
+// unpack returns the script the router runs, and fails unless every pasted line
+// is one of the known harmless forms.
+func unpack(t *testing.T, pasted string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(pasted, "\n"), "\n")
+	last := len(lines) - 1
+	if lines[0] != `:global zyS ""` || !strings.HasSuffix(pasted, "\n") {
+		t.Fatalf("bad start or end: %q", lines[0])
+	}
+	var out strings.Builder
+	for _, l := range lines[1:last] {
+		m := pastedAppend.FindStringSubmatch(l)
+		if m == nil {
+			t.Fatalf("this line does more than collect text: %s", l)
+		}
+		out.WriteString(strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\$`, `$`, `\n`, "\n").Replace(m[1]))
+	}
+	m := pastedLast.FindStringSubmatch(lines[last])
+	if m == nil {
+		t.Fatalf("last line: %s", lines[last])
+	}
+	if m[3] != strconv.Itoa(out.Len()) {
+		t.Fatalf("length check says %s, script has %d", m[3], out.Len())
+	}
+	return out.String()
+}
+
+func mustRender(t *testing.T, in VPNScriptInput) string {
+	t.Helper()
+	return unpack(t, mustPaste(t, in))
+}
+
+// pastedScripts returns every script a tenant can receive.
+func pastedScripts(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
-		"6/openvpn":   mustRender(t, scriptInput(6, domain.VPNOpenVPN)),
-		"7/openvpn":   mustRender(t, scriptInput(7, domain.VPNOpenVPN)),
-		"7/wireguard": mustRender(t, scriptInput(7, domain.VPNWireGuard)),
+		"6/openvpn":   mustPaste(t, scriptInput(6, domain.VPNOpenVPN)),
+		"7/openvpn":   mustPaste(t, scriptInput(7, domain.VPNOpenVPN)),
+		"7/wireguard": mustPaste(t, scriptInput(7, domain.VPNWireGuard)),
 		"6/cleanup":   RenderVPNCleanupScript(6),
 		"7/cleanup":   RenderVPNCleanupScript(7),
 	}
+}
+
+// allScripts returns the same scripts the way the router runs them.
+func allScripts(t *testing.T) map[string]string {
+	t.Helper()
+	out := pastedScripts(t)
+	for name, s := range out {
+		out[name] = unpack(t, s)
+	}
+	return out
 }
 
 func TestScriptNeverTouchesOwnerNetworking(t *testing.T) {
@@ -60,70 +110,41 @@ func TestScriptNeverTouchesOwnerNetworking(t *testing.T) {
 	}
 }
 
-// Tabs and question marks trigger completion and help in the RouterOS terminal.
-func TestScriptIsSafeToPaste(t *testing.T) {
-	for name, s := range allScripts(t) {
+// A terminal runs every pasted line that parses, also after an earlier one
+// failed. unpack proves that no line but the last can change anything, and that
+// the last one checks version and length first. Tabs and question marks trigger
+// completion and help.
+func TestPastedScriptRunsWhollyOrNotAtAll(t *testing.T) {
+	for name, s := range pastedScripts(t) {
+		if m := pastedLast.FindStringSubmatch(lineWith(t, s, "[:parse $zyT]")); m == nil || m[1] != name[:1] || m[2] != name[:1] {
+			t.Errorf("%s: wrong version check", name)
+		}
+		body := unpack(t, s)
+		if strings.Contains(body, "<no value>") || strings.Contains(body, "\n\n") {
+			t.Errorf("%s: missing value or blank line", name)
+		}
 		for _, r := range s {
 			if r != '\n' && (r < ' ' || r > '~') || r == '?' {
 				t.Errorf("%s: contains %q", name, r)
 				break
 			}
 		}
-		if !strings.HasSuffix(s, "}\n") || strings.Contains(s, "<no value>") {
-			t.Errorf("%s: bad ending or missing value", name)
-		}
 	}
 }
 
-// topLevelBlocks splits a script where braces balance, ignoring quoted text.
-func topLevelBlocks(t *testing.T, s string) []string {
-	t.Helper()
-	var blocks []string
-	depth, start, quoted := 0, 0, false
-	for i, c := range s {
-		switch {
-		case c == '"':
-			quoted = !quoted
-		case quoted:
-		case c == '{':
-			if depth == 0 {
-				start = i
-			}
-			depth++
-		case c == '}':
-			depth--
-			if depth == 0 {
-				blocks = append(blocks, s[start:i+1])
-			}
-		case depth == 0 && c != '\n':
-			t.Fatalf("command outside a block at %d: %q", i, c)
-		}
+func TestPasteableScriptRoundTrip(t *testing.T) {
+	want := `:put "a\n$b" ` + strings.Repeat(`\"$`, 200) + "\nx\n"
+	if got := unpack(t, pasteableVPNScript(7, want+"\n")); got != want {
+		t.Errorf("got %q", got)
 	}
-	if depth != 0 || quoted {
-		t.Fatalf("unbalanced script: depth %d quoted %v", depth, quoted)
-	}
-	return blocks
 }
 
-func TestScriptChecksVersionBeforeChanges(t *testing.T) {
+// Nothing may fail deliberately once changes have started.
+func TestScriptChecksBeforeChanges(t *testing.T) {
+	change := regexp.MustCompile(`(?m)^ *(:do \{ )?/[a-z -]+ (remove|add|set|import) |/file print`)
 	for name, s := range allScripts(t) {
-		blocks := topLevelBlocks(t, s)
-		if len(blocks) != 2 {
-			t.Fatalf("%s: %d blocks, want 2", name, len(blocks))
-		}
-		major := name[:1]
-		check := `:if ([:pick $zyVer 0 1] != "` + major + `") do={ :error ("ZYAD: script ini untuk RouterOS v` + major + `, router ini "`
-		change := regexp.MustCompile(` (remove|add|set|import) |/file print`)
-		if !strings.Contains(blocks[0], check) || change.MatchString(blocks[0]) || strings.Count(blocks[0], "\n") != 3 {
-			t.Errorf("%s: block 1 must only check the version:\n%s", name, blocks[0])
-		}
-		first := change.FindStringIndex(strings.ReplaceAll(blocks[1], ":set ", ":SET "))
-		if first == nil || strings.Index(blocks[1], check) < 0 || strings.Index(blocks[1], check) > first[0] {
-			t.Errorf("%s: block 2 must repeat the check before changing anything", name)
-			continue
-		}
-		// Nothing may fail deliberately once changes have started.
-		if strings.LastIndex(blocks[1], ":error") > first[0] {
+		first := change.FindStringIndex(s)
+		if first == nil || strings.LastIndex(s, ":error") > first[0] {
 			t.Errorf("%s: :error after the first change", name)
 		}
 	}
@@ -137,6 +158,8 @@ func TestScriptPreconditions(t *testing.T) {
 			"[:pick $zyDate 0 4]", "[:pick $zyDate 7 11]", // 2026-12-21 and dec/21/2026
 			"ZYAD: jam router belum benar, aktifkan NTP lalu tempel ulang",
 			`:if ($zyPort != "8728") do={ :error ("ZYAD: port API`,
+			`:if ([:len [/interface find where name="zyad-vpn"]] > [:len [/interface find where name="zyad-vpn" comment="zyad-vpn"]]) do={ :error "ZYAD: `,
+			`:if ([:len [/user find where name="zyad-vpn-api"]] > [:len [/user find where name="zyad-vpn-api" comment="zyad-vpn"]]) do={ :error "ZYAD: `,
 		} {
 			if i := strings.Index(s, want); i < 0 || i > firstRemove {
 				t.Errorf("%d/%s: %q must come before the first change", in.Major, in.Protocol, want)
@@ -253,9 +276,10 @@ func TestScriptAPIAccess(t *testing.T) {
 	s := mustRender(t, in)
 	for _, want := range []string{
 		"/user group add name=zyad-vpn-api policy=api,read,write,test",
+		`/user group set [find where name="zyad-vpn-api"] policy=api,read,write,test`,
 		`/user add name=zyad-vpn-api group=zyad-vpn-api address=198.18.64.1/32 password="` + strings.Repeat("ab", 16) + `" comment=zyad-vpn`,
-		"/ip service set $zyApi address=198.18.64.1/32 disabled=no",
-		`/ip service set $zyApi address=($zyKeep . "198.18.64.1/32")`,
+		`[[:parse ("/ip service set " . $zyApi . " disabled=no " . $zyKey . "=198.18.64.1/32")]]`,
+		`[[:parse ("/ip service set " . $zyApi . " " . $zyKey . "=" . $zyKeep . "198.18.64.1/32")]]`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q", want)
@@ -273,11 +297,22 @@ func TestScriptAPIAccess(t *testing.T) {
 	}
 }
 
+// Newer v7 renamed the address property of /ip service; the old name draws a
+// warning and will go away.
+func TestScriptUsesTheServicePropertyOfTheRouter(t *testing.T) {
+	for name, s := range allScripts(t) {
+		if strings.Contains(s, "/ip service set $zyApi") || strings.Contains(s, "$zyApi address") ||
+			!strings.Contains(s, `:local zyKey "address"`) || !strings.Contains(s, `:set zyKey "available-from"`) {
+			t.Errorf("%s: the property name must come from zyKey", name)
+		}
+	}
+}
+
 // Dropping the only allowed address would open the API service to everyone.
 func TestCleanupNeverOpensAPIService(t *testing.T) {
 	for _, major := range []int{6, 7} {
-		s := RenderVPNCleanupScript(major)
-		if l := lineWith(t, s, `address=""`); !strings.Contains(l, "disabled=yes") {
+		s := unpack(t, RenderVPNCleanupScript(major))
+		if l := lineWith(t, s, `$zyKey . "=\"\""`); !strings.Contains(l, "disabled=yes") {
 			t.Errorf("v%d: %s", major, l)
 		}
 		if strings.Contains(s, "disabled=no") {

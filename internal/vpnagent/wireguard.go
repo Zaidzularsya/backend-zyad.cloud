@@ -2,10 +2,15 @@ package vpnagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +19,9 @@ import (
 // wgConnectedWithin is how recent a handshake must be. An active tunnel makes a
 // new one about every two minutes.
 const wgConnectedWithin = 180 * time.Second
+
+// wgEndpointsFile keeps the last address of every router, by public key.
+const wgEndpointsFile = "wireguard-endpoints.json"
 
 type commandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
@@ -37,16 +45,18 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 
 // WireGuard manages the peers of one existing interface with the wg tool.
 type WireGuard struct {
-	iface string
-	run   commandRunner
-	now   func() time.Time
-	log   *slog.Logger
+	iface    string
+	stateDir string
+	run      commandRunner
+	now      func() time.Time
+	log      *slog.Logger
 
-	desired []WireGuardPeer
+	desired   []WireGuardPeer
+	endpoints map[string]string // nil until read from the state directory
 }
 
-func NewWireGuard(iface string, log *slog.Logger) *WireGuard {
-	return &WireGuard{iface: iface, run: runCommand, now: time.Now, log: log}
+func NewWireGuard(iface, stateDir string, log *slog.Logger) *WireGuard {
+	return &WireGuard{iface: iface, stateDir: stateDir, run: runCommand, now: time.Now, log: log}
 }
 
 func (w *WireGuard) Apply(ctx context.Context, desired Peers) error {
@@ -60,6 +70,9 @@ func (w *WireGuard) Apply(ctx context.Context, desired Peers) error {
 		wanted[p.PublicKey] = true
 	}
 	var errs []error
+	if err := w.rememberEndpoints(live); err != nil {
+		errs = append(errs, err)
+	}
 	removed, set := 0, 0
 	for _, p := range live {
 		if wanted[p.publicKey] {
@@ -80,7 +93,20 @@ func (w *WireGuard) Apply(ctx context.Context, desired Peers) error {
 		if allowed[p.PublicKey] == want {
 			continue
 		}
-		if err := w.setPeer(ctx, p.PublicKey, "allowed-ips", want); err != nil {
+		args := []string{"allowed-ips", want}
+		_, exists := allowed[p.PublicKey]
+		endpoint := w.endpoints[p.PublicKey]
+		callBack := !exists && endpoint != ""
+		if callBack {
+			// The hub restarted. The router keeps using its dead session for up to
+			// two minutes; switching keepalive on makes the hub start a new one now.
+			args = append(args, "endpoint", endpoint, "persistent-keepalive", "25")
+		}
+		err := w.setPeer(ctx, p.PublicKey, args...)
+		if err == nil && callBack {
+			err = w.setPeer(ctx, p.PublicKey, "persistent-keepalive", "0")
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("wireguard: set peer %s: %w", p.Name, err))
 			continue
 		}
@@ -90,6 +116,43 @@ func (w *WireGuard) Apply(ctx context.Context, desired Peers) error {
 		w.log.Info("wireguard peers updated", "set", set, "removed", removed)
 	}
 	return errors.Join(errs...)
+}
+
+// rememberEndpoints records where the wanted routers are, for the next restart.
+// A missing or damaged file only means a slower reconnect.
+func (w *WireGuard) rememberEndpoints(live []wgLivePeer) error {
+	path := filepath.Join(w.stateDir, wgEndpointsFile)
+	if w.endpoints == nil {
+		w.endpoints = map[string]string{}
+		if data, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(data, &w.endpoints)
+		}
+	}
+	current := make(map[string]string, len(live))
+	for _, p := range live {
+		current[p.publicKey] = p.endpoint
+	}
+	next := make(map[string]string, len(w.desired))
+	for _, p := range w.desired {
+		for _, endpoint := range []string{current[p.PublicKey], w.endpoints[p.PublicKey]} {
+			if _, err := netip.ParseAddrPort(endpoint); err == nil { // "(none)" before the first packet
+				next[p.PublicKey] = endpoint
+				break
+			}
+		}
+	}
+	if maps.Equal(next, w.endpoints) {
+		return nil
+	}
+	w.endpoints = next
+	data, err := json.Marshal(next)
+	if err == nil {
+		_, err = writeFileIfChanged(path, data)
+	}
+	if err != nil {
+		return fmt.Errorf("wireguard: save endpoints: %w", err)
+	}
+	return nil
 }
 
 // setPeer keeps the public key out of errors: wg quotes a bad argument.
@@ -125,8 +188,8 @@ func (w *WireGuard) Status(ctx context.Context) ([]PeerStatus, error) {
 }
 
 type wgLivePeer struct {
-	publicKey, allowedIPs string
-	handshake             int64 // unix seconds, 0 for never
+	publicKey, endpoint, allowedIPs string
+	handshake                       int64 // unix seconds, 0 for never
 }
 
 func (w *WireGuard) dump(ctx context.Context) ([]wgLivePeer, error) {
@@ -156,7 +219,7 @@ func parseWireGuardDump(out []byte) ([]wgLivePeer, error) {
 		if err != nil {
 			return nil, errFormat
 		}
-		peers = append(peers, wgLivePeer{publicKey: f[0], allowedIPs: f[3], handshake: handshake})
+		peers = append(peers, wgLivePeer{publicKey: f[0], endpoint: f[2], allowedIPs: f[3], handshake: handshake})
 	}
 	return peers, nil
 }

@@ -138,7 +138,40 @@ func executeVPNScript(name string, data vpnScriptData) (string, error) {
 	if err := vpnScripts.ExecuteTemplate(&out, name, data); err != nil {
 		return "", err
 	}
-	return out.String(), nil
+	return pasteableVPNScript(data.Major, out.String()), nil
+}
+
+// vpnScriptLineLength bounds a pasted line: the v6 terminal redraws the whole
+// line for every character.
+const vpnScriptLineLength = 150
+
+var vpnScriptEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "\n", `\n`)
+
+// pasteableVPNScript packs a script for a terminal: every line but the last only
+// appends text to a variable, and the last one checks and runs that text.
+//
+// A terminal runs whatever still parses. A plain multi-line block that fails to
+// parse, because of a command from another RouterOS version or a damaged paste,
+// is dropped and the REST of the pasted lines run one by one, past every check.
+// Here a single line never changes the router. (One large block around it all
+// would do too, but v6 parses an open block again for every character: minutes.)
+func pasteableVPNScript(major int, script string) string {
+	script = strings.TrimRight(script, "\n") + "\n"
+	var out strings.Builder
+	out.WriteString(":global zyS \"\"\n")
+	for _, line := range strings.SplitAfter(script, "\n") {
+		for len(line) > 0 {
+			n := min(len(line), vpnScriptLineLength)
+			fmt.Fprintf(&out, ":set zyS ($zyS . \"%s\")\n", vpnScriptEscaper.Replace(line[:n]))
+			line = line[n:]
+		}
+	}
+	// The variable holds secrets, so it is removed before anything can fail.
+	out.WriteString(`{ :local zyT $zyS; :set zyS; :local zyVer [/system resource get version]; `)
+	fmt.Fprintf(&out, `:if ([:pick $zyVer 0 1] != "%d") do={ :error ("ZYAD: script ini untuk RouterOS v%d, router ini " . $zyVer . ". Pilih versi yang sesuai di zyad lalu buat script baru.") }; `, major, major)
+	fmt.Fprintf(&out, `:if ([:len $zyT] != %d) do={ :error "ZYAD: script tidak tertempel utuh. Salin lalu tempel ulang." }; `, len(script))
+	out.WriteString("[[:parse $zyT]] }\n")
+	return out.String()
 }
 
 // RenderVPNScript returns the script a tenant pastes into the router. The

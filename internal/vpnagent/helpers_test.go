@@ -221,7 +221,9 @@ func (f *fakeWG) run(_ context.Context, name string, args ...string) ([]byte, er
 	switch {
 	case len(args) == 5 && args[4] == "remove":
 		delete(f.peers, key)
-	case len(args) == 6 && args[4] == "allowed-ips":
+	case len(args) == 6 && args[4] == "persistent-keepalive" && args[5] == "0" && f.peers[key] != nil:
+	case len(args) == 6 && args[4] == "allowed-ips",
+		len(args) == 10 && args[4] == "allowed-ips" && args[6] == "endpoint" && args[8] == "persistent-keepalive":
 		old := f.peers[key]
 		f.add(key, args[5], 0)
 		if old != nil {

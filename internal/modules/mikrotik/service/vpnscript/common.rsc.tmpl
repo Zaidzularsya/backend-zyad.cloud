@@ -1,24 +1,13 @@
 {{- /*
 Shared parts of the RouterOS scripts. Rules for everything in this directory:
-- A script is two top-level blocks. RouterOS parses a whole block before running
-  it, so commands unknown to the other major version would hide the version
-  message; block 1 therefore holds only the version check.
+- These templates are the script itself. pasteableVPNScript in vpn_script.go
+  packs them for a terminal, and checks the RouterOS version first.
 - Every check (:error) runs before the first change.
 - Text is pasted into a terminal: no tab and no question mark (completion, help).
 - Objects we create carry comment=zyad-vpn, and only those are removed. User
   groups have no comment on v6 and imported certificates and files have none at
   all, so these are matched by their reserved names.
 */ -}}
-
-{{define "version" -}}
-:local zyVer [/system resource get version]
-:if ([:pick $zyVer 0 1] != "{{.Major}}") do={ :error ("ZYAD: script ini untuk RouterOS v{{.Major}}, router ini " . $zyVer . ". Pilih versi yang sesuai di zyad lalu buat script baru.") }
-{{end}}
-
-{{define "version-block" -}}
-{
-{{template "version" .}}}
-{{end}}
 
 {{- /* The date is "dec/21/2026" on v6 and early v7, "2026-12-21" on newer v7. */ -}}
 {{define "preconditions" -}}
@@ -29,19 +18,25 @@ Shared parts of the RouterOS scripts. Rules for everything in this directory:
 :if ($zyYear < 2026) do={ :error "ZYAD: jam router belum benar, aktifkan NTP lalu tempel ulang" }
 {{template "service" .}}:local zyPort [:tostr [/ip service get $zyApi port]]
 :if ($zyPort != "{{.APIPort}}") do={ :error ("ZYAD: port API di router ini " . $zyPort . ", sedangkan script ini memakai {{.APIPort}}. Buat script baru di zyad dengan port API " . $zyPort . ".") }
+:if ([:len [/interface find where name="zyad-vpn"]] > [:len [/interface find where name="zyad-vpn" comment="zyad-vpn"]]) do={ :error "ZYAD: router ini sudah punya interface bernama zyad-vpn yang bukan buatan zyad. Ganti namanya lalu tempel ulang." }
+:if ([:len [/user find where name="{{.APIUser}}"]] > [:len [/user find where name="{{.APIUser}}" comment="zyad-vpn"]]) do={ :error "ZYAD: router ini sudah punya user bernama {{.APIUser}} yang bukan buatan zyad. Ganti namanya lalu tempel ulang." }
 {{end}}
 
 {{- /*
 Reads the API service: zyKeep = allowed addresses that are not ours, each with a
 trailing comma; zyOwn and zyAll count our entries and all entries. The address is
 an array or a comma separated string depending on the version; :toarray takes both.
+Newer v7 renamed the property address to available-from, prints a warning for the
+old name and will drop it, so zyKey holds the name this router knows.
 */ -}}
 {{define "service" -}}
 :local zyApi [:pick [/ip service find where name="api"] 0]
+:local zyKey "address"
+:do { :local zyTry [/ip service get $zyApi available-from]; :set zyKey "available-from" } on-error={}
 :local zyKeep ""
 :local zyOwn 0
 :local zyAll 0
-:foreach zyItem in=[:toarray [/ip service get $zyApi address]] do={
+:foreach zyItem in=[:toarray [/ip service get $zyApi $zyKey]] do={
   :local zyText [:tostr $zyItem]
   :if ([:len $zyText] > 0) do={
     :set zyAll ($zyAll + 1)
@@ -68,16 +63,23 @@ an array or a comma separated string depending on the version; :toarray takes bo
 /file remove [find where name~"^zyad-vpn-ca.txt"]
 {{end}}
 
+{{define "policy"}}api,read,write,test{{end}}
+
 {{define "filter-rule"}}/ip firewall filter add chain=input action=accept protocol=tcp dst-port={{.APIPort}} src-address={{.HubIP}} in-interface=zyad-vpn comment=zyad-vpn{{end}}
 
 {{- /* A service that is on without an address list already accepts the hub. */ -}}
 {{define "access" -}}
-:if ([:len [/user group find where name="{{.APIUser}}"]] = 0) do={ /user group add name={{.APIUser}} policy=api,read,write,test }
+{{- /* The old group stays when the owner put another user in it. */ -}}
+:if ([:len [/user group find where name="{{.APIUser}}"]] = 0) do={
+  /user group add name={{.APIUser}} policy={{template "policy"}}
+} else={
+  /user group set [find where name="{{.APIUser}}"] policy={{template "policy"}}
+}
 /user add name={{.APIUser}} group={{.APIUser}} address={{.HubIP}}/32 password="{{.APIPassword}}" comment=zyad-vpn
 :if ([/ip service get $zyApi disabled] = true) do={
-  /ip service set $zyApi address={{.HubIP}}/32 disabled=no
+  [[:parse ("/ip service set " . $zyApi . " disabled=no " . $zyKey . "={{.HubIP}}/32")]]
 } else={
-  :if ($zyAll > 0) do={ /ip service set $zyApi address=($zyKeep . "{{.HubIP}}/32") }
+  :if ($zyAll > 0) do={ [[:parse ("/ip service set " . $zyApi . " " . $zyKey . "=" . $zyKeep . "{{.HubIP}}/32")]] }
 }
 :local zyRules [/ip firewall filter find where dynamic=no]
 :if ([:len $zyRules] = 0) do={

@@ -281,7 +281,7 @@ func TestRunLogsRepeatedErrorOnce(t *testing.T) {
 func TestRunStopsWithoutRemovingPeers(t *testing.T) {
 	ctx, cancel := context.WithCancel(testContext(t))
 	f := newFakeWG()
-	w := newTestWireGuard(f)
+	w := newTestWireGuard(t, f)
 	log, _ := bufferLogger()
 	api := &fakeAPI{peers: Peers{WireGuard: []WireGuardPeer{wgPeer("a", 1, "198.18.64.10")}}}
 	api.onCall = func(n int) {
@@ -327,7 +327,7 @@ func TestNoSecretsInLogs(t *testing.T) {
 	f.add(publicKey(9), "198.18.64.99/32", 0)
 	f.failSet = failWG.PublicKey
 	ovpn := NewOpenVPN(filepath.Join(t.TempDir(), "state"), m.path, log)
-	wireguard := NewWireGuard("wg-routers", log)
+	wireguard := NewWireGuard("wg-routers", t.TempDir(), log)
 	wireguard.run = f.run
 	Run(ctx, c, []Backend{ovpn, wireguard}, time.Millisecond, log)
 
