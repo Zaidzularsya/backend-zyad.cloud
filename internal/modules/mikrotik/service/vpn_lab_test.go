@@ -4,6 +4,7 @@ package service
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -310,6 +312,21 @@ func (l *vpnLab) waitReachable(id string, limit time.Duration) domain.Router {
 	}
 	l.t.Fatalf("router not reachable within %s; last check error: %v; peers %v", limit, lastErr, l.store.status)
 	return domain.Router{}
+}
+
+// consoleLogins counts the login prompts on the serial console of a router.
+func (l *vpnLab) consoleLogins(router int) int {
+	b, _ := os.ReadFile(filepath.Join(l.work, "log", fmt.Sprintf("r%d.console.log", router)))
+	return bytes.Count(b, []byte("Login:"))
+}
+
+func (l *vpnLab) waitConsoleLogin(router, before int, limit time.Duration) bool {
+	for start := time.Now(); time.Since(start) < limit; time.Sleep(time.Second) {
+		if l.consoleLogins(router) > before {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *vpnLab) waitDisconnected(id string, limit time.Duration) {
@@ -924,9 +941,33 @@ func TestVPNLab(t *testing.T) {
 	})
 
 	step("router reboot", func(l *vpnLab) {
-		l.admin(1, `:execute "/system reboot"`)
-		time.Sleep(10 * time.Second)
-		l.waitReachable(first.Router.ID, 2*time.Minute)
+		times, _ := strconv.Atoi(os.Getenv("VPNLAB_REBOOTS"))
+		hangs := 0
+		for i := range max(times, 1) {
+			time.Sleep(time.Duration(i) * 5 * time.Second) // not always at the same moment after a connect
+			logins := l.consoleLogins(1)
+			start := time.Now()
+			l.admin(1, `:execute "/system reboot"`)
+			// Emulated without KVM, a warm reboot now and then stops in the boot loader
+			// ("Loading system" on the screen, nothing on the console), before RouterOS
+			// and so anything of ours runs. That gets one press of the reset button and
+			// is counted; the tunnel deadline starts when RouterOS is up.
+			if !l.waitConsoleLogin(1, logins, 3*time.Minute) {
+				l.ctl("vm-screen", "1")
+				hangs++
+				l.t.Logf("reboot %d: RouterOS did not start within 3m, screen saved as r1.screen.ppm; reset", i+1)
+				l.ctl("vm-reset", "1")
+				if !l.waitConsoleLogin(1, logins, 3*time.Minute) {
+					l.t.Fatal("RouterOS did not start after a reset either")
+				}
+			}
+			up := time.Since(start)
+			l.waitReachable(first.Router.ID, labRestartLimit)
+			l.t.Logf("reboot %d: RouterOS up after %.0fs", i+1, up.Seconds())
+		}
+		if hangs > 0 {
+			l.t.Logf("%d of %d reboots stopped in the boot loader", hangs, max(times, 1))
+		}
 	})
 
 	if l.major == 7 {

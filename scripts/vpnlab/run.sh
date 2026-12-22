@@ -55,6 +55,12 @@ render() { # template output KEY=value...
   if grep -v '^#' "$out" | grep -nE '@[A-Z_]+@'; then die "unreplaced marker in $out"; fi
 }
 
+monitor() { # router command: one command to the QEMU monitor of a router
+  python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(sys.argv[2].encode() + b"\n"); time.sleep(2)' \
+    "$WORK/r$1.mon" "$2"
+}
+
 # ---------------------------------------------------------------- hub control
 # Used by the tests as `run.sh ctl <action>` to break and repair the lab.
 ctl() {
@@ -96,13 +102,19 @@ ctl() {
       rm -f "${WORK:?}/r$n.sock"
       spawn "r$n" "r$n" env TMPDIR="$WORK/tmp" "$LAB/run.sh" packaged \
         "$CACHE/root/usr/bin/qemu-system-x86_64" -L "$q/qemu" -L "$q/seabios" -L "$CACHE/root/usr/lib/ipxe/qemu" \
-        -accel tcg -m 256 -display none -monitor none -snapshot \
+        -accel tcg -m 256 -display none -snapshot \
         -drive "file=$CACHE/img/chr-$version.img,format=raw,if=ide" \
         -netdev "user,id=wan,hostfwd=tcp:$ip:22-:22,hostfwd=tcp:$ip:8728-:8728" \
         -device e1000,netdev=wan,romfile= \
-        -serial "unix:$WORK/r$n.sock,server,nowait" "$@"
+        -monitor "unix:$WORK/r$n.mon,server,nowait" \
+        -chardev "socket,id=console,path=$WORK/r$n.sock,server=on,wait=off,logfile=$WORK/log/r$n.console.log" \
+        -serial chardev:console "$@"
       wait_for 10 test -S "$WORK/r$n.sock" ;;
     vm-stop) stop "r$2" ;;
+    # vm-screen <n>: save the VGA screen of a router that does not come back.
+    # vm-reset <n>: press its reset button; the disk keeps its changes.
+    vm-screen) monitor "$2" "screendump $WORK/log/r$2.screen.ppm" ;;
+    vm-reset) monitor "$2" system_reset ;;
     link-down) in_ns hub ip link set "v-r$2" down ;;
     *) die "unknown action $1" ;;
   esac

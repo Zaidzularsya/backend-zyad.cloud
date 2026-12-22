@@ -30,7 +30,7 @@ SSH = [
 
 class Console:
     def __init__(self, target):
-        self.deadline = time.time() + TIMEOUT
+        self.deadline = time.monotonic() + TIMEOUT
         self.pending = b""
         if target.startswith("ssh:"):
             self.fd, child = pty.openpty()
@@ -48,12 +48,12 @@ class Console:
         """Sends what is pending and returns what arrives until the terminal has
         been silent for `quiet` seconds. Both directions run together: the echo
         of a paste is far larger than the paste."""
-        raw, last = b"", time.time()
-        while time.time() < self.deadline and (self.pending or time.time() - last < quiet):
+        raw, last = b"", time.monotonic()
+        while time.monotonic() < self.deadline and (self.pending or time.monotonic() - last < quiet):
             readable, writable, _ = select.select([self.fd], [self.fd] if self.pending else [], [], 0.1)
             if writable:
                 self.pending = self.pending[os.write(self.fd, self.pending[:256]):]
-                last = time.time()
+                last = time.monotonic()
             if not readable:
                 continue
             try:
@@ -62,7 +62,7 @@ class Console:
                 break
             if not chunk:
                 break
-            raw, last = raw + chunk, time.time()
+            raw, last = raw + chunk, time.monotonic()
             if b"\x1b[6n" in chunk:  # "where is the cursor": answer like a terminal
                 self.send("\x1b[24;200R")
         return clean(raw)
@@ -70,7 +70,7 @@ class Console:
     def login(self):
         self.send("\x03\r")
         tail = ""
-        while time.time() < self.deadline:
+        while time.monotonic() < self.deadline:
             shown = self.read(0.7)
             tail = shown[-400:]
             if PROMPT.search(tail):
@@ -92,7 +92,7 @@ class Console:
 
     def until_prompt(self, quiet):
         out = ""
-        while time.time() < self.deadline:
+        while time.monotonic() < self.deadline:
             out += self.read(quiet)
             if PROMPT.search(out):
                 return out
