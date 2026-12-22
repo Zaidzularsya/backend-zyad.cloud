@@ -132,6 +132,12 @@ type DomainChallengeResponse struct {
 	RecordValue   string         `json:"record_value"`
 }
 
+type DomainDNSTargetsResponse struct {
+	CNAMETarget string `json:"cname_target"`
+	ATarget     string `json:"a_target"`
+	TLSEnabled  bool   `json:"tls_enabled"`
+}
+
 type EntitlementResponse struct {
 	ID              string         `json:"id"`
 	OrganizationID  string         `json:"organization_id"`

@@ -187,6 +187,10 @@ type MultiTenantConfig struct {
 	TrustedProxyCIDRs        []string
 	TrustForwardedHost       bool
 	DefaultDataPlacement     string
+	CustomDomainTLSEnabled   bool
+	CustomDomainAskToken     string
+	CustomDomainCNAME        string
+	CustomDomainPublicIP     string
 }
 
 type MailConfig struct {

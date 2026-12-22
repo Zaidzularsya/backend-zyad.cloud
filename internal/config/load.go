@@ -176,18 +176,27 @@ func LoadHTTP() HTTPConfig {
 }
 
 func LoadMultiTenant() MultiTenantConfig {
+	primary := normalizeDomain(getEnv("PLATFORM_PRIMARY_DOMAIN", ""))
+	defaultCNAME := ""
+	if primary != "" {
+		defaultCNAME = "domains." + primary
+	}
 	return MultiTenantConfig{
 		PlatformOrganizationID:   getEnv("PLATFORM_ORGANIZATION_ID", getEnv("APP_ORGANIZATION_ID", "")),
 		PlatformOrganizationSlug: getEnv("PLATFORM_ORGANIZATION_SLUG", "zyad-cloud"),
 		PlatformOrganizationName: getEnv("PLATFORM_ORGANIZATION_NAME", "Zyad Cloud"),
-		PlatformPrimaryDomain:    normalizeDomain(getEnv("PLATFORM_PRIMARY_DOMAIN", "")),
+		PlatformPrimaryDomain:    primary,
 		ReservedSubdomains: normalizeList(getEnvList(
 			"PLATFORM_RESERVED_SUBDOMAINS",
 			[]string{"www", "api", "app", "admin"},
 		)),
-		TrustedProxyCIDRs:    getEnvList("TRUSTED_PROXY_CIDRS", nil),
-		TrustForwardedHost:   getEnvBool("TRUST_FORWARDED_HOST", false),
-		DefaultDataPlacement: strings.ToLower(getEnv("TENANT_DEFAULT_DATA_PLACEMENT", "shared")),
+		TrustedProxyCIDRs:      getEnvList("TRUSTED_PROXY_CIDRS", nil),
+		TrustForwardedHost:     getEnvBool("TRUST_FORWARDED_HOST", false),
+		DefaultDataPlacement:   strings.ToLower(getEnv("TENANT_DEFAULT_DATA_PLACEMENT", "shared")),
+		CustomDomainTLSEnabled: getEnvBool("CUSTOM_DOMAIN_TLS_ENABLED", false),
+		CustomDomainAskToken:   strings.TrimSpace(getEnv("CUSTOM_DOMAIN_ASK_TOKEN", "")),
+		CustomDomainCNAME:      normalizeDomain(getEnv("CUSTOM_DOMAIN_CNAME", defaultCNAME)),
+		CustomDomainPublicIP:   strings.TrimSpace(getEnv("CUSTOM_DOMAIN_PUBLIC_IP", "")),
 	}
 }
 

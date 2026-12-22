@@ -297,17 +297,32 @@ func New(ctx context.Context) (*App, error) {
 		organizationSelfService,
 		permService,
 	)
+	organizationDomainRepo := organizationrepo.NewDomainRepository(db)
 	organizationDomainService := organizationservice.NewDomainService(
-		organizationrepo.NewDomainRepository(db),
+		organizationDomainRepo,
 		organizationservice.NewDNSDomainVerifier(nil),
 		cfg.MultiTenant.PlatformPrimaryDomain,
 		organizationservice.WithDomainBillingGuard(entitlementGuard),
 		organizationservice.WithDomainQuotaEnforcer(newCRMQuotaEnforcer(entitlementGuard, db)),
+		organizationservice.WithDomainSSLUpdater(organizationDomainRepo),
+		organizationservice.WithDomainDNSTargets(
+			cfg.MultiTenant.CustomDomainCNAME,
+			cfg.MultiTenant.CustomDomainPublicIP,
+			cfg.MultiTenant.CustomDomainTLSEnabled,
+		),
 	)
 	organizationDomainHandler := organizationhandler.NewDomainHandler(
 		organizationDomainService,
 		permService,
 	)
+	var organizationDomainTLSHandler *organizationhandler.DomainTLSHandler
+	if cfg.MultiTenant.CustomDomainTLSEnabled {
+		organizationDomainTLSHandler = organizationhandler.NewDomainTLSHandler(
+			organizationDomainRepo,
+			cfg.MultiTenant.PlatformPrimaryDomain,
+			cfg.MultiTenant.CustomDomainAskToken,
+		)
+	}
 	organizationImpersonationHandler := organizationhandler.NewImpersonationHandler(
 		organizationservice.NewImpersonationService(
 			organizationrepo.NewImpersonationRepository(db),
@@ -795,6 +810,7 @@ func New(ctx context.Context) (*App, error) {
 		PlatformProductHandler:           platformProductHandler,
 		DokuWebhookHandler:               dokuWebhookHandler,
 		OrganizationDomainHandler:        organizationDomainHandler,
+		OrganizationDomainTLSHandler:     organizationDomainTLSHandler,
 		OrganizationEntitlementHandler:   organizationEntitlementHandler,
 		OrganizationImpersonationHandler: organizationImpersonationHandler,
 		OrganizationOnboardingHandler:    organizationOnboardingHandler,

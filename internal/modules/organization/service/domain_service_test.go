@@ -160,7 +160,9 @@ type domainVerifierStub struct {
 type domainBillingGuardStub struct {
 	featureOrganizationID string
 	featureKey            string
+	featureKeys           []string
 	featureErr            error
+	featureErrByKey       map[string]error
 	quotaOrganizationID   string
 	quotaFeatureKey       string
 	quotaLimitKey         string
@@ -176,6 +178,10 @@ func (g *domainBillingGuardStub) RequireFeature(
 ) (model.Entitlement, error) {
 	g.featureOrganizationID = organizationID
 	g.featureKey = featureKey
+	g.featureKeys = append(g.featureKeys, featureKey)
+	if err := g.featureErrByKey[featureKey]; err != nil {
+		return model.Entitlement{}, err
+	}
 	return model.Entitlement{OrganizationID: organizationID, FeatureKey: featureKey}, g.featureErr
 }
 
@@ -550,13 +556,123 @@ func TestDomainServiceCreateCustomChecksBillingGuard(t *testing.T) {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if guard.featureOrganizationID != "11111111-1111-1111-1111-111111111111" ||
-		guard.featureKey != featureDomainEnabled ||
+		len(guard.featureKeys) != 2 ||
+		guard.featureKeys[0] != featureDomainEnabled ||
+		guard.featureKeys[1] != featureLandingCustomDomain ||
 		guard.quotaOrganizationID != "11111111-1111-1111-1111-111111111111" ||
 		guard.quotaFeatureKey != featureDomainMaxCustomDomains ||
 		guard.quotaLimitKey != "limit" ||
 		guard.quotaUsed != 3 ||
 		guard.quotaDelta != 1 {
 		t.Fatalf("guard = %#v", guard)
+	}
+}
+
+func TestDomainServiceCreateCustomRejectsPlatformAndInternalHosts(t *testing.T) {
+	store := &domainStoreStub{}
+	service := NewDomainService(store, nil, "zyad.cloud")
+	for _, host := range []string{
+		"zyad.cloud",
+		"waha.zyad.cloud",
+		"a.b.zyad.cloud",
+		"router.local",
+		"app.localhost",
+		"db.internal",
+		"host.localdomain",
+		"1.0.0.127.in-addr.arpa",
+	} {
+		if _, err := service.Create(
+			context.Background(),
+			"11111111-1111-1111-1111-111111111111",
+			dto.CreateDomainRequest{Type: "custom", CanonicalHost: host},
+			"33333333-3333-3333-3333-333333333333",
+		); err == nil {
+			t.Errorf("Create(custom, %q) = nil, want validation error", host)
+		}
+	}
+}
+
+func TestDomainServiceCreateCustomRequiresLandingCustomDomainEntitlement(t *testing.T) {
+	store := &domainStoreStub{}
+	guard := &domainBillingGuardStub{
+		featureErrByKey: map[string]error{
+			featureLandingCustomDomain: errors.New("landing.custom_domain disabled"),
+		},
+	}
+	service := NewDomainService(store, nil, "zyad.cloud", WithDomainBillingGuard(guard))
+	if _, err := service.Create(
+		context.Background(),
+		"11111111-1111-1111-1111-111111111111",
+		dto.CreateDomainRequest{Type: "custom", CanonicalHost: "shop.example.com"},
+		"33333333-3333-3333-3333-333333333333",
+	); err == nil {
+		t.Fatal("expected error when landing.custom_domain is disabled")
+	}
+}
+
+type domainSSLUpdaterStub struct {
+	lastParams repository.UpdateDomainSSLParams
+}
+
+func (u *domainSSLUpdaterStub) UpdateSSL(
+	_ context.Context,
+	orgID string,
+	id string,
+	params repository.UpdateDomainSSLParams,
+) (model.OrganizationDomain, error) {
+	u.lastParams = params
+	return model.OrganizationDomain{
+		ID:             id,
+		OrganizationID: orgID,
+		Type:           model.DomainTypeCustom,
+		CanonicalHost:  "shop.example.com",
+		Status:         model.DomainStatusActive,
+		SSLStatus:      params.Status,
+		SSLError:       params.Error,
+		SSLExpiresAt:   params.ExpiresAt,
+	}, nil
+}
+
+func TestDomainServiceCheckSSLUpdatesStatus(t *testing.T) {
+	expiry := time.Date(2027, 3, 20, 0, 0, 0, 0, time.UTC)
+	store := &domainStoreStub{
+		domain: model.OrganizationDomain{
+			ID:             "22222222-2222-2222-2222-222222222222",
+			OrganizationID: "11111111-1111-1111-1111-111111111111",
+			Type:           model.DomainTypeCustom,
+			CanonicalHost:  "shop.example.com",
+			Status:         model.DomainStatusActive,
+			SSLStatus:      model.DomainSSLStatusPending,
+		},
+	}
+	updater := &domainSSLUpdaterStub{}
+	svc := NewDomainService(
+		store,
+		nil,
+		"zyad.cloud",
+		WithDomainSSLUpdater(updater),
+		WithDomainSSLProbe(func(context.Context, string) (time.Time, error) {
+			return expiry, nil
+		}),
+	)
+
+	res, err := svc.CheckSSL(context.Background(), store.domain.OrganizationID, store.domain.ID)
+	if err != nil {
+		t.Fatalf("CheckSSL() error = %v", err)
+	}
+	if res.SSLStatus != string(model.DomainSSLStatusActive) || res.SSLExpiresAt == nil {
+		t.Fatalf("got ssl_status=%q expires=%v", res.SSLStatus, res.SSLExpiresAt)
+	}
+
+	svc.sslProbe = func(context.Context, string) (time.Time, error) {
+		return time.Time{}, errDomainNonPublicIP
+	}
+	res, err = svc.CheckSSL(context.Background(), store.domain.OrganizationID, store.domain.ID)
+	if err != nil {
+		t.Fatalf("CheckSSL() failed probe error = %v", err)
+	}
+	if res.SSLStatus != string(model.DomainSSLStatusFailed) || res.SSLError == "" {
+		t.Fatalf("expected failed ssl_status with error, got %+v", res)
 	}
 }
 

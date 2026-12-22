@@ -44,6 +44,7 @@ type Dependencies struct {
 	PlatformProductHandler           *producthandler.PlatformProductHandler
 	DokuWebhookHandler               *receivablehandler.DokuWebhookHandler
 	OrganizationDomainHandler        *organizationhandler.DomainHandler
+	OrganizationDomainTLSHandler     *organizationhandler.DomainTLSHandler
 	OrganizationEntitlementHandler   *organizationhandler.EntitlementHandler
 	OrganizationImpersonationHandler *organizationhandler.ImpersonationHandler
 	OrganizationOnboardingHandler    *organizationhandler.OnboardingHandler
