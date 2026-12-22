@@ -12,7 +12,8 @@ scripts/vpnlab/run.sh v7-openvpn   # OpenVPN, RouterOS v7
 
 Kebutuhan: Linux dengan user namespace tanpa root, modul kernel `wireguard`, `tun`, `veth`, dan `nf_tables`; paket `wireguard-tools`,
 `nftables`, `iproute2`, `openssl`, `openssh-client`, `python3`, `curl`, `unzip`, `apt`/`dpkg`; Go; RAM bebas ±1 GB per lab.
-Satu varian butuh 8-14 menit (emulasi tanpa KVM), jalankan bergantian bila RAM terbatas. Log ada di `.cache/log/<varian>/`. Argumen tambahan diteruskan ke tes, dan versi RouterOS bisa diganti:
+Satu varian butuh 8-14 menit (emulasi tanpa KVM), jalankan bergantian bila RAM terbatas. Log ada di `.cache/log/<varian>/`. Router yang tidak kembali setelah reboot meninggalkan `r<n>.console.log` dan `r<n>.screen.ppm` di sana;
+`VPNLAB_REBOOTS=<n>` mengulang langkah reboot. Argumen tambahan diteruskan ke tes, dan versi RouterOS bisa diganti:
 
 ```bash
 scripts/vpnlab/fetch.sh 7.24.8
