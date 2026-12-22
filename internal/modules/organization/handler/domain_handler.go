@@ -40,6 +40,8 @@ type OrganizationDomainService interface {
 		string,
 	) (dto.DomainResponse, error)
 	Delete(context.Context, string, string, string) error
+	CheckSSL(context.Context, string, string) (dto.DomainResponse, error)
+	DNSTargets() dto.DomainDNSTargetsResponse
 }
 
 type DomainHandler struct {
@@ -64,8 +66,10 @@ func (h *DomainHandler) RegisterRoutes(router *gin.RouterGroup) {
 		),
 	)
 	group.GET("", h.List)
+	group.GET("/dns-targets", h.DNSTargets)
 	group.POST("", h.Create)
 	group.POST("/:id/verify", h.Verify)
+	group.POST("/:id/ssl/check", h.CheckSSL)
 	group.POST("/:id/challenge", h.RegenerateChallenge)
 	group.PATCH("/:id", h.Update)
 	group.DELETE("/:id", h.Delete)
@@ -179,6 +183,28 @@ func (h *DomainHandler) Update(c *gin.Context) {
 		return
 	}
 	corehttp.OK(c, "primary organization domain updated successfully", domain)
+}
+
+func (h *DomainHandler) DNSTargets(c *gin.Context) {
+	corehttp.OK(c, "domain dns targets retrieved successfully", h.service.DNSTargets())
+}
+
+func (h *DomainHandler) CheckSSL(c *gin.Context) {
+	tenantContext, err := middleware.RequireTenantContext(c)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	domain, err := h.service.CheckSSL(
+		c.Request.Context(),
+		tenantContext.OrganizationID(),
+		c.Param("id"),
+	)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "organization domain SSL status checked successfully", domain)
 }
 
 func (h *DomainHandler) Delete(c *gin.Context) {

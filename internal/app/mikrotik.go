@@ -35,6 +35,11 @@ type mikrotikModule struct {
 	Preview *mikrotikhandler.PreviewHandler
 	// Activity serves the control center activity log.
 	Activity *mikrotikhandler.ActivityHandler
+	// VPN serves the tenant side of onboarding routers without a public IP; always
+	// built, it reports enabled=false and refuses scripts while the flag is off.
+	VPN *mikrotikhandler.VPNHandler
+	// VPNHub serves the hub agent; nil unless MIKROTIK_VPN_ENABLED.
+	VPNHub *mikrotikhandler.VPNHubHandler
 	// Public serves the unauthenticated /public/isolir/* page; mount it ONLY on
 	// the host-resolved public group.
 	Public *mikrotikhandler.IsolirPublicHandler
@@ -66,14 +71,26 @@ type mikrotikBuild struct {
 
 // buildMikrotik assembles the Mikrotik module: repositories, production
 // RouterOS client factory, services, cross-module adapters and HTTP handlers.
-func buildMikrotik(cfg config.Config, db *database.Pool, b mikrotikBuild) mikrotikModule {
+//
+// With MIKROTIK_VPN_ENABLED the CA file is read here, so a missing or invalid
+// file stops the API at startup. The worker never calls this function and does
+// not need the CA file or the hub token.
+func buildMikrotik(cfg config.Config, db *database.Pool, b mikrotikBuild) (mikrotikModule, error) {
 	repo := mikrotikrepo.NewRouterRepository(db)
-	svc := mikrotikservice.NewRouterService(
-		repo,
-		mikrotikservice.NewPlatformClientFactory(),
-		cfg.App.Secret,
-		cfg.Mikrotik.AllowedPrivateCIDRs,
-	)
+	svc := newMikrotikRouterService(cfg, db, repo)
+	vpnCfg := cfg.Mikrotik.VPN
+	caPEM := ""
+	if vpnCfg.Enabled {
+		var err error
+		if caPEM, err = mikrotikservice.LoadVPNCA(vpnCfg.OpenVPNCAFile); err != nil {
+			return mikrotikModule{}, err
+		}
+	}
+	vpnSvc := mikrotikservice.NewVPNService(vpnCfg, caPEM, cfg.App.Secret, mikrotikrepo.NewVPNRepository(db), repo)
+	var vpnHub *mikrotikhandler.VPNHubHandler
+	if vpnCfg.Enabled {
+		vpnHub = mikrotikhandler.NewVPNHubHandler(vpnSvc, vpnCfg.HubToken)
+	}
 	setup := mikrotikservice.NewSetupService(svc, repo, mikrotikrepo.NewAdvisoryLocker(db),
 		mikrotikservice.SetupOptions{
 			AllowREST: cfg.Mikrotik.SetupAllowREST,
@@ -132,6 +149,8 @@ func buildMikrotik(cfg config.Config, db *database.Pool, b mikrotikBuild) mikrot
 	}
 	publicSvc := mikrotikservice.NewPublicService(publicDeps)
 	return mikrotikModule{
+		VPN:          mikrotikhandler.NewVPNHandler(vpnSvc, svc),
+		VPNHub:       vpnHub,
 		publicDeps:   publicDeps,
 		Provisioning: newMikrotikProvisioningAdapter(publicSvc, publicAdapter, publicAdapter, time.Now),
 		Public:       mikrotikhandler.NewIsolirPublicHandler(publicSvc, b.RateCounter),
@@ -155,7 +174,21 @@ func buildMikrotik(cfg config.Config, db *database.Pool, b mikrotikBuild) mikrot
 		Preview: mikrotikhandler.NewPreviewHandler(preview),
 		Activity: mikrotikhandler.NewActivityHandler(mikrotikservice.NewActivityService(
 			mikrotikrepo.NewActivityRepository(db), reader)),
-	}
+	}, nil
+}
+
+// newMikrotikRouterService builds the RouterService for both the API and the
+// worker. The VPN reader is attached regardless of MIKROTIK_VPN_ENABLED: routers
+// created earlier keep their /32 dial permission when the flag is turned off.
+func newMikrotikRouterService(cfg config.Config, db *database.Pool, repo mikrotikrepo.RouterRepository) *mikrotikservice.RouterService {
+	svc := mikrotikservice.NewRouterService(
+		repo,
+		mikrotikservice.NewPlatformClientFactory(),
+		cfg.App.Secret,
+		cfg.Mikrotik.AllowedPrivateCIDRs,
+	)
+	svc.SetVPNReader(mikrotikrepo.NewVPNRepository(db))
+	return svc
 }
 
 // mikrotikSecretFacade presents the secret and suggestion services as the one
@@ -207,6 +240,9 @@ func registerMikrotikRoutes(protected *gin.RouterGroup, deps Dependencies) {
 	probeLimit := middleware.RateLimit(deps.MikrotikRateCounter, "rl:mikrotik:org:", mikrotikProbeLimit, mikrotikProbeLimitWindow, orgKey)
 	statsLimit := middleware.RateLimit(deps.MikrotikRateCounter, "rl:mikrotik:stats:org:", mikrotikStatsLimit, mikrotikStatsLimitWindow, orgKey)
 	deps.MikrotikRouterHandler.RegisterRoutes(group, deps.PermissionChecker, probeLimit, statsLimit)
+	if deps.MikrotikVPNHandler != nil {
+		deps.MikrotikVPNHandler.RegisterRoutes(group, deps.PermissionChecker, probeLimit)
+	}
 	if deps.MikrotikSetupHandler != nil {
 		deps.MikrotikSetupHandler.RegisterRoutes(group, deps.PermissionChecker, probeLimit)
 	}

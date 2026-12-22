@@ -97,3 +97,9 @@ func (s *RouterService) dropStats(scope coretenant.Scope, routerID string) {
 	delete(s.statsCache, scope.OrganizationID()+"/"+routerID)
 	s.statsMu.Unlock()
 }
+
+// DropStats forgets the cached live stats of one router. The VPN script
+// rotation calls it: the old tunnel stops working, so the cache would lie.
+func (s *RouterService) DropStats(scope coretenant.Scope, routerID string) {
+	s.dropStats(scope, routerID)
+}

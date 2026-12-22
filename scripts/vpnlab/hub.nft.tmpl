@@ -1,0 +1,42 @@
+# Firewall of the VPN hub. Generic template: replace every @NAME@, then
+# `nft -f`. Loading it again replaces the table and nothing else.
+#
+#   @OVPN_IF@     OpenVPN interface   (198.18.0.0/18)
+#   @WG_IF@       WireGuard interface (198.18.64.0/18)
+#   @BACKEND_IF@  interface towards the backend
+#   @BACKEND_IP@  backend address on that interface
+#
+# These chains only take away. A packet they accept still passes every other
+# table, so ufw needs its own matching `route allow`; a packet they drop is gone
+# whatever ufw says. Needs net.ipv4.ip_forward=1.
+
+table inet zyad_vpn
+delete table inet zyad_vpn
+
+table inet zyad_vpn {
+	chain forward {
+		type filter hook forward priority filter - 10; policy accept;
+
+		iifname "@BACKEND_IF@" oifname "@OVPN_IF@" ip saddr @BACKEND_IP@ ip daddr 198.18.0.0/18 meta l4proto tcp accept
+		iifname "@BACKEND_IF@" oifname "@WG_IF@" ip saddr @BACKEND_IP@ ip daddr 198.18.64.0/18 meta l4proto tcp accept
+		iifname { "@OVPN_IF@", "@WG_IF@" } oifname "@BACKEND_IF@" ct state established,related accept
+
+		iifname { "@OVPN_IF@", "@WG_IF@" } counter drop comment "from routers"
+		oifname { "@OVPN_IF@", "@WG_IF@" } counter drop comment "to routers"
+	}
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+
+		iifname { "@OVPN_IF@", "@WG_IF@" } ct state established,related accept
+		iifname { "@OVPN_IF@", "@WG_IF@" } counter drop comment "routers to hub"
+	}
+
+	# Routers see the hub as the source, so they need no route to the backend.
+	chain postrouting {
+		type nat hook postrouting priority srcnat - 10; policy accept;
+
+		oifname "@OVPN_IF@" ip saddr @BACKEND_IP@ snat ip to 198.18.0.1
+		oifname "@WG_IF@" ip saddr @BACKEND_IP@ snat ip to 198.18.64.1
+	}
+}

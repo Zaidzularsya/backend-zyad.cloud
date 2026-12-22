@@ -87,6 +87,24 @@ func (s *domainHandlerServiceStub) Delete(context.Context, string, string, strin
 	return nil
 }
 
+func (s *domainHandlerServiceStub) CheckSSL(
+	_ context.Context,
+	organizationID string,
+	domainID string,
+) (dto.DomainResponse, error) {
+	s.organizationID = organizationID
+	s.domainID = domainID
+	return dto.DomainResponse{ID: domainID, SSLStatus: "active"}, nil
+}
+
+func (s *domainHandlerServiceStub) DNSTargets() dto.DomainDNSTargetsResponse {
+	return dto.DomainDNSTargetsResponse{
+		CNAMETarget: "domains.example.test",
+		ATarget:     "203.0.113.10",
+		TLSEnabled:  true,
+	}
+}
+
 type domainPermissionCheckerStub struct {
 	organizationID string
 	permissions    []string

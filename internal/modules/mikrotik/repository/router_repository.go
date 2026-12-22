@@ -354,7 +354,12 @@ func (r *routerRepository) SoftDelete(ctx context.Context, scope coretenant.Scop
 			return err
 		}
 		if tag.RowsAffected() > 0 {
-			return nil
+			// Same transaction as the delete: a deleted router never keeps an active peer.
+			_, err := tx.Exec(ctx, `
+				UPDATE mikrotik_router_vpns SET revoked_at = now(), updated_at = now()
+				WHERE router_id = $1 AND organization_id = $2 AND revoked_at IS NULL`,
+				id, scope.OrganizationID())
+			return err
 		}
 		var exists bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mikrotik_routers

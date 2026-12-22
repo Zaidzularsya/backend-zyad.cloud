@@ -338,8 +338,7 @@ func NewMikrotikIsolationRunner(cfg config.Config, db *database.Pool, log *slog.
 	secretRepo := mikrotikrepo.NewSecretRepository(db)
 	taskRepo := mikrotikrepo.NewTaskRepository(db)
 	source := newMikrotikReceivableReader(db)
-	routers := mikrotikservice.NewRouterService(routerRepo, mikrotikservice.NewPlatformClientFactory(),
-		cfg.App.Secret, cfg.Mikrotik.AllowedPrivateCIDRs)
+	routers := newMikrotikRouterService(cfg, db, routerRepo)
 	controlRepo := mikrotikrepo.NewControlRepository(db)
 	eval := mikrotikservice.NewEvaluator(mikrotikservice.EvaluatorDeps{
 		Source: source, Policy: mikrotikrepo.NewPolicyRepository(db), Secrets: secretRepo, Tasks: taskRepo, Mode: mode,

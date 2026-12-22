@@ -28,7 +28,11 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		return nil, err
 	}
 	router.Use(
-		middleware.CORS(),
+		middleware.CORSWithOptions(middleware.CORSOptions{
+			PlatformPrimaryDomain: deps.Config.MultiTenant.PlatformPrimaryDomain,
+			FrontendURL:           deps.Config.App.FrontendURL,
+			AllowLocalhost:        deps.Config.App.Env != "production",
+		}),
 		middleware.RequestID(),
 		middleware.Recovery(deps.Logger),
 		middleware.AccessLogger(),
@@ -117,6 +121,16 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	// WAHA webhooks authenticate via X-Webhook-Hmac; same placement as DOKU.
 	if deps.WhatsAppWebhookHandler != nil {
 		deps.WhatsAppWebhookHandler.RegisterRoutes(api)
+	}
+
+	// The VPN hub agent authenticates with a shared token (not JWT/tenant host).
+	if deps.MikrotikVPNHubHandler != nil {
+		deps.MikrotikVPNHubHandler.RegisterRoutes(api)
+	}
+
+	// Internal Caddy On-Demand TLS ask endpoint (loopback-only + optional token).
+	if deps.OrganizationDomainTLSHandler != nil {
+		deps.OrganizationDomainTLSHandler.RegisterRoutes(api)
 	}
 
 	// Link penawaran publik: akses lewat token (bukan JWT/tenant host), dengan

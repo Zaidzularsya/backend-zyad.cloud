@@ -187,6 +187,10 @@ type MultiTenantConfig struct {
 	TrustedProxyCIDRs        []string
 	TrustForwardedHost       bool
 	DefaultDataPlacement     string
+	CustomDomainTLSEnabled   bool
+	CustomDomainAskToken     string
+	CustomDomainCNAME        string
+	CustomDomainPublicIP     string
 }
 
 type MailConfig struct {
@@ -254,6 +258,8 @@ type MikrotikConfig struct {
 	SetupPlatformHost string
 	SetupPayHost      string
 	SetupExtraHosts   []string
+	// VPN configures the hub for routers without a public IP (MIKROTIK_VPN_*).
+	VPN MikrotikVPNConfig
 }
 
 // DokuConfig holds DOKU Checkout API credentials. ClientID + SecretKey drive
