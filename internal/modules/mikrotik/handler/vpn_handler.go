@@ -19,6 +19,7 @@ import (
 type VPNService interface {
 	Enabled() bool
 	Create(ctx context.Context, scope coretenant.Scope, in service.VPNCreateInput) (service.VPNScriptResult, error)
+	Enable(ctx context.Context, scope coretenant.Scope, routerID string, in service.VPNRotateInput) (service.VPNScriptResult, error)
 	Rotate(ctx context.Context, scope coretenant.Scope, routerID string, in service.VPNRotateInput) (service.VPNScriptResult, error)
 }
 
@@ -47,6 +48,7 @@ func (h *VPNHandler) RegisterRoutes(router *gin.RouterGroup, p permissionmiddlew
 	limit := orPass(probeLimit)
 	router.GET("/vpn", permissionmiddleware.RequireOrganizationOrGlobal(p, "mikrotik_router.read"), h.Status)
 	router.POST("/routers/vpn", limit, permissionmiddleware.RequireOrganizationOrGlobal(p, "mikrotik_router.create"), h.Create)
+	router.POST("/routers/:id/vpn", limit, permissionmiddleware.RequireOrganizationOrGlobal(p, "mikrotik_router.update"), h.Enable)
 	router.POST("/routers/:id/vpn/script", limit, permissionmiddleware.RequireOrganizationOrGlobal(p, "mikrotik_router.update"), h.Rotate)
 	router.GET("/routers/:id/vpn/cleanup-script", permissionmiddleware.RequireOrganizationOrGlobal(p, "mikrotik_router.read"), h.CleanupScript)
 }
@@ -82,6 +84,34 @@ func (h *VPNHandler) Create(c *gin.Context) {
 		return
 	}
 	corehttp.Created(c, "success", dto.VPNScriptResponse{Router: dto.RouterFromDomain(res.Router), Script: res.Script})
+}
+
+func (h *VPNHandler) Enable(c *gin.Context) {
+	noStore(c)
+	scope, ok := scopeOrFail(c)
+	if !ok {
+		return
+	}
+	if !h.svc.Enabled() {
+		failRouter(c, mikrotik.ErrVPNDisabled)
+		return
+	}
+	var req dto.RotateVPNScriptRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		validationFail(c, err)
+		return
+	}
+	id := c.Param("id")
+	res, err := h.svc.Enable(c.Request.Context(), scope, id, service.VPNRotateInput{
+		Version: req.Version, Protocol: req.Protocol, Port: req.Port, ActorUserID: permissionmiddleware.UserID(c),
+	})
+	if err != nil {
+		failRouter(c, err)
+		return
+	}
+	// Clear cached stats from the previous direct/forwarded connection path.
+	h.routers.DropStats(scope, id)
+	corehttp.OK(c, "success", dto.VPNScriptResponse{Router: dto.RouterFromDomain(res.Router), Script: res.Script})
 }
 
 func (h *VPNHandler) Rotate(c *gin.Context) {

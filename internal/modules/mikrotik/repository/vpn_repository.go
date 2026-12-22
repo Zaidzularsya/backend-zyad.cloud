@@ -65,6 +65,18 @@ type RotateVPNParams struct {
 	UpdatedBy         string
 }
 
+// EnableVPNParams attaches a VPN peer to an existing non-VPN router. A zero
+// Port keeps the router's current port.
+type EnableVPNParams struct {
+	Port              int
+	Username          string
+	PasswordEncrypted string
+	Protocol          domain.VPNProtocol
+	PeerName          string
+	Credential        VPNCredential
+	UpdatedBy         string
+}
+
 // VPNPeer is one active peer as the hub agent needs it.
 type VPNPeer struct {
 	Name       string
@@ -83,6 +95,10 @@ type VPNPeerStatus struct {
 type VPNRepository interface {
 	// CreateRouter stores the router and its VPN peer in one transaction.
 	CreateRouter(ctx context.Context, scope coretenant.Scope, p CreateVPNRouterParams) (domain.Router, error)
+	// Enable attaches a VPN peer to an existing non-VPN router without resetting
+	// isolir state; ErrRouterNotFound when the router is not live in the scope,
+	// ErrAlreadyVPNRouter when it already has a VPN peer.
+	Enable(ctx context.Context, scope coretenant.Scope, routerID string, p EnableVPNParams) (domain.Router, error)
 	// Rotate replaces the peer credential (and protocol/address when the protocol
 	// changes) without resetting isolir state; ErrRouterNotFound when the router is
 	// not live in the scope, ErrNotVPNRouter when it has no active peer.
@@ -165,6 +181,71 @@ func (r *vpnRepository) CreateRouter(ctx context.Context, scope coretenant.Scope
 			return err
 		}
 		out.VPN = &vpn
+		return nil
+	})
+	if err != nil {
+		return domain.Router{}, mapRouterError(err)
+	}
+	return out, nil
+}
+
+func (r *vpnRepository) Enable(ctx context.Context, scope coretenant.Scope, routerID string, p EnableVPNParams) (domain.Router, error) {
+	if err := p.Credential.validate(p.Protocol); err != nil {
+		return domain.Router{}, err
+	}
+	pw, wg := credentialArgs(p.Credential)
+	orgID := scope.OrganizationID()
+	var out domain.Router
+	err := withScopedTx(ctx, r.db, scope, func(tx pgx.Tx) error {
+		// Router row first, peer table second: matches SoftDelete and Rotate lock order.
+		var found bool
+		if err := tx.QueryRow(ctx, `
+			SELECT true FROM mikrotik_routers
+			WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
+			FOR NO KEY UPDATE`, routerID, orgID).Scan(&found); err != nil {
+			return err // pgx.ErrNoRows -> ErrRouterNotFound
+		}
+		var exists bool
+		err := tx.QueryRow(ctx, `
+			SELECT true FROM mikrotik_router_vpns
+			WHERE router_id = $1 AND organization_id = $2
+			FOR UPDATE`, routerID, orgID).Scan(&exists)
+		if err == nil {
+			return mikrotik.ErrAlreadyVPNRouter
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		addr, err := allocateVPNAddress(ctx, tx, p.Protocol)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mikrotik_router_vpns (router_id, organization_id, protocol, address, peer_name, password_sha256, wg_public_key)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			routerID, orgID, string(p.Protocol), addr, p.PeerName, pw, wg); err != nil {
+			return err
+		}
+		// Own UPDATE instead of RouterRepository.Update: switching an existing router
+		// to the VPN tunnel preserves isolir_ready and paired secrets while clearing
+		// stale TLS/check state from the old path.
+		out, err = scanRouter(tx.QueryRow(ctx, `
+			UPDATE mikrotik_routers
+			SET host = $3, port = COALESCE(NULLIF($4::integer, 0), port), api_type = $5,
+				use_tls = false, tls_fingerprint = NULL, username = $6, password_encrypted = $7,
+				last_check_at = NULL, last_check_status = NULL,
+				updated_at = now(), updated_by = COALESCE($8, updated_by)
+			WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
+			RETURNING `+routerColumns,
+			routerID, orgID, addr.String(), p.Port, string(domain.APITypeBinary),
+			p.Username, p.PasswordEncrypted, nullableString(p.UpdatedBy)))
+		if err != nil {
+			return err
+		}
+		out.VPN = &domain.RouterVPN{
+			RouterID: routerID, OrganizationID: orgID, Protocol: p.Protocol,
+			Address: addr, PeerName: p.PeerName,
+		}
 		return nil
 	})
 	if err != nil {

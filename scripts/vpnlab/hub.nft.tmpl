@@ -28,6 +28,7 @@ table inet zyad_vpn {
 	chain input {
 		type filter hook input priority filter - 10; policy accept;
 
+		iifname { "@OVPN_IF@", "@WG_IF@" } ct state established,related accept
 		iifname { "@OVPN_IF@", "@WG_IF@" } counter drop comment "routers to hub"
 	}
 

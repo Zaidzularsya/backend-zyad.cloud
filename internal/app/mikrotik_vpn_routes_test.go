@@ -43,6 +43,9 @@ func (f fakeVPNSvc) Enabled() bool { return f.enabled }
 func (f fakeVPNSvc) Create(context.Context, coretenant.Scope, mikrotikservice.VPNCreateInput) (mikrotikservice.VPNScriptResult, error) {
 	return mikrotikservice.VPNScriptResult{Router: mikrotikdomain.Router{ID: "r"}, Script: "script"}, nil
 }
+func (f fakeVPNSvc) Enable(context.Context, coretenant.Scope, string, mikrotikservice.VPNRotateInput) (mikrotikservice.VPNScriptResult, error) {
+	return mikrotikservice.VPNScriptResult{Router: mikrotikdomain.Router{ID: "r"}, Script: "script"}, nil
+}
 func (f fakeVPNSvc) Rotate(context.Context, coretenant.Scope, string, mikrotikservice.VPNRotateInput) (mikrotikservice.VPNScriptResult, error) {
 	return mikrotikservice.VPNScriptResult{Router: mikrotikdomain.Router{ID: "r"}, Script: "script"}, nil
 }
@@ -95,6 +98,7 @@ func TestVPNRoutesGates(t *testing.T) {
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodGet, vpnBase + "/vpn"},
 		{http.MethodPost, vpnBase + "/routers/vpn"},
+		{http.MethodPost, vpnBase + "/routers/" + vpnRouter + "/vpn"},
 		{http.MethodPost, vpnBase + "/routers/" + vpnRouter + "/vpn/script"},
 		{http.MethodGet, vpnBase + "/routers/" + vpnRouter + "/vpn/cleanup-script"},
 	} {
@@ -122,7 +126,7 @@ func TestVPNRoutesGates(t *testing.T) {
 
 func TestVPNScriptRoutesShareProbeLimit(t *testing.T) {
 	all := allowOnly{"mikrotik_router.read": true, "mikrotik_router.create": true, "mikrotik_router.update": true}
-	for _, path := range []string{vpnBase + "/routers/vpn", vpnBase + "/routers/" + vpnRouter + "/vpn/script"} {
+	for _, path := range []string{vpnBase + "/routers/vpn", vpnBase + "/routers/" + vpnRouter + "/vpn", vpnBase + "/routers/" + vpnRouter + "/vpn/script"} {
 		engine, _ := vpnRoutesEngine(t, true, all, true)
 		for i := 1; i <= mikrotikProbeLimit; i++ {
 			if w := vpnDo(engine, http.MethodPost, path, vpnBody); w.Code >= 400 {
@@ -142,6 +146,9 @@ func TestVPNStaticRouteCoexistsWithRouterID(t *testing.T) {
 	if w := vpnDo(engine, http.MethodPost, vpnBase+"/routers/vpn", vpnBody); w.Code != http.StatusCreated || svc.calls != 0 {
 		t.Fatalf("POST /routers/vpn: %d calls %d", w.Code, svc.calls)
 	}
+	if w := vpnDo(engine, http.MethodPost, vpnBase+"/routers/"+vpnRouter+"/vpn", `{"version":"v6"}`); w.Code != http.StatusOK || svc.calls != 0 {
+		t.Fatalf("POST /routers/:id/vpn: %d calls %d", w.Code, svc.calls)
+	}
 	if w := vpnDo(engine, http.MethodGet, vpnBase+"/routers/"+vpnRouter, ""); w.Code != http.StatusOK || svc.calls != 1 {
 		t.Fatalf("GET /routers/:id: %d calls %d", w.Code, svc.calls)
 	}
@@ -156,7 +163,7 @@ func TestVPNStatusFlagOff(t *testing.T) {
 	if w := vpnDo(engine, http.MethodGet, vpnBase+"/vpn", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"enabled":false`) {
 		t.Fatalf("status: %d %s", w.Code, w.Body)
 	}
-	for _, path := range []string{vpnBase + "/routers/vpn", vpnBase + "/routers/" + vpnRouter + "/vpn/script"} {
+	for _, path := range []string{vpnBase + "/routers/vpn", vpnBase + "/routers/" + vpnRouter + "/vpn", vpnBase + "/routers/" + vpnRouter + "/vpn/script"} {
 		if w := vpnDo(engine, http.MethodPost, path, vpnBody); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "MIKROTIK_VPN_DISABLED") {
 			t.Errorf("%s: %d %s", path, w.Code, w.Body)
 		}

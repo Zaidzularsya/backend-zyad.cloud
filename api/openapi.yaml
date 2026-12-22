@@ -16299,6 +16299,68 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/{id}/vpn:
+    post:
+      summary: Pindahkan router non-VPN ke VPN hub
+      operationId: enableMikrotikRouterVPN
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Memindahkan router yang sudah ada (non-VPN) ke VPN hub (OpenVPN/WireGuard) dan mengembalikan script RouterOS satu kali. Alamat tunnel dialokasikan otomatis; `api_type` menjadi `binary`, `use_tls=false`, kredensial API diganti, sedangkan secret pelanggan dan status siap isolir tetap dipertahankan. Respons memakai `Cache-Control: no-store`. Permission: `mikrotik_router.update`. Mewajibkan entitlement `mikrotik.enabled`."
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikRotateVPNScriptRequest'}
+      responses:
+        '200':
+          description: "Success"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '404':
+          description: "MIKROTIK_ROUTER_NOT_FOUND"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_VPN_DISABLED | MIKROTIK_ALREADY_VPN_ROUTER"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '429':
+          description: "RATE_LIMITED (bucket 20 panggilan per menit per organization, dipakai bersama route yang menghubungi router)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '503':
+          description: "MIKROTIK_VPN_ADDRESS_EXHAUSTED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
   /api/v1/app/mikrotik/routers/{id}/vpn/script:
     post:
       summary: Buat script VPN baru untuk router

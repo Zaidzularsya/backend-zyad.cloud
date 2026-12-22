@@ -258,6 +258,8 @@ func failRouter(c *gin.Context, err error) {
 		response.Error(c, http.StatusConflict, "MIKROTIK_VPN_DISABLED", "Fitur router tanpa IP publik (VPN) belum diaktifkan di platform ini.")
 	case errors.Is(err, mikrotik.ErrNotVPNRouter):
 		response.Error(c, http.StatusConflict, "MIKROTIK_NOT_VPN_ROUTER", "Router ini tidak memakai VPN, jadi tidak punya script VPN.")
+	case errors.Is(err, mikrotik.ErrAlreadyVPNRouter):
+		response.Error(c, http.StatusConflict, "MIKROTIK_ALREADY_VPN_ROUTER", "Router ini sudah memakai VPN; gunakan buat script baru untuk mengganti kredensial.")
 	case errors.Is(err, mikrotik.ErrVPNAddressExhausted):
 		response.Error(c, http.StatusServiceUnavailable, "MIKROTIK_VPN_ADDRESS_EXHAUSTED",
 			"Alamat VPN untuk protokol ini sudah habis. Coba protokol lain atau hubungi admin platform.")

@@ -154,6 +154,69 @@ func TestVPNOtherTenantCannotSeeOrRotate(t *testing.T) {
 	}
 }
 
+func TestVPNEnableMigratesRegularRouterAndKeepsIsolirState(t *testing.T) {
+	e := setupRouter(t)
+	scope := e.tenants.A.Scope
+	regular := e.create(t, scope, "legacy-v6")
+	if err := e.repo.MarkSetup(e.ctx, scope, regular.ID, true, "isolir", "https://pay.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.RecordCheck(e.ctx, scope, regular.ID, "unreachable", "6.49.10 (long-term)"); err != nil {
+		t.Fatal(err)
+	}
+	secretID := pairedSecret(t, e, scope, regular.ID, "uji01")
+
+	peerName := "t-" + uniqueSuffix()
+	enabled, err := vpnRepo(e).Enable(e.ctx, scope, regular.ID, repository.EnableVPNParams{
+		Port: 8728, Username: "zyad-vpn-api", PasswordEncrypted: "enc:vpn",
+		Protocol: domain.VPNOpenVPN, PeerName: peerName,
+		Credential: repository.VPNCredential{PasswordSHA256: strings.Repeat("d", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enabled.VPN == nil || enabled.VPN.Protocol != domain.VPNOpenVPN {
+		t.Fatalf("enabled vpn: %+v", enabled.VPN)
+	}
+	if !netip.MustParsePrefix("198.18.0.0/18").Contains(enabled.VPN.Address) || enabled.Host != enabled.VPN.Address.String() {
+		t.Fatalf("address = %v host = %q", enabled.VPN.Address, enabled.Host)
+	}
+	if enabled.APIType != domain.APITypeBinary || enabled.UseTLS || enabled.TLSFingerprint != "" {
+		t.Fatalf("transport fields not normalized: %+v", enabled)
+	}
+	if enabled.LastCheckStatus != "" || enabled.LastCheckAt != nil {
+		t.Fatalf("stale check status not cleared: %+v", enabled)
+	}
+	if !enabled.IsolirReady || enabled.IsolirReadyAt == nil || enabled.RouterOSVersion != "6.49.10 (long-term)" {
+		t.Fatalf("isolir/version must survive migration: %+v", enabled)
+	}
+	var pairedID string
+	scopedQuery(t, e, scope, `SELECT id FROM mikrotik_ppp_secrets WHERE id = $1 AND router_id = $2`, []any{secretID, regular.ID}, &pairedID)
+	if pairedID != secretID {
+		t.Fatalf("secret %q no longer attached", secretID)
+	}
+	if p, ok := activePeer(t, e, peerName); !ok || p.Protocol != domain.VPNOpenVPN || p.Address != enabled.VPN.Address {
+		t.Fatalf("active peer: %+v %v", p, ok)
+	}
+
+	// Enabling again on an already-VPN router is refused.
+	if _, err := vpnRepo(e).Enable(e.ctx, scope, regular.ID, repository.EnableVPNParams{
+		Port: 8728, Username: "zyad-vpn-api", PasswordEncrypted: "enc:vpn2",
+		Protocol: domain.VPNOpenVPN, PeerName: "t-" + uniqueSuffix(),
+		Credential: repository.VPNCredential{PasswordSHA256: strings.Repeat("e", 64)},
+	}); !errors.Is(err, mikrotik.ErrAlreadyVPNRouter) {
+		t.Fatalf("second enable err = %v, want ErrAlreadyVPNRouter", err)
+	}
+	// Other tenant cannot enable VPN on tenant A's router.
+	if _, err := vpnRepo(e).Enable(e.ctx, e.tenants.B.Scope, regular.ID, repository.EnableVPNParams{
+		Port: 8728, Username: "zyad-vpn-api", PasswordEncrypted: "enc:vpn2",
+		Protocol: domain.VPNOpenVPN, PeerName: "t-" + uniqueSuffix(),
+		Credential: repository.VPNCredential{PasswordSHA256: strings.Repeat("f", 64)},
+	}); !errors.Is(err, mikrotik.ErrRouterNotFound) {
+		t.Fatalf("other tenant enable err = %v, want ErrRouterNotFound", err)
+	}
+}
+
 func TestVPNRotateRefusesRegularRouter(t *testing.T) {
 	e := setupRouter(t)
 	regular := e.create(t, e.tenants.A.Scope, "regular")

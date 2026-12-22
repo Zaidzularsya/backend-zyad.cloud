@@ -29,6 +29,7 @@ const testRouterID = "00000000-0000-0000-0000-0000000000f1"
 // fakeVPNRepo records what the service asks to store.
 type fakeVPNRepo struct {
 	creates  []repository.CreateVPNRouterParams
+	enables  []repository.EnableVPNParams
 	rotates  []repository.RotateVPNParams
 	port     int // current port of the stored router
 	err      error
@@ -52,6 +53,18 @@ func (f *fakeVPNRepo) CreateRouter(_ context.Context, _ coretenant.Scope, p repo
 		return domain.Router{}, f.err
 	}
 	return f.router(p.Name, p.PeerName, p.Protocol, p.Port), nil
+}
+
+func (f *fakeVPNRepo) Enable(_ context.Context, _ coretenant.Scope, _ string, p repository.EnableVPNParams) (domain.Router, error) {
+	f.enables = append(f.enables, p)
+	if f.err != nil {
+		return domain.Router{}, f.err
+	}
+	port := p.Port
+	if port == 0 {
+		port = f.port
+	}
+	return f.router("Edge", p.PeerName, p.Protocol, port), nil
 }
 
 func (f *fakeVPNRepo) Rotate(_ context.Context, _ coretenant.Scope, _ string, p repository.RotateVPNParams) (domain.Router, error) {
@@ -253,10 +266,13 @@ func TestVPNDisabled(t *testing.T) {
 	if _, err := svc.Create(context.Background(), testScope(t), VPNCreateInput{Name: "Edge", Version: "v7"}); !errors.Is(err, mikrotik.ErrVPNDisabled) {
 		t.Errorf("create: %v", err)
 	}
+	if _, err := svc.Enable(context.Background(), testScope(t), testRouterID, VPNRotateInput{Version: "v6"}); !errors.Is(err, mikrotik.ErrVPNDisabled) {
+		t.Errorf("enable: %v", err)
+	}
 	if _, err := svc.Rotate(context.Background(), testScope(t), testRouterID, VPNRotateInput{Version: "v7"}); !errors.Is(err, mikrotik.ErrVPNDisabled) {
 		t.Errorf("rotate: %v", err)
 	}
-	if len(repo.creates)+len(repo.rotates)+len(audit.audits) != 0 {
+	if len(repo.creates)+len(repo.enables)+len(repo.rotates)+len(audit.audits) != 0 {
 		t.Error("a disabled service must not write")
 	}
 }
@@ -279,10 +295,13 @@ func TestCreateRendersBeforeStoring(t *testing.T) {
 func TestVPNStoreErrors(t *testing.T) {
 	logs := captureLogs(t)
 	svc, repo, audit := newVPNTest(t)
-	for _, want := range []error{mikrotik.ErrRouterNameTaken, mikrotik.ErrVPNAddressExhausted, mikrotik.ErrRouterNotFound, mikrotik.ErrNotVPNRouter} {
+	for _, want := range []error{mikrotik.ErrRouterNameTaken, mikrotik.ErrVPNAddressExhausted, mikrotik.ErrRouterNotFound, mikrotik.ErrNotVPNRouter, mikrotik.ErrAlreadyVPNRouter} {
 		repo.err = want
 		if _, err := svc.Create(context.Background(), testScope(t), VPNCreateInput{Name: "Edge", Version: "v7"}); !errors.Is(err, want) {
 			t.Errorf("create: got %v, want %v", err, want)
+		}
+		if _, err := svc.Enable(context.Background(), testScope(t), testRouterID, VPNRotateInput{Version: "v6"}); !errors.Is(err, want) {
+			t.Errorf("enable: got %v, want %v", err, want)
 		}
 		if _, err := svc.Rotate(context.Background(), testScope(t), testRouterID, VPNRotateInput{Version: "v7"}); !errors.Is(err, want) {
 			t.Errorf("rotate: got %v, want %v", err, want)
@@ -329,6 +348,38 @@ func TestRotateReplacesEverySecret(t *testing.T) {
 		if plain, err := corecrypto.DecryptSecret(testSecret, b.PasswordEncrypted); err != nil || plain != scriptMatch(t, apiPasswordRe, unpack(t, second.Script), 1) {
 			t.Errorf("%s: stored API password differs from script: %v", version, err)
 		}
+	}
+}
+
+func TestEnableMigratesRouterAndAuditsWithoutSecrets(t *testing.T) {
+	logs := captureLogs(t)
+	svc, repo, audit := newVPNTest(t)
+	repo.port = 8731
+	got, err := svc.Enable(context.Background(), testScope(t), testRouterID, VPNRotateInput{Version: "v6", ActorUserID: testActor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.enables) != 1 || repo.enables[0].Protocol != domain.VPNOpenVPN || repo.enables[0].Username != "zyad-vpn-api" {
+		t.Fatalf("enables: %+v", repo.enables)
+	}
+	if got.Router.Port != 8731 || !strings.Contains(unpack(t, got.Script), "dst-port=8731 ") {
+		t.Fatalf("port must stay the router's current port: %+v", got.Router)
+	}
+	if len(audit.audits) != 1 || audit.audits[0].Event != "router.vpn_enabled" || audit.audits[0].TargetID != testRouterID {
+		t.Fatalf("audits: %+v", audit.audits)
+	}
+	apiPassword := scriptMatch(t, apiPasswordRe, unpack(t, got.Script), 1)
+	ovpnPassword := scriptMatch(t, ovpnPasswordRe, unpack(t, got.Script), 2)
+	for _, secret := range []string{apiPassword, ovpnPassword, repo.enables[0].PeerName, repo.enables[0].PasswordEncrypted} {
+		if strings.Contains(fmt.Sprintf("%+v", audit.audits), secret) || strings.Contains(logs.String(), secret) {
+			t.Errorf("secret %q leaked into audit or logs", secret)
+		}
+	}
+	if _, err := svc.Enable(context.Background(), testScope(t), "nope", VPNRotateInput{Version: "v6"}); !errors.Is(err, mikrotik.ErrRouterNotFound) {
+		t.Errorf("bad id err = %v", err)
+	}
+	if _, err := svc.Enable(context.Background(), testScope(t), testRouterID, VPNRotateInput{Version: "v6", Protocol: "wireguard"}); !isInvalid(err) {
+		t.Errorf("v6 wireguard err = %v", err)
 	}
 }
 

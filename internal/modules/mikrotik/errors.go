@@ -217,6 +217,8 @@ var (
 	ErrVPNDisabled = errors.New("the vpn for routers without a public ip is not enabled")
 	// ErrNotVPNRouter: the router exists but is not connected through the VPN hub.
 	ErrNotVPNRouter = errors.New("this router does not use the vpn")
+	// ErrAlreadyVPNRouter: the router already has an active VPN peer.
+	ErrAlreadyVPNRouter = errors.New("this router already uses the vpn")
 	// ErrVPNAddressExhausted: every address of the protocol was handed out; addresses are never reused.
 	ErrVPNAddressExhausted = errors.New("no vpn address is left for this protocol")
 )

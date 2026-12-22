@@ -90,6 +90,18 @@ func (s *labStore) CreateRouter(_ context.Context, scope coretenant.Scope, p rep
 	return r, nil
 }
 
+func (s *labStore) Enable(_ context.Context, _ coretenant.Scope, id string, p repository.EnableVPNParams) (domain.Router, error) {
+	r := s.routers[id]
+	r.APIType, r.UseTLS, r.TLSFingerprint = pmk.APITypeBinary, false, ""
+	if p.Port != 0 {
+		r.Port = p.Port
+	}
+	r.Username, r.PasswordEncrypted = p.Username, p.PasswordEncrypted
+	r.Host = s.store(id, p.Protocol, p.PeerName, p.Credential).String()
+	s.routers[id] = r
+	return r, nil
+}
+
 func (s *labStore) Rotate(_ context.Context, _ coretenant.Scope, id string, p repository.RotateVPNParams) (domain.Router, error) {
 	r := s.routers[id]
 	r.Username, r.PasswordEncrypted = p.Username, p.PasswordEncrypted

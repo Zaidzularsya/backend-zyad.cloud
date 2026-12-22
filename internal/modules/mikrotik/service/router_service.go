@@ -278,7 +278,7 @@ func translateClientError(err error, secrets ...string) error {
 // fixed message, since the raw error could echo the values we tried to store.
 func storeError(err error, secrets ...string) error {
 	for _, known := range []error{
-		mikrotik.ErrRouterNotFound, mikrotik.ErrRouterNameTaken, mikrotik.ErrNotVPNRouter, mikrotik.ErrVPNAddressExhausted,
+		mikrotik.ErrRouterNotFound, mikrotik.ErrRouterNameTaken, mikrotik.ErrNotVPNRouter, mikrotik.ErrAlreadyVPNRouter, mikrotik.ErrVPNAddressExhausted,
 	} {
 		if errors.Is(err, known) {
 			return err

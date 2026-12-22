@@ -22,9 +22,12 @@ const vpnTestScript = "/interface wireguard add name=zyad-vpn private-key=\"SECR
 type fakeVPNService struct {
 	enabled   bool
 	createErr error
+	enableErr error
 	rotateErr error
 	calls     int
 	created   service.VPNCreateInput
+	enabledIn service.VPNRotateInput
+	enabledID string
 	rotated   service.VPNRotateInput
 	rotatedID string
 }
@@ -35,6 +38,14 @@ func (f *fakeVPNService) Create(_ context.Context, _ coretenant.Scope, in servic
 	f.created = in
 	if f.createErr != nil {
 		return service.VPNScriptResult{}, f.createErr
+	}
+	return service.VPNScriptResult{Router: vpnRouter(), Script: vpnTestScript}, nil
+}
+func (f *fakeVPNService) Enable(_ context.Context, _ coretenant.Scope, id string, in service.VPNRotateInput) (service.VPNScriptResult, error) {
+	f.calls++
+	f.enabledID, f.enabledIn = id, in
+	if f.enableErr != nil {
+		return service.VPNScriptResult{}, f.enableErr
 	}
 	return service.VPNScriptResult{Router: vpnRouter(), Script: vpnTestScript}, nil
 }
@@ -127,6 +138,22 @@ func TestVPNCreate(t *testing.T) {
 	}
 }
 
+func TestVPNEnableDropsStatsAndNoStore(t *testing.T) {
+	svc := &fakeVPNService{enabled: true}
+	routers := &fakeVPNRouters{}
+	r := vpnEngine(t, svc, routers)
+	w := performJSON(r, http.MethodPost, "/app/mikrotik/routers/"+vpnRouterID+"/vpn", `{"version":"v6","protocol":"openvpn","port":8728}`)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status = %d cache = %q body %s", w.Code, w.Header().Get("Cache-Control"), w.Body)
+	}
+	if svc.enabledID != vpnRouterID || svc.enabledIn.Version != "v6" || svc.enabledIn.Protocol != "openvpn" || svc.enabledIn.Port != 8728 {
+		t.Fatalf("enable input = %q %+v", svc.enabledID, svc.enabledIn)
+	}
+	if len(routers.dropped) != 1 || routers.dropped[0] != vpnRouterID {
+		t.Fatalf("dropped = %v", routers.dropped)
+	}
+}
+
 func TestVPNRotateDropsStatsAndNoStore(t *testing.T) {
 	svc := &fakeVPNService{enabled: true}
 	routers := &fakeVPNRouters{}
@@ -159,7 +186,7 @@ func TestVPNPostValidation(t *testing.T) {
 func TestVPNPostsRefusedWhenDisabled(t *testing.T) {
 	svc := &fakeVPNService{enabled: false}
 	r := vpnEngine(t, svc, &fakeVPNRouters{})
-	for _, path := range []string{"/app/mikrotik/routers/vpn", "/app/mikrotik/routers/" + vpnRouterID + "/vpn/script"} {
+	for _, path := range []string{"/app/mikrotik/routers/vpn", "/app/mikrotik/routers/" + vpnRouterID + "/vpn", "/app/mikrotik/routers/" + vpnRouterID + "/vpn/script"} {
 		w := performJSON(r, http.MethodPost, path, `{"name":"a","version":"v7"}`)
 		code, _ := errorBody(t, w.Body.Bytes())
 		if w.Code != http.StatusConflict || code != "MIKROTIK_VPN_DISABLED" || svc.calls != 0 {
@@ -176,6 +203,7 @@ func TestVPNErrorMapping(t *testing.T) {
 	}{
 		{mikrotik.ErrVPNDisabled, http.StatusConflict, "MIKROTIK_VPN_DISABLED"},
 		{mikrotik.ErrNotVPNRouter, http.StatusConflict, "MIKROTIK_NOT_VPN_ROUTER"},
+		{mikrotik.ErrAlreadyVPNRouter, http.StatusConflict, "MIKROTIK_ALREADY_VPN_ROUTER"},
 		{mikrotik.ErrVPNAddressExhausted, http.StatusServiceUnavailable, "MIKROTIK_VPN_ADDRESS_EXHAUSTED"},
 		{mikrotik.ErrRouterNotFound, http.StatusNotFound, "MIKROTIK_ROUTER_NOT_FOUND"},
 	}
@@ -230,6 +258,7 @@ func TestVPNRoutesRequirePermissions(t *testing.T) {
 	routes := []struct{ method, path, perm string }{
 		{http.MethodGet, "/app/mikrotik/vpn", "mikrotik_router.read"},
 		{http.MethodPost, "/app/mikrotik/routers/vpn", "mikrotik_router.create"},
+		{http.MethodPost, "/app/mikrotik/routers/" + vpnRouterID + "/vpn", "mikrotik_router.update"},
 		{http.MethodPost, "/app/mikrotik/routers/" + vpnRouterID + "/vpn/script", "mikrotik_router.update"},
 		{http.MethodGet, "/app/mikrotik/routers/" + vpnRouterID + "/vpn/cleanup-script", "mikrotik_router.read"},
 	}

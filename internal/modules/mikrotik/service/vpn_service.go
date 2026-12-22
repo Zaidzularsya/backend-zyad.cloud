@@ -97,6 +97,33 @@ func (s *VPNService) Create(ctx context.Context, scope coretenant.Scope, in VPNC
 	return s.finish(ctx, scope, "router.created", in.ActorUserID, router, peer)
 }
 
+// Enable migrates an existing non-VPN router to the VPN hub and returns the
+// script that connects it. Paired secrets and isolir state are preserved.
+func (s *VPNService) Enable(ctx context.Context, scope coretenant.Scope, routerID string, in VPNRotateInput) (VPNScriptResult, error) {
+	if !s.Enabled() {
+		return VPNScriptResult{}, mikrotik.ErrVPNDisabled
+	}
+	if !validID(routerID) {
+		return VPNScriptResult{}, mikrotik.ErrRouterNotFound
+	}
+	port := in.Port
+	if port == 0 {
+		port = vpnDefaultAPIPort
+	}
+	peer, err := s.newPeer(in.Version, in.Protocol, port)
+	if err != nil {
+		return VPNScriptResult{}, err
+	}
+	router, err := s.repo.Enable(ctx, scope, routerID, repository.EnableVPNParams{
+		Port: in.Port, Username: peer.script.APIUser, PasswordEncrypted: peer.passwordEncrypted,
+		Protocol: peer.script.Protocol, PeerName: peer.script.PeerName, Credential: peer.credential, UpdatedBy: in.ActorUserID,
+	})
+	if err != nil {
+		return VPNScriptResult{}, storeError(err, peer.secrets()...)
+	}
+	return s.finish(ctx, scope, "router.vpn_enabled", in.ActorUserID, router, peer)
+}
+
 // Rotate replaces every credential of a VPN router and returns a new script;
 // the old tunnel stops working. Isolir state is kept.
 func (s *VPNService) Rotate(ctx context.Context, scope coretenant.Scope, routerID string, in VPNRotateInput) (VPNScriptResult, error) {
