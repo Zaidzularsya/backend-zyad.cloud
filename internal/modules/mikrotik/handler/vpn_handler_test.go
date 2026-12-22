@@ -245,6 +245,18 @@ func TestVPNCleanupScript(t *testing.T) {
 	if status, _, script := get(ov7, nil, true); status != http.StatusOK || script != service.RenderVPNCleanupScript(7) {
 		t.Fatalf("openvpn v7: status %d", status)
 	}
+	// An unchecked v7+OpenVPN router can explicitly request ?version=v7.
+	unchecked := vpnRouter()
+	unchecked.VPN.Protocol, unchecked.RouterOSVersion = domain.VPNOpenVPN, ""
+	eng := vpnEngine(t, &fakeVPNService{enabled: true}, &fakeVPNRouters{router: unchecked})
+	w := performJSON(eng, http.MethodGet, "/app/mikrotik/routers/"+vpnRouterID+"/vpn/cleanup-script?version=v7", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "wireguard") {
+		t.Fatalf("unchecked openvpn ?version=v7: status %d body %s", w.Code, w.Body)
+	}
+	wBad := performJSON(eng, http.MethodGet, "/app/mikrotik/routers/"+vpnRouterID+"/vpn/cleanup-script?version=v5", "")
+	if wBad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid version query: status %d, want 422", wBad.Code)
+	}
 	regular := sampleRouter()
 	if status, code, _ := get(regular, nil, true); status != http.StatusConflict || code != "MIKROTIK_NOT_VPN_ROUTER" {
 		t.Fatalf("regular router: status %d code %q", status, code)

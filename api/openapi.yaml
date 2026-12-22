@@ -16431,12 +16431,19 @@ paths:
       - Mikrotik
       security:
       - BearerAuth: []
-      description: "Script RouterOS tanpa rahasia yang menghapus semua objek yang dibuat script onboarding. Versi mayor dipilih 7 bila versi RouterOS tersimpan diawali 7 atau protokol peer wireguard, selain itu 6. Tetap tersedia saat `MIKROTIK_VPN_ENABLED=false` supaya router VPN lama masih bisa dihapus. Permission: `mikrotik_router.read`. Mewajibkan entitlement `mikrotik.enabled`."
+      description: "Script RouterOS tanpa rahasia yang menghapus semua objek yang dibuat script onboarding. Bila parameter query `version` (`v6` atau `v7`) dikirim, versi tersebut dipakai langsung; jika kosong, versi mayor dipilih 7 bila versi RouterOS tersimpan diawali 7 atau protokol peer wireguard, selain itu 6. Tetap tersedia saat `MIKROTIK_VPN_ENABLED=false` supaya router VPN lama masih bisa dihapus. Permission: `mikrotik_router.read`. Mewajibkan entitlement `mikrotik.enabled`."
       parameters:
       - name: id
         in: path
         required: true
         schema: {type: string, format: uuid}
+      - name: version
+        in: query
+        required: false
+        description: "Opsional: paksa versi script pembersih (`v6` atau `v7`), berguna untuk router v7 lewat OpenVPN yang belum pernah dicek koneksinya."
+        schema:
+          type: string
+          enum: [v6, v7]
       responses:
         '200':
           description: "Success"
@@ -16460,6 +16467,11 @@ paths:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
         '409':
           description: "MIKROTIK_NOT_VPN_ROUTER"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR (nilai `version` selain `v6` atau `v7`)"
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}

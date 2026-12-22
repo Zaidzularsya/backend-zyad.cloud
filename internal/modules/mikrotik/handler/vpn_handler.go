@@ -159,8 +159,18 @@ func (h *VPNHandler) CleanupScript(c *gin.Context) {
 		return
 	}
 	major := 6
-	if router.VPN.Protocol == domain.VPNWireGuard || strings.HasPrefix(router.RouterOSVersion, "7") {
+	switch strings.TrimSpace(c.Query("version")) {
+	case "":
+		if router.VPN.Protocol == domain.VPNWireGuard || strings.HasPrefix(router.RouterOSVersion, "7") {
+			major = 7
+		}
+	case "v6":
+		major = 6
+	case "v7":
 		major = 7
+	default:
+		failRouter(c, &mikrotik.InvalidInputError{Message: "version must be v6 or v7"})
+		return
 	}
 	noStore(c)
 	corehttp.OK(c, "success", dto.VPNCleanupScriptResponse{Script: service.RenderVPNCleanupScript(major)})
