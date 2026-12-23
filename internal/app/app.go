@@ -668,6 +668,8 @@ func New(ctx context.Context) (*App, error) {
 	dokuWebhookHandler := receivablehandler.NewDokuWebhookHandler(
 		receivableModule.OnlinePayment, cfg.Doku.ClientID, cfg.Doku.SecretKey, log,
 	)
+	domainRegistrarSvc, domainRegistrarHandler := buildDomainRegistrarHandler(cfg, db, receivableModule, permService, log)
+	receivableModule.Listeners.Add(domainRegistrarReceivableListener{svc: domainRegistrarSvc, logger: log})
 
 	// Sales order (S4): dirakit setelah receivable (penagihan) dan sebelum quotation service karena hook
 	// approve menunjuk ke SalesOrderService.
@@ -815,6 +817,7 @@ func New(ctx context.Context) (*App, error) {
 		PermissionHandler:                permHandler,
 		PlatformProductHandler:           platformProductHandler,
 		DokuWebhookHandler:               dokuWebhookHandler,
+		DomainRegistrarHandler:           domainRegistrarHandler,
 		OrganizationDomainHandler:        organizationDomainHandler,
 		OrganizationDomainTLSHandler:     organizationDomainTLSHandler,
 		OrganizationEntitlementHandler:   organizationEntitlementHandler,

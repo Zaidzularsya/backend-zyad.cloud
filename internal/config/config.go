@@ -25,8 +25,9 @@ type Config struct {
 	Discord      DiscordConfig
 	Security     SecurityConfig
 	Storage      StorageConfig
-	SelfServe    SelfServeConfig
-	Social       SocialConfig
+	SelfServe       SelfServeConfig
+	Social          SocialConfig
+	DomainRegistrar DomainRegistrarConfig
 }
 
 var loadEnvOnce sync.Once
@@ -38,24 +39,26 @@ func Load() Config {
 
 	app := LoadApp()
 	auth := LoadAuth()
+	mt := LoadMultiTenant()
 	return Config{
-		App:          app,
-		Database:     LoadDatabase(),
-		Redis:        LoadRedis(),
-		Auth:         auth,
-		SeedAdmin:    LoadSeedAdmin(),
-		Notification: LoadNotification(),
-		HTTP:         LoadHTTP(),
-		MultiTenant:  LoadMultiTenant(),
-		Mail:         LoadMail(),
-		Mikrotik:     LoadMikrotik(),
-		Doku:         LoadDoku(),
-		WhatsApp:     LoadWhatsApp(),
-		Discord:      LoadDiscord(),
-		Security:     LoadSecurity(),
-		Storage:      LoadStorage(),
-		SelfServe:    LoadSelfServe(),
-		Social:       LoadSocial(app.FrontendURL, auth.Secret),
+		App:             app,
+		Database:        LoadDatabase(),
+		Redis:           LoadRedis(),
+		Auth:            auth,
+		SeedAdmin:       LoadSeedAdmin(),
+		Notification:    LoadNotification(),
+		HTTP:            LoadHTTP(),
+		MultiTenant:     mt,
+		Mail:            LoadMail(),
+		Mikrotik:        LoadMikrotik(),
+		Doku:            LoadDoku(),
+		WhatsApp:        LoadWhatsApp(),
+		Discord:         LoadDiscord(),
+		Security:        LoadSecurity(),
+		Storage:         LoadStorage(),
+		SelfServe:       LoadSelfServe(),
+		Social:          LoadSocial(app.FrontendURL, auth.Secret),
+		DomainRegistrar: LoadDomainRegistrar(mt),
 	}
 }
 
@@ -326,6 +329,25 @@ type StorageConfig struct {
 	S3SecretKey     string
 	S3UsePathStyle  bool
 	S3PresignExpiry time.Duration
+}
+
+// DomainRegistrarConfig configures the IDCloudHost SRS domain reseller adapter
+// and Cloudflare Auto-DNS provisioning. Defaults to "mock" drivers so local
+// development and CI never call live registrars or spend balance.
+type DomainRegistrarConfig struct {
+	Driver                   string // "mock" | "idcloudhost"
+	IDCloudHostBaseURL       string
+	IDCloudHostAPIKey        string
+	IDCloudHostWebhookSecret string
+	MockInitialBalanceIDR    int64
+	MinBalanceAlertIDR       int64
+	CloudflareDNSDriver      string // "mock" | "cloudflare"
+	CloudflareBaseURL        string
+	CloudflareAPIToken       string
+	CloudflareAccountID      string
+	AutoDNSTargetIPv4        string
+	HTTPTimeoutSeconds       int
+	WorkerIntervalSeconds    int
 }
 
 func (c AppConfig) Address() string {

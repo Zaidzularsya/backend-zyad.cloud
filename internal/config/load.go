@@ -330,6 +330,33 @@ func LoadDoku() DokuConfig {
 	}
 }
 
+func LoadDomainRegistrar(mt MultiTenantConfig) DomainRegistrarConfig {
+	driver := strings.ToLower(strings.TrimSpace(getEnv("DOMAIN_REGISTRAR_DRIVER", "mock")))
+	if driver != "idcloudhost" {
+		driver = "mock"
+	}
+	cfDriver := strings.ToLower(strings.TrimSpace(getEnv("CLOUDFLARE_DNS_DRIVER", "mock")))
+	if cfDriver != "cloudflare" {
+		cfDriver = "mock"
+	}
+	targetIP := strings.TrimSpace(getEnv("DOMAIN_AUTO_DNS_TARGET_IPV4", mt.CustomDomainPublicIP))
+	return DomainRegistrarConfig{
+		Driver:                   driver,
+		IDCloudHostBaseURL:       getEnv("IDCLOUDHOST_API_BASE_URL", "https://api.srs.idch.co.id/v1"),
+		IDCloudHostAPIKey:        strings.TrimSpace(getEnv("IDCLOUDHOST_API_KEY", "")),
+		IDCloudHostWebhookSecret: strings.TrimSpace(getEnv("IDCLOUDHOST_WEBHOOK_SECRET", "")),
+		MockInitialBalanceIDR:    int64(getEnvInt("DOMAIN_REGISTRAR_MOCK_BALANCE_IDR", 5000000)),
+		MinBalanceAlertIDR:       int64(getEnvInt("DOMAIN_REGISTRAR_MIN_BALANCE_ALERT_IDR", 1000000)),
+		CloudflareDNSDriver:      cfDriver,
+		CloudflareBaseURL:        getEnv("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4"),
+		CloudflareAPIToken:       strings.TrimSpace(getEnv("CLOUDFLARE_API_TOKEN", "")),
+		CloudflareAccountID:      strings.TrimSpace(getEnv("CLOUDFLARE_ACCOUNT_ID", "")),
+		AutoDNSTargetIPv4:        targetIP,
+		HTTPTimeoutSeconds:       getEnvInt("DOMAIN_REGISTRAR_HTTP_TIMEOUT_SECONDS", 30),
+		WorkerIntervalSeconds:    getEnvInt("DOMAIN_REGISTRAR_WORKER_INTERVAL_SECONDS", 30),
+	}
+}
+
 func LoadWhatsApp() WhatsAppConfig {
 	return WhatsAppConfig{
 		Provider:                 getEnv("WHATSAPP_PROVIDER", "noop"),

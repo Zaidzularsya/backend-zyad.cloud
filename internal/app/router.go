@@ -118,6 +118,9 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.DokuWebhookHandler != nil {
 		deps.DokuWebhookHandler.RegisterRoutes(api)
 	}
+	if deps.DomainRegistrarHandler != nil {
+		deps.DomainRegistrarHandler.RegisterWebhookRoutes(api)
+	}
 	// WAHA webhooks authenticate via X-Webhook-Hmac; same placement as DOKU.
 	if deps.WhatsAppWebhookHandler != nil {
 		deps.WhatsAppWebhookHandler.RegisterRoutes(api)
@@ -164,6 +167,10 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	}
 	if deps.OrganizationDomainHandler != nil {
 		deps.OrganizationDomainHandler.RegisterRoutes(protected)
+	}
+	if deps.DomainRegistrarHandler != nil {
+		deps.DomainRegistrarHandler.RegisterTenantRoutes(protected)
+		deps.DomainRegistrarHandler.RegisterPlatformRoutes(protected)
 	}
 	if deps.OrganizationEntitlementHandler != nil {
 		deps.OrganizationEntitlementHandler.RegisterRoutes(protected)
