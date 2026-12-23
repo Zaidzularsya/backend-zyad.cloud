@@ -274,7 +274,7 @@ func TestSendTestRecordsResult(t *testing.T) {
 	cm := &captureMailer{err: errors.New("smtp auth: 535 bad credentials for hunter2-pw\r\nX-Injected: 1 " + strings.Repeat("x", 600))}
 	svc, _ := newTestService(store, cm)
 
-	out, err := svc.SendTransportTest(context.Background(), "t1", "", "admin@example.test")
+	out, err := svc.SendTransportTest(context.Background(), "t1", "", "", "admin@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestSendTestRecordsResult(t *testing.T) {
 	}
 
 	cm.err = nil
-	out, err = svc.SendTransportTest(context.Background(), "t1", "to@example.test", "admin@example.test")
+	out, err = svc.SendTransportTest(context.Background(), "t1", "to@example.test", "", "admin@example.test")
 	if err != nil || out.Status != "ok" || out.MessageID != "mid-1" {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
@@ -303,7 +303,7 @@ func TestSendTestDialGuardErrorIsFriendly(t *testing.T) {
 	cm := &captureMailer{}
 	cm.err = errors.Join(errors.New("dial tcp"), mail.ErrHostNotAllowed)
 	svc, _ := newTestService(store, cm)
-	out, _ := svc.SendTransportTest(context.Background(), "t1", "", "a@example.test")
+	out, _ := svc.SendTransportTest(context.Background(), "t1", "", "", "a@example.test")
 	if out.Status != "failed" || !strings.Contains(out.Error, "bukan alamat publik") {
 		t.Fatalf("out = %+v", out)
 	}
@@ -311,10 +311,10 @@ func TestSendTestDialGuardErrorIsFriendly(t *testing.T) {
 
 func TestSendTestRejectsBadRecipientAndUnknownTransport(t *testing.T) {
 	svc, _ := newTestService(&memStore{}, &captureMailer{})
-	if _, err := svc.SendTransportTest(context.Background(), "x", "bad\r\n@example.test", ""); appErr(t, err).Code != "MAIL_VALIDATION_FAILED" {
+	if _, err := svc.SendTransportTest(context.Background(), "x", "bad\r\n@example.test", "", ""); appErr(t, err).Code != "MAIL_VALIDATION_FAILED" {
 		t.Fatal("bad recipient accepted")
 	}
-	if _, err := svc.SendTransportTest(context.Background(), "x", "a@example.test", ""); appErr(t, err).Code != "MAIL_TRANSPORT_NOT_FOUND" {
+	if _, err := svc.SendTransportTest(context.Background(), "x", "a@example.test", "", ""); appErr(t, err).Code != "MAIL_TRANSPORT_NOT_FOUND" {
 		t.Fatal("unknown transport not 404")
 	}
 }
@@ -343,7 +343,7 @@ func TestSendCategoryTestUsesResolvedSender(t *testing.T) {
 func TestSendTransportTestRealDialGuardBlocksLoopback(t *testing.T) {
 	store := &memStore{transports: []Transport{{ID: "t1", Name: "U", Host: "127.0.0.1", Port: 2525, Security: "none", Username: "u@example.test", IsActive: true}}}
 	svc := NewService(store, &fakeResolver{}, testSecret, false)
-	out, err := svc.SendTransportTest(context.Background(), "t1", "", "a@example.test")
+	out, err := svc.SendTransportTest(context.Background(), "t1", "", "", "a@example.test")
 	if err != nil || out.Status != "failed" || !strings.Contains(out.Error, "bukan alamat publik") {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
@@ -404,5 +404,50 @@ func TestCreateTransportSSLWithUsernameRequiresPassword(t *testing.T) {
 	ae := appErr(t, func() error { _, e := svc.CreateTransport(context.Background(), req, AuditContext{}); return e }())
 	if ae.Code != "MAIL_VALIDATION_FAILED" || !strings.Contains(fmt.Sprintf("%v", ae.Data), "password") {
 		t.Fatalf("err = %+v", ae)
+	}
+}
+
+func TestSendTransportTestNonEmailUsernameSupportsExplicitAndDefaultFrom(t *testing.T) {
+	enc, _ := crypto.EncryptSecret(testSecret, "sumopod-secret")
+	store := &memStore{
+		transports: []Transport{{
+			ID: "t1", Name: "Sumopod", Host: "smtp.sumopod.com", Port: 465, Security: "ssl",
+			Username: "sumopod_api_user", PasswordEncrypted: enc, IsActive: true,
+		}},
+	}
+	cm := &captureMailer{}
+	svc := NewService(
+		store,
+		&fakeResolver{},
+		testSecret,
+		false,
+		WithDefaultFrom("noreply@example.test"),
+		WithServiceMailerFactory(func(cfg mail.SMTPConfig) mail.Mailer {
+			cm.cfg = cfg
+			return cm
+		}),
+	)
+
+	// 1. Explicit from_email overrides defaultFrom and works with non-email username
+	out, err := svc.SendTransportTest(context.Background(), "t1", "to@example.test", "custom@example.test", "admin@example.test")
+	if err != nil || out.Status != TestStatusOK {
+		t.Fatalf("explicit from failed: out=%+v err=%v", out, err)
+	}
+	if cm.cfg.User != "sumopod_api_user" || cm.cfg.From != "custom@example.test" {
+		t.Fatalf("cfg = %+v", cm.cfg)
+	}
+
+	// 2. Empty from_email falls back to defaultFrom (MAIL_FROM env) even with no category senders
+	out, err = svc.SendTransportTest(context.Background(), "t1", "to@example.test", "", "admin@example.test")
+	if err != nil || out.Status != TestStatusOK {
+		t.Fatalf("defaultFrom fallback failed: out=%+v err=%v", out, err)
+	}
+	if cm.cfg.From != "noreply@example.test" {
+		t.Fatalf("want fallback noreply@example.test, got %q", cm.cfg.From)
+	}
+
+	// 3. Invalid explicit from_email returns 422 validation error
+	if _, err := svc.SendTransportTest(context.Background(), "t1", "to@example.test", "bukan-email", "admin@example.test"); appErr(t, err).Code != "MAIL_VALIDATION_FAILED" {
+		t.Fatalf("invalid from_email accepted: %v", err)
 	}
 }
