@@ -59,7 +59,8 @@ type CategorySenderItem struct {
 }
 
 type TestRequest struct {
-	To string `json:"to"`
+	To        string `json:"to"`
+	FromEmail string `json:"from_email"`
 }
 
 type TestResult struct {

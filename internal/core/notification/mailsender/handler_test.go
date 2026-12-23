@@ -55,7 +55,7 @@ func (f *fakeSvc) CreateTransport(context.Context, TransportRequest, AuditContex
 func (f *fakeSvc) UpdateTransport(context.Context, string, TransportRequest, AuditContext) (TransportResponse, error) {
 	return TransportResponse{ID: "t1", HasPassword: true}, nil
 }
-func (f *fakeSvc) SendTransportTest(context.Context, string, string, string) (TestResult, error) {
+func (f *fakeSvc) SendTransportTest(context.Context, string, string, string, string) (TestResult, error) {
 	f.testCalls++
 	return TestResult{Status: "ok"}, nil
 }

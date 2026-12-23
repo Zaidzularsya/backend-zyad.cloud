@@ -28,7 +28,7 @@ type ServicePort interface {
 	ListTransports(ctx context.Context) ([]TransportResponse, error)
 	CreateTransport(ctx context.Context, req TransportRequest, audit AuditContext) (TransportResponse, error)
 	UpdateTransport(ctx context.Context, id string, req TransportRequest, audit AuditContext) (TransportResponse, error)
-	SendTransportTest(ctx context.Context, id, to, userEmail string) (TestResult, error)
+	SendTransportTest(ctx context.Context, id, to, fromEmail, userEmail string) (TestResult, error)
 	ListSenders(ctx context.Context) ([]CategorySenderItem, error)
 	SaveSender(ctx context.Context, category string, req SenderRequest, audit AuditContext) (SenderResponse, error)
 	SendCategoryTest(ctx context.Context, category, to, userEmail string) (TestResult, error)
@@ -139,7 +139,7 @@ func (h *Handler) TestTransport(c *gin.Context) {
 		corehttp.Fail(c, err)
 		return
 	}
-	result, err := h.svc.SendTransportTest(c.Request.Context(), c.Param("id"), req.To, userEmail(c))
+	result, err := h.svc.SendTransportTest(c.Request.Context(), c.Param("id"), req.To, req.FromEmail, userEmail(c))
 	if err != nil {
 		corehttp.Fail(c, err)
 		return

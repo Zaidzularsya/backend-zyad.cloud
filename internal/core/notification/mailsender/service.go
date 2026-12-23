@@ -61,11 +61,18 @@ func WithServiceClock(now func() time.Time) ServiceOption {
 	return func(s *Service) { s.now = now }
 }
 
+// WithDefaultFrom menetapkan alamat From bawaan (mis. MAIL_FROM dari env) sebagai fallback
+// saat uji transport yang username SMTP-nya bukan alamat email (seperti Sumopod/SES/SendGrid).
+func WithDefaultFrom(from string) ServiceOption {
+	return func(s *Service) { s.defaultFrom = strings.TrimSpace(from) }
+}
+
 type Service struct {
 	store        Store
 	resolver     ResolverPort
 	secret       string
 	allowPrivate bool
+	defaultFrom  string
 	newMailer    func(mail.SMTPConfig) mail.Mailer
 	now          func() time.Time
 }
@@ -366,11 +373,16 @@ func (s *Service) resolveRecipient(to, fallback string) (string, error) {
 }
 
 // SendTransportTest mengirim email uji lewat transport (mailer dibangun langsung dari transport,
-// tanpa melewati resolver) dan menyimpan hasilnya.
-func (s *Service) SendTransportTest(ctx context.Context, id, to, userEmail string) (TestResult, error) {
+// tanpa melewati resolver) dan menyimpan hasilnya. Mendukung username SMTP non-email (mis. Sumopod)
+// lewat from_email eksplisit, pengirim kategori aktif, atau fallback MAIL_FROM server.
+func (s *Service) SendTransportTest(ctx context.Context, id, to, fromEmail, userEmail string) (TestResult, error) {
 	rcpt, err := s.resolveRecipient(to, userEmail)
 	if err != nil {
 		return TestResult{}, err
+	}
+	explicitFrom := strings.TrimSpace(fromEmail)
+	if explicitFrom != "" && !validEmail(explicitFrom) {
+		return TestResult{}, validationError(FieldError{"from_email", "alamat email pengirim tidak valid"})
 	}
 	t, err := s.store.FindTransport(ctx, id)
 	if err != nil {
@@ -389,15 +401,20 @@ func (s *Service) SendTransportTest(ctx context.Context, id, to, userEmail strin
 		}
 	}
 
-	from := t.Username
-	if !validEmail(from) {
-		from = ""
+	from := explicitFrom
+	if from == "" {
 		if senders, lerr := s.store.ListSenders(ctx); lerr == nil {
 			from = firstActiveSenderEmail(senders)
 		}
 	}
+	if from == "" && validEmail(t.Username) {
+		from = t.Username
+	}
+	if from == "" && validEmail(s.defaultFrom) {
+		from = s.defaultFrom
+	}
 	if from == "" {
-		msg := "Atur pengirim kategori atau isi username berupa alamat email sebelum uji"
+		msg := "Isi alamat pengirim uji (From) atau atur pengirim kategori sebelum uji"
 		s.record(ctx, t.ID, TestStatusFailed, msg)
 		return TestResult{Status: TestStatusFailed, Error: msg}, nil
 	}
