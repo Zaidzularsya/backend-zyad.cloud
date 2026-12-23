@@ -113,6 +113,7 @@ func main() {
 	// nil when SOCIAL_FEED_ENABLED=false: the notification inbox is off. With
 	// Redis the unread count reaches the API's WebSocket clients live.
 	billingReminders := app.NewBillingReminderRunner(cfg, db, redisClient, log)
+	domainRegistrar := app.NewDomainRegistrarWorkerRunner(cfg, db, log)
 	// Always registered (spec §6.13): keeps social_events partitions ahead.
 	socialPartitions := app.NewSocialPartitionMaintainer(db)
 
@@ -152,6 +153,13 @@ func main() {
 		}
 		if mikrotikIsolation != nil {
 			runMikrotikIsolation(ctx, log, mikrotikIsolation)
+		}
+		if domainRegistrar != nil {
+			if n, err := domainRegistrar.RunProvisioningBatch(ctx, 20); err != nil {
+				log.Warn("domain registrar provisioning batch failed", "error", err)
+			} else if n > 0 {
+				log.Info("domain registrar provisioning batch completed", "processed", n)
+			}
 		}
 		return
 	}
@@ -227,6 +235,21 @@ func main() {
 	if billingReminders != nil {
 		log.Info("starting billing reminders", "interval", billingRemindersInterval.String())
 		go runEvery(ctx, billingRemindersInterval, func() { runBillingReminders(ctx, log, billingReminders) })
+	}
+
+	if domainRegistrar != nil {
+		drInterval := time.Duration(cfg.DomainRegistrar.WorkerIntervalSeconds) * time.Second
+		if drInterval <= 0 {
+			drInterval = 30 * time.Second
+		}
+		log.Info("starting domain registrar provisioning worker", "interval", drInterval.String(), "driver", cfg.DomainRegistrar.Driver)
+		go runEvery(ctx, drInterval, func() {
+			if n, err := domainRegistrar.RunProvisioningBatch(ctx, 20); err != nil {
+				log.Warn("domain registrar provisioning batch failed", "error", err)
+			} else if n > 0 {
+				log.Info("domain registrar provisioning batch completed", "processed", n)
+			}
+		})
 	}
 
 	interval := time.Duration(cfg.Notification.WorkerIntervalSeconds) * time.Second

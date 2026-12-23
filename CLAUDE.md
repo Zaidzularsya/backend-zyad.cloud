@@ -18,6 +18,10 @@
   dan butuh Postgres test DB lewat env `TEST_DB_*` (lihat README.md bagian "Integration Test Database").
   Kalau DB test tidak tersedia, katakan integration test belum dijalankan — jangan klaim lulus.
 - Jangan membaca atau menampilkan isi `.env`; redaksi secret yang muncul di output.
+- Integrasi reseller domain (IDCloudHost SRS): baca `docs/IDCloudHost/README.md`, `API-Docs-Reseller.md`,
+  `Webhooks.md`, dan `Managed-DNS.md`. Jangan commit API key (`rsl_live_*`), webhook HMAC secret, atau
+  token DNSCloud (`dcid_*`); IDCloudHost tidak memiliki sandbox terpisah, jadi selalu gunakan mock di
+  dev/test dan wajib pakai `Idempotency-Key` pada mutasi domain.
 - Repo ini publik: catatan ops produksi (IP, host, runbook deploy, skrip cleansing) tidak boleh di-commit.
 - Default target deploy pekerjaan adalah server DEV (skill `zyad-dev-deploy` di workspace induk); produksi
   hanya lewat skill `zyad-prod-deploy` dan hanya bila diminta eksplisit.

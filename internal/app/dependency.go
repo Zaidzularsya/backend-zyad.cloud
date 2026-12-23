@@ -12,6 +12,7 @@ import (
 	assethandler "zyad.cloud/internal/modules/asset/handler"
 	cataloghandler "zyad.cloud/internal/modules/catalog/handler"
 	crmhandler "zyad.cloud/internal/modules/crm/handler"
+	domainregistrarhandler "zyad.cloud/internal/modules/domainregistrar/handler"
 	financehandler "zyad.cloud/internal/modules/finance/handler"
 	"zyad.cloud/internal/modules/inbox"
 	landinghandler "zyad.cloud/internal/modules/landing/handler"
@@ -43,6 +44,7 @@ type Dependencies struct {
 	PermissionHandler                *permissionhandler.Handler
 	PlatformProductHandler           *producthandler.PlatformProductHandler
 	DokuWebhookHandler               *receivablehandler.DokuWebhookHandler
+	DomainRegistrarHandler           *domainregistrarhandler.Handler
 	OrganizationDomainHandler        *organizationhandler.DomainHandler
 	OrganizationDomainTLSHandler     *organizationhandler.DomainTLSHandler
 	OrganizationEntitlementHandler   *organizationhandler.EntitlementHandler
