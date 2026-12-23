@@ -188,9 +188,33 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (Result, error) 
 // has no deadline, so a server that never answers cannot block a worker.
 const smtpDefaultIOTimeout = 60 * time.Second
 
+// dialTCP mencoba IPv4 ("tcp4") lebih dulu untuk hostname agar query AAAA (IPv6) yang
+// lambat/timeout (mis. resolver WSL2 atau domain SMTP IPv4-only) tidak menggagalkan dial.
+// Bila host adalah literal IPv6 atau IPv4 gagal (mis. host IPv6-only), jatuh ke "tcp6".
+func dialTCP(ctx context.Context, dialer *net.Dialer, address string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+			return dialer.DialContext(ctx, "tcp6", address)
+		}
+	}
+	conn, err4 := dialer.DialContext(ctx, "tcp4", address)
+	if err4 == nil || ctx.Err() != nil {
+		return conn, err4
+	}
+	if errors.Is(err4, ErrHostNotAllowed) {
+		return nil, err4
+	}
+	conn6, err6 := dialer.DialContext(ctx, "tcp6", address)
+	if err6 == nil {
+		return conn6, nil
+	}
+	return nil, err4
+}
+
 func dialSMTP(ctx context.Context, cfg SMTPConfig, address string) (*smtp.Client, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: cfg.DialControl}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, err := dialTCP(ctx, dialer, address)
 	if err != nil {
 		return nil, fmt.Errorf("smtp dial: %w", err)
 	}
