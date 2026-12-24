@@ -21,7 +21,9 @@ type SubmissionService interface {
 	RetryCRMSync(ctx context.Context, scope coretenant.Scope, id string, isPlatformOrg bool) (domain.LandingSubmission, error)
 	GetSubmission(ctx context.Context, scope coretenant.Scope, id string) (domain.LandingSubmission, error)
 	ListSubmissions(ctx context.Context, scope coretenant.Scope, filter repository.SubmissionFilter) ([]domain.LandingSubmission, error)
+	CountSubmissions(ctx context.Context, scope coretenant.Scope, filter repository.SubmissionFilter) (int64, error)
 	UpdateSubmissionStatus(ctx context.Context, scope coretenant.Scope, id string, status domain.SubmissionStatus) (domain.LandingSubmission, error)
 	AddSubmissionNote(ctx context.Context, scope coretenant.Scope, id string, note string, createdBy string) error
+	ListSubmissionNotes(ctx context.Context, scope coretenant.Scope, submissionID string) ([]domain.LandingSubmissionNote, error)
 	DeleteSubmission(ctx context.Context, scope coretenant.Scope, id string) error
 }

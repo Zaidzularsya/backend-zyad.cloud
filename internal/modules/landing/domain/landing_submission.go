@@ -39,6 +39,25 @@ const (
 	CRMSyncFailed  CRMSyncStatus = "failed"
 )
 
+func (s CRMSyncStatus) IsValid() bool {
+	switch s {
+	case CRMSyncSkipped, CRMSyncCreated, CRMSyncMerged, CRMSyncFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+type LandingSubmissionNote struct {
+	ID             string    `json:"id"`
+	OrganizationID string    `json:"organization_id"`
+	SubmissionID   string    `json:"submission_id"`
+	Note           string    `json:"note"`
+	CreatedBy      string    `json:"created_by,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
 type LandingSubmission struct {
 	ID             string
 	OrganizationID string

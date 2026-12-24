@@ -74,6 +74,9 @@ func (s *syncSubmissionRepoStub) UpdateCRMSync(_ context.Context, _ coretenant.S
 	sub.CRMLeadID = p.LeadID
 	sub.CRMSyncStatus = p.Status
 	sub.CRMSyncError = p.Error
+	if p.SubmissionStatus != nil && sub.Status == domain.SubmissionStatusNew {
+		sub.Status = *p.SubmissionStatus
+	}
 	s.stored[id] = sub
 	return sub, nil
 }
@@ -186,6 +189,9 @@ func TestSubmitForm_PlatformCreatesLead(t *testing.T) {
 	if sub.CRMSyncStatus != domain.CRMSyncCreated || sub.CRMLeadID != "lead-1" {
 		t.Fatalf("returned submission = %+v", sub)
 	}
+	if sub.Status != domain.SubmissionStatusConverted {
+		t.Fatalf("status after CRM sync = %q, want %q", sub.Status, domain.SubmissionStatusConverted)
+	}
 }
 
 func TestSubmitForm_MergedResultIsRecorded(t *testing.T) {
@@ -198,6 +204,9 @@ func TestSubmitForm_MergedResultIsRecorded(t *testing.T) {
 	}
 	if sub.CRMSyncStatus != domain.CRMSyncMerged || sub.CRMLeadID != "lead-9" {
 		t.Fatalf("returned submission = %+v", sub)
+	}
+	if sub.Status != domain.SubmissionStatusConverted {
+		t.Fatalf("status after merged CRM sync = %q, want %q", sub.Status, domain.SubmissionStatusConverted)
 	}
 }
 
@@ -274,6 +283,9 @@ func TestSubmitForm_SinkErrorStillReturnsSubmission(t *testing.T) {
 	}
 	if len(f.subs.updates) != 1 || f.subs.updates[0].Status != domain.CRMSyncFailed || f.subs.updates[0].Error != "crm down" {
 		t.Fatalf("updates = %+v", f.subs.updates)
+	}
+	if sub.Status != domain.SubmissionStatusNew {
+		t.Fatalf("failed sync must keep status new, got %q", sub.Status)
 	}
 }
 
