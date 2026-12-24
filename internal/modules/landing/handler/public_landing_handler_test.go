@@ -279,9 +279,9 @@ func TestPublicLandingRenderHTMLSetsOrganizationType(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	sentinel := `<div data-zyad-slot="catalog-pricing"></div>`
-	for orgType, wantPlaceholder := range map[coretenant.OrganizationType]bool{
-		coretenant.OrganizationTypePlatform: true,
-		coretenant.OrganizationTypeCustomer: false,
+	for orgType, wantHref := range map[coretenant.OrganizationType]string{
+		coretenant.OrganizationTypePlatform: `href="/auth/register"`,
+		coretenant.OrganizationTypeCustomer: `href="#konsultasi"`,
 	} {
 		resolver := &publicResolverServiceStub{
 			resolvedPage: service.ResolvedPage{
@@ -297,8 +297,8 @@ func TestPublicLandingRenderHTMLSetsOrganizationType(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d body=%s", orgType, rec.Code, rec.Body.String())
 		}
-		if got := strings.Contains(rec.Body.String(), "zy-slot-catalog-pricing"); got != wantPlaceholder {
-			t.Fatalf("%s: placeholder present = %v, want %v\n%s", orgType, got, wantPlaceholder, rec.Body.String())
+		if !strings.Contains(rec.Body.String(), "zy-slot-catalog-pricing") || !strings.Contains(rec.Body.String(), wantHref) {
+			t.Fatalf("%s: expected catalog-pricing with %s\n%s", orgType, wantHref, rec.Body.String())
 		}
 	}
 }

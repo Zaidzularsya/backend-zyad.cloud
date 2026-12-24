@@ -339,20 +339,71 @@ func TestRenderGrapesDocumentCatalogPricingOnlyFirstSentinel(t *testing.T) {
 	}
 }
 
-func TestRenderGrapesDocumentCatalogPricingOnlyForPlatform(t *testing.T) {
-	for name, org := range map[string]string{"customer": "customer", "empty": ""} {
-		doc := RenderGrapesDocument(ResolvedPage{
-			Builder:          string(domain.PageBuilderGrapesJS),
-			OrganizationType: org,
-			HTML:             `<div data-zyad-slot="catalog-pricing"></div><p>x</p>`,
-		})
-		for _, bad := range []string{"zy-slot-catalog-pricing", "Lihat paket harga", "<h2>"} {
-			if strings.Contains(doc, bad) {
-				t.Fatalf("%s: unexpected %q for non-platform org:\n%s", name, bad, doc)
-			}
+func TestRenderGrapesDocumentCatalogPricingTenantAndEmptyOrg(t *testing.T) {
+	tenantDoc := RenderGrapesDocument(ResolvedPage{
+		Builder:          string(domain.PageBuilderGrapesJS),
+		OrganizationType: "customer",
+		HTML:             `<div data-zyad-slot="catalog-pricing" data-zyad-config='{"title":"Paket Internet"}'></div><p>x</p>`,
+	})
+	for _, want := range []string{"zy-slot-catalog-pricing", "Paket Internet", `href="#konsultasi"`} {
+		if !strings.Contains(tenantDoc, want) {
+			t.Fatalf("customer: missing %q in:\n%s", want, tenantDoc)
 		}
-		if !strings.Contains(doc, "<p>x</p>") {
-			t.Fatalf("%s: surrounding content lost:\n%s", name, doc)
+	}
+	if strings.Contains(tenantDoc, `href="/auth/register"`) {
+		t.Fatalf("customer SSR must not link to platform /auth/register:\n%s", tenantDoc)
+	}
+
+	emptyDoc := RenderGrapesDocument(ResolvedPage{
+		Builder:          string(domain.PageBuilderGrapesJS),
+		OrganizationType: "",
+		HTML:             `<div data-zyad-slot="catalog-pricing"></div><p>x</p>`,
+	})
+	for _, bad := range []string{"zy-slot-catalog-pricing", "Lihat paket harga", "<h2>"} {
+		if strings.Contains(emptyDoc, bad) {
+			t.Fatalf("empty org: unexpected %q:\n%s", bad, emptyDoc)
 		}
+	}
+	if !strings.Contains(emptyDoc, "<p>x</p>") {
+		t.Fatalf("empty org: surrounding content lost:\n%s", emptyDoc)
+	}
+}
+
+func TestRenderGrapesDocumentInjectsSiteThemeAndFooterTagline(t *testing.T) {
+	doc := RenderGrapesDocument(ResolvedPage{
+		Builder: string(domain.PageBuilderGrapesJS),
+		HTML:    `<div data-zyad-slot="tenant-footer"></div>`,
+		Branding: domain.LandingBranding{
+			CompanyName: "Klinik Sehat",
+			Tagline:     "Layanan kesehatan keluarga terpercaya.",
+			Colors: domain.BrandingColors{
+				Primary:   "#0f766e",
+				Accent:    "#14b8a6",
+				Secondary: "#132a27",
+				Text:      "red;}</style><script>alert(1)</script>",
+			},
+			Typography: domain.BrandingTypography{
+				HeadingFont: "Plus Jakarta Sans",
+			},
+			Shape: domain.BrandingShape{
+				ButtonRadius: "16px",
+			},
+		},
+	})
+	for _, want := range []string{
+		"--zy-primary:#0f766e",
+		"--zy-accent:#14b8a6",
+		"--zy-footer-bg:#132a27",
+		"--zy-ink:#0b1f3a",
+		"--zy-radius:16px",
+		"Plus Jakarta Sans",
+		`<p class="zyad-tenant-footer__desc">Layanan kesehatan keluarga terpercaya.</p>`,
+	} {
+		if !strings.Contains(doc, want) {
+			t.Fatalf("missing %q in SSR output:\n%s", want, doc)
+		}
+	}
+	if strings.Contains(doc, "<script>alert(1)</script>") {
+		t.Fatalf("injected script leaked through theme color")
 	}
 }

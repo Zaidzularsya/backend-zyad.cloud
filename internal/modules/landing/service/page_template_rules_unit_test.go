@@ -7,8 +7,8 @@ import (
 
 func TestLockPlatformOnly(t *testing.T) {
 	slot := `<div data-zyad-slot="catalog-pricing"></div>`
-	if !LockPlatformOnly(slot, false) {
-		t.Error("catalog-pricing slot must force platform_only")
+	if LockPlatformOnly(slot, false) {
+		t.Error("catalog-pricing slot must allow tenant templates when requested=false")
 	}
 	if LockPlatformOnly(`<p>x</p>`, false) {
 		t.Error("plain html with requested=false must stay false")

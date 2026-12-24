@@ -1,9 +1,9 @@
 {
   "slug": "klinik-foto",
-  "name": "Klinik Modern (Foto)",
-  "description": "Halaman klinik bergaya editorial dengan foto layanan kesehatan di Indonesia: layanan, tim medis, fasilitas, alur kunjungan, dan janji temu.",
+  "name": "Klinik & Layanan Kesehatan",
+  "description": "Tata letak editorial terang 55/45 dengan kartu jadwal, daftar layanan medis, tim dokter, alur kunjungan, dan form janji temu.",
   "category": "kesehatan",
   "sort_order": 1,
   "platform_only": false,
-  "version": 2
+  "version": 4
 }

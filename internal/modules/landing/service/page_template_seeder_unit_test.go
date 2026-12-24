@@ -95,6 +95,13 @@ type seederRepoStub struct {
 	lockCalls int
 }
 
+func (s *seederRepoStub) List(_ context.Context, _ repository.PageTemplateListFilter) ([]domain.PageTemplate, error) {
+	out := make([]domain.PageTemplate, 0, len(s.existing))
+	for _, t := range s.existing {
+		out = append(out, t)
+	}
+	return out, nil
+}
 func (s *seederRepoStub) FindBySlug(_ context.Context, slug string) (domain.PageTemplate, error) {
 	if t, ok := s.existing[slug]; ok {
 		return t, nil
@@ -147,7 +154,7 @@ func TestSeedPageTemplates_SameVersionWritesNothing(t *testing.T) {
 	repo := &seederRepoStub{existing: map[string]domain.PageTemplate{}}
 	for _, s := range seeds {
 		v := s.Version
-		repo.existing[s.Slug] = domain.PageTemplate{ID: s.Slug, Source: domain.PageTemplateSourceSeed, SeedVersion: &v}
+		repo.existing[s.Slug] = domain.PageTemplate{ID: s.Slug, Slug: s.Slug, Source: domain.PageTemplateSourceSeed, SeedVersion: &v}
 	}
 	if err := SeedPageTemplates(context.Background(), repo, seeds, discardLogger()); err != nil {
 		t.Fatal(err)
@@ -182,6 +189,26 @@ func TestSeedPageTemplates_UpdateKeepsStatus(t *testing.T) {
 	}
 	if u.SeedModified != nil {
 		t.Error("seeder must not touch seed_modified")
+	}
+}
+
+func TestSeedPageTemplates_ArchivesRetiredUnmodifiedSeeds(t *testing.T) {
+	seeds := realSeeds(t)
+	v := 1
+	repo := &seederRepoStub{existing: map[string]domain.PageTemplate{
+		"old-retired":  {ID: "r1", Slug: "old-retired", Source: domain.PageTemplateSourceSeed, SeedVersion: &v, Status: domain.PageTemplateStatusPublished},
+		"old-modified": {ID: "r2", Slug: "old-modified", Source: domain.PageTemplateSourceSeed, SeedVersion: &v, SeedModified: true, Status: domain.PageTemplateStatusPublished},
+		"custom-admin": {ID: "r3", Slug: "custom-admin", Source: domain.PageTemplateSourceAdmin, Status: domain.PageTemplateStatusPublished},
+	}}
+	for _, s := range seeds {
+		ver := s.Version
+		repo.existing[s.Slug] = domain.PageTemplate{ID: s.Slug, Slug: s.Slug, Source: domain.PageTemplateSourceSeed, SeedVersion: &ver, Status: domain.PageTemplateStatusPublished}
+	}
+	if err := SeedPageTemplates(context.Background(), repo, seeds, discardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.updates) != 1 || repo.updates[0].Status == nil || *repo.updates[0].Status != domain.PageTemplateStatusArchived {
+		t.Fatalf("expected exactly 1 retired seed archived, got %+v", repo.updates)
 	}
 }
 

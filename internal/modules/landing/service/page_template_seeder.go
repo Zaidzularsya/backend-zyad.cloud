@@ -37,17 +37,43 @@ func decideSeedAction(existing *domain.PageTemplate, s templates.Seed) seedActio
 
 // SeedPageTemplates memasukkan file seed ke DB secara idempoten. Seluruh run
 // berada dalam advisory lock supaya beberapa instance yang start bersamaan
-// tidak saling menimpa. Error per-seed dicatat; hanya kegagalan lock yang
-// dikembalikan.
+// tidak saling menimpa. Seed lama yang sudah dihapus dari binary (dan belum
+// dimodifikasi admin) otomatis diarsipkan agar tidak memenuhi galeri template.
+// Error per-seed dicatat; hanya kegagalan lock yang dikembalikan.
 func SeedPageTemplates(ctx context.Context, repo repository.PlatformPageTemplateRepository, seeds []templates.Seed, log *slog.Logger) error {
 	return repo.WithSeedLock(ctx, func(ctx context.Context) error {
+		activeSlugs := make(map[string]bool, len(seeds))
 		for _, s := range seeds {
+			activeSlugs[s.Slug] = true
 			if err := seedOne(ctx, repo, s, log); err != nil {
 				log.Error("seed page template gagal", "slug", s.Slug, "error", err)
 			}
 		}
+		if err := archiveRetiredSeeds(ctx, repo, activeSlugs, log); err != nil {
+			log.Error("arsip seed template usang gagal", "error", err)
+		}
 		return nil
 	})
+}
+
+func archiveRetiredSeeds(ctx context.Context, repo repository.PlatformPageTemplateRepository, activeSlugs map[string]bool, log *slog.Logger) error {
+	existing, err := repo.List(ctx, repository.PageTemplateListFilter{IncludePlatformOnly: true})
+	if err != nil {
+		return err
+	}
+	archived := domain.PageTemplateStatusArchived
+	for _, row := range existing {
+		if row.Slug == "" || row.Source != domain.PageTemplateSourceSeed || row.SeedModified || row.Status == archived {
+			continue
+		}
+		if activeSlugs[row.Slug] {
+			continue
+		}
+		if _, err := repo.Update(ctx, row.ID, repository.UpdatePageTemplateParams{Status: &archived}); err != nil {
+			log.Error("gagal mengarsipkan seed template usang", "slug", row.Slug, "error", err)
+		}
+	}
+	return nil
 }
 
 func seedOne(ctx context.Context, repo repository.PlatformPageTemplateRepository, s templates.Seed, log *slog.Logger) error {
