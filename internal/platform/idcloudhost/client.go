@@ -41,6 +41,84 @@ func NewHTTPClient(cfg Config) *HTTPClient {
 	}
 }
 
+func (c *HTTPClient) ListPublicTLDs(ctx context.Context) ([]PublicTLD, error) {
+	var resp struct {
+		Data []PublicTLD `json:"data"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/public/tlds", "", nil, &resp)
+	return resp.Data, err
+}
+
+func (c *HTTPClient) ListDocTypes(ctx context.Context) ([]DocType, error) {
+	var resp struct {
+		Data []DocType `json:"data"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/doc-types", "", nil, &resp)
+	return resp.Data, err
+}
+
+func (c *HTTPClient) RequestDocumentUploadURL(ctx context.Context, req DocumentUploadURLRequest) (DocumentUploadURLResponse, error) {
+	var resp struct {
+		Data DocumentUploadURLResponse `json:"data"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/documents/upload-url", "", req, &resp)
+	return resp.Data, err
+}
+
+func (c *HTTPClient) UploadDocumentToPresignedURL(ctx context.Context, uploadURL string, headers map[string]string, contentType string, data []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimSpace(uploadURL), bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("build presigned upload request: %w", err)
+	}
+	req.ContentLength = int64(len(data))
+	if strings.TrimSpace(contentType) != "" {
+		req.Header.Set("Content-Type", strings.TrimSpace(contentType))
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("upload to presigned url: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return &APIError{
+			StatusCode: resp.StatusCode,
+			Code:       "s3_upload_failed",
+			Message:    strings.TrimSpace(string(bodyBytes)),
+		}
+	}
+	return nil
+}
+
+func (c *HTTPClient) ConfirmDocumentUpload(ctx context.Context, req ConfirmDocumentRequest) (DocumentRecord, error) {
+	var resp struct {
+		Data DocumentRecord `json:"data"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/documents", "", req, &resp)
+	return resp.Data, err
+}
+
+func (c *HTTPClient) ListDocuments(ctx context.Context, domainName string) ([]DocumentRecord, error) {
+	q := url.Values{}
+	if dn := strings.ToLower(strings.TrimSpace(domainName)); dn != "" {
+		q.Set("domain_name", dn)
+	}
+	path := "/documents"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var resp struct {
+		Data []DocumentRecord `json:"data"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, path, "", nil, &resp)
+	return resp.Data, err
+}
+
 func (c *HTTPClient) CheckAvailability(ctx context.Context, names []string) ([]AvailabilityResult, error) {
 	var resp struct {
 		Data struct {

@@ -8,38 +8,48 @@ type CheckDomainsRequest struct {
 	TLDs  []string `json:"tlds"`
 }
 
+type DocTypeItem struct {
+	Code        string   `json:"code"`
+	Label       string   `json:"label"`
+	Category    string   `json:"category"`
+	RequiredFor []string `json:"required_for"`
+	MaxSizeMB   int      `json:"max_size_mb"`
+}
+
 type DomainCheckItem struct {
-	Domain          string `json:"domain"`
-	TLD             string `json:"tld"`
-	Available       bool   `json:"available"`
-	Purchasable     bool   `json:"purchasable"`
-	IsPremium       bool   `json:"is_premium"`
-	RequiresDocs    bool   `json:"requires_documents"`
-	Reason          string `json:"reason,omitempty"`
-	Description     string `json:"description,omitempty"`
-	SellPriceIDR    int64  `json:"sell_price_idr,omitempty"`
-	Currency        string `json:"currency"`
-	MinYears        int    `json:"min_years"`
-	MaxYears        int    `json:"max_years"`
-	CostSubtotalIDR int64  `json:"-"`
-	CostTaxIDR      int64  `json:"-"`
+	Domain           string        `json:"domain"`
+	TLD              string        `json:"tld"`
+	Available        bool          `json:"available"`
+	Purchasable      bool          `json:"purchasable"`
+	IsPremium        bool          `json:"is_premium"`
+	RequiresDocs     bool          `json:"requires_documents"`
+	RequiredDocTypes []DocTypeItem `json:"required_doc_types,omitempty"`
+	Reason           string        `json:"reason,omitempty"`
+	Description      string        `json:"description,omitempty"`
+	SellPriceIDR     int64         `json:"sell_price_idr,omitempty"`
+	Currency         string        `json:"currency"`
+	MinYears         int           `json:"min_years"`
+	MaxYears         int           `json:"max_years"`
+	CostSubtotalIDR  int64         `json:"-"`
+	CostTaxIDR       int64         `json:"-"`
 }
 
 type TLDItem struct {
-	TLD                   string     `json:"tld"`
-	Enabled               bool       `json:"enabled"`
-	RequiresDocuments     bool       `json:"requires_documents"`
-	MinSLDLength          int        `json:"min_sld_length"`
-	MinYears              int        `json:"min_years"`
-	MaxYears              int        `json:"max_years"`
-	MarkupType            string     `json:"markup_type,omitempty"`
-	MarkupValue           int64      `json:"markup_value,omitempty"`
-	RoundingUnit          int64      `json:"rounding_unit,omitempty"`
-	CachedRegisterCostIDR *int64     `json:"cached_register_cost_idr,omitempty"`
-	CachedRenewCostIDR    *int64     `json:"cached_renew_cost_idr,omitempty"`
-	EstimatedSellPriceIDR *int64     `json:"estimated_sell_price_idr,omitempty"`
-	CostSyncedAt          *time.Time `json:"cost_synced_at,omitempty"`
-	DisplayOrder          int        `json:"display_order"`
+	TLD                   string        `json:"tld"`
+	Enabled               bool          `json:"enabled"`
+	RequiresDocuments     bool          `json:"requires_documents"`
+	RequiredDocTypes      []DocTypeItem `json:"required_doc_types,omitempty"`
+	MinSLDLength          int           `json:"min_sld_length"`
+	MinYears              int           `json:"min_years"`
+	MaxYears              int           `json:"max_years"`
+	MarkupType            string        `json:"markup_type,omitempty"`
+	MarkupValue           int64         `json:"markup_value,omitempty"`
+	RoundingUnit          int64         `json:"rounding_unit,omitempty"`
+	CachedRegisterCostIDR *int64        `json:"cached_register_cost_idr,omitempty"`
+	CachedRenewCostIDR    *int64        `json:"cached_renew_cost_idr,omitempty"`
+	EstimatedSellPriceIDR *int64        `json:"estimated_sell_price_idr,omitempty"`
+	CostSyncedAt          *time.Time    `json:"cost_synced_at,omitempty"`
+	DisplayOrder          int           `json:"display_order"`
 }
 
 type UpsertRegistrantProfileRequest struct {
@@ -141,6 +151,32 @@ type AuthCodeResponse struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
+type KYCDocumentResponse struct {
+	ID                 string     `json:"id"`
+	RegistrationID     string     `json:"registration_id"`
+	DomainName         string     `json:"domain_name"`
+	DocType            string     `json:"doc_type"`
+	DocLabel           string     `json:"doc_label"`
+	Filename           string     `json:"filename"`
+	ContentType        string     `json:"content_type"`
+	SizeBytes          int64      `json:"size_bytes"`
+	ProviderDocumentID string     `json:"provider_document_id,omitempty"`
+	Status             string     `json:"status"`
+	RejectReason       string     `json:"reject_reason,omitempty"`
+	ReviewedAt         *time.Time `json:"reviewed_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+type RegistrationDocumentsResponse struct {
+	RegistrationID   string                `json:"registration_id"`
+	DomainName       string                `json:"domain_name"`
+	TLD              string                `json:"tld"`
+	Status           string                `json:"status"`
+	RequiredDocTypes []DocTypeItem         `json:"required_doc_types"`
+	Documents        []KYCDocumentResponse `json:"documents"`
+}
+
 type PlatformOverviewResponse struct {
 	Driver                   string `json:"driver"`
 	DNSDriver                string `json:"dns_driver"`
@@ -153,6 +189,7 @@ type PlatformOverviewResponse struct {
 	AwaitingBalanceCount     int64  `json:"awaiting_balance_count"`
 	ProvisioningFailedCount  int64  `json:"provisioning_failed_count"`
 	PendingPaymentCount      int64  `json:"pending_payment_count"`
+	PendingDocsCount         int64  `json:"pending_docs_count"`
 	ActiveRegistrationsCount int64  `json:"active_registrations_count"`
 	ExpiringSoonCount        int64  `json:"expiring_soon_count"`
 }
@@ -173,4 +210,14 @@ type PlatformOrderListQuery struct {
 	Search  string `form:"search"`
 	Page    int    `form:"page"`
 	PerPage int    `form:"per_page"`
+}
+
+type TenantCancelOrderRequest struct {
+	Reason string `json:"reason" binding:"max=300"`
+}
+
+type PlatformCancelOrderRequest struct {
+	Reason          string `json:"reason" binding:"required,min=3,max=300"`
+	RefundMethod    string `json:"refund_method" binding:"omitempty,oneof=settlement_balance manual_transfer"`
+	RefundReference string `json:"refund_reference" binding:"max=120"`
 }

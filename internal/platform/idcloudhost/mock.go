@@ -15,8 +15,10 @@ type MockClient struct {
 	mu           sync.Mutex
 	balance      int64
 	orderSeq     int64
+	docSeq       int64
 	contacts     map[string]ContactResponse
 	domains      map[string]DomainDetail
+	documents    map[string]DocumentRecord
 	idempotency  map[string]RegisterDomainResponse
 	renewIdem    map[string]RenewDomainResponse
 	basePrices   map[string]int64
@@ -29,19 +31,28 @@ func NewMockClient(initialBalanceIDR int64) *MockClient {
 		balance:     initialBalanceIDR,
 		contacts:    make(map[string]ContactResponse),
 		domains:     make(map[string]DomainDetail),
+		documents:   make(map[string]DocumentRecord),
 		idempotency: make(map[string]RegisterDomainResponse),
 		renewIdem:   make(map[string]RenewDomainResponse),
 		basePrices: map[string]int64{
-			".com":    185000,
-			".net":    210000,
-			".id":     200000,
-			".my.id":  20000,
-			".biz.id": 50000,
-			".cloud":  160000,
-			".online": 120000,
-			".co.id":  280000,
-			".or.id":  46000,
-			".sch.id": 46000,
+			".com":       215000,
+			".net":       260000,
+			".id":        200000,
+			".my.id":     25000,
+			".biz.id":    55000,
+			".web.id":    55000,
+			".ai.id":     100000,
+			".xyz":       180000,
+			".best":      180000,
+			".beauty":    180000,
+			".fans":      200000,
+			".jp.net":    200000,
+			".co.id":     280000,
+			".or.id":     55000,
+			".sch.id":    55000,
+			".ac.id":     55000,
+			".ponpes.id": 55000,
+			".net.id":    100000,
 		},
 		taxPct: 11.0,
 		now:    func() time.Time { return time.Now().UTC() },
@@ -52,6 +63,96 @@ func (m *MockClient) SetBalance(amount int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.balance = amount
+}
+
+func (m *MockClient) ListPublicTLDs(_ context.Context) ([]PublicTLD, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]PublicTLD, 0, len(m.basePrices))
+	for tld, price := range m.basePrices {
+		cat := "gtld"
+		if strings.HasSuffix(tld, ".id") {
+			cat = "id-cctld"
+		}
+		out = append(out, PublicTLD{
+			TLD:            tld,
+			Registry:       mockRegistry(tld),
+			Category:       cat,
+			RegisterPrice:  price,
+			RenewPrice:     price,
+			Currency:       "IDR",
+			MinPeriodYears: 1,
+			MaxPeriodYears: 5,
+		})
+	}
+	return out, nil
+}
+
+func (m *MockClient) ListDocTypes(_ context.Context) ([]DocType, error) {
+	return []DocType{
+		{Code: "IDENTITAS_REGISTRANT", Label: "Identitas Registrant", Category: "identity", AppliesTo: "registrant", RequiredFor: []string{".co.id", ".ac.id", ".sch.id", ".or.id"}, MaxSizeMB: 10},
+		{Code: "NIB_CO_ID", Label: "NIB .CO.ID", Category: "legal", AppliesTo: "registrant", RequiredFor: []string{".co.id"}, MaxSizeMB: 10},
+		{Code: "SK_OR_ID", Label: "SK Organisasi", Category: "legal", AppliesTo: "registrant", RequiredFor: []string{".or.id"}, MaxSizeMB: 10},
+		{Code: "NPSN", Label: "Surat Keterangan Sekolah", Category: "endorsement", AppliesTo: "registrant", RequiredFor: []string{".sch.id"}, MaxSizeMB: 10},
+		{Code: "SK_AC_ID", Label: "SK Akreditasi Universitas", Category: "endorsement", AppliesTo: "registrant", RequiredFor: []string{".ac.id"}, MaxSizeMB: 10},
+	}, nil
+}
+
+func (m *MockClient) RequestDocumentUploadURL(_ context.Context, req DocumentUploadURLRequest) (DocumentUploadURLResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.docSeq++
+	key := fmt.Sprintf("MOCK-RSL/doc-%d-%s", m.docSeq, req.Filename)
+	exp := m.now().Add(15 * time.Minute)
+	return DocumentUploadURLResponse{
+		Key:       key,
+		UploadURL: "https://mock-s3.local/" + key,
+		Headers:   map[string]string{"Content-Type": req.ContentType},
+		ExpiresAt: &exp,
+	}, nil
+}
+
+func (m *MockClient) UploadDocumentToPresignedURL(_ context.Context, _ string, _ map[string]string, _ string, data []byte) error {
+	if len(data) == 0 {
+		return &APIError{StatusCode: 400, Code: "empty_file", Message: "file content is empty"}
+	}
+	return nil
+}
+
+func (m *MockClient) ConfirmDocumentUpload(_ context.Context, req ConfirmDocumentRequest) (DocumentRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.docSeq++
+	now := m.now()
+	id := fmt.Sprintf("mock-doc-%04d", m.docSeq)
+	rec := DocumentRecord{
+		ID:           id,
+		DocType:      req.DocType,
+		Filename:     req.Filename,
+		SizeBytes:    req.SizeBytes,
+		ContentType:  req.ContentType,
+		DomainName:   strings.ToLower(strings.TrimSpace(req.DomainName)),
+		Status:       "pending_verification",
+		AVScanStatus: "clean",
+		CreatedAt:    &now,
+		UpdatedAt:    &now,
+	}
+	m.documents[id] = rec
+	return rec, nil
+}
+
+func (m *MockClient) ListDocuments(_ context.Context, domainName string) ([]DocumentRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	filter := strings.ToLower(strings.TrimSpace(domainName))
+	var out []DocumentRecord
+	for _, doc := range m.documents {
+		if filter != "" && doc.DomainName != filter {
+			continue
+		}
+		out = append(out, doc)
+	}
+	return out, nil
 }
 
 func (m *MockClient) CheckAvailability(_ context.Context, names []string) ([]AvailabilityResult, error) {
@@ -245,10 +346,16 @@ func (m *MockClient) RegisterDomain(_ context.Context, idempotencyKey string, re
 		ExpiresAt:          &exp,
 	}
 
+	regStatus := "active"
+	switch tld {
+	case ".co.id", ".or.id", ".sch.id", ".ac.id":
+		regStatus = "pending_docs"
+	}
+
 	resp := RegisterDomainResponse{
 		OrderID:      orderID,
 		Domain:       name,
-		Status:       "active",
+		Status:       regStatus,
 		ExpiresAt:    exp,
 		Charged:      grandTotal,
 		BalanceAfter: m.balance,
@@ -395,9 +502,12 @@ func splitDomain(name string) (sld string, tld string, ok bool) {
 	// Two-level Indonesian ccTLDs
 	if len(parts) == 3 && parts[2] == "id" {
 		switch parts[1] {
-		case "my", "biz", "co", "or", "sch", "ac", "web", "net":
+		case "my", "biz", "co", "or", "sch", "ac", "web", "net", "ai", "ponpes":
 			return parts[0], "." + parts[1] + "." + parts[2], parts[0] != ""
 		}
+	}
+	if len(parts) == 3 && parts[1] == "jp" && parts[2] == "net" {
+		return parts[0], ".jp.net", parts[0] != ""
 	}
 	if len(parts) == 2 {
 		return parts[0], "." + parts[1], parts[0] != ""

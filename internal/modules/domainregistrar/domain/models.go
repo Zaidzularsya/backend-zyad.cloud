@@ -183,6 +183,37 @@ type WebhookEvent struct {
 	ReceivedAt     time.Time
 }
 
+type KYCDocumentStatus string
+
+const (
+	KYCDocPendingVerification KYCDocumentStatus = "pending_verification"
+	KYCDocRequestInfo         KYCDocumentStatus = "request_info"
+	KYCDocApproved            KYCDocumentStatus = "approved"
+	KYCDocRejected            KYCDocumentStatus = "rejected"
+	KYCDocSuperseded          KYCDocumentStatus = "superseded"
+)
+
+type KYCDocument struct {
+	ID                 string
+	OrganizationID     string
+	RegistrationID     string
+	OrderID            *string
+	DomainName         string
+	DocType            string
+	DocLabel           string
+	Filename           string
+	ContentType        string
+	SizeBytes          int64
+	ProviderDocumentID string
+	ProviderObjectKey  string
+	Status             KYCDocumentStatus
+	RejectReason       string
+	UploadedBy         *string
+	ReviewedAt         *time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
 var sldPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // ParseDomainName normalizes a domain string and extracts its SLD and TLD

@@ -10,6 +10,12 @@ const DefaultBaseURL = "https://api.srs.idch.co.id/v1"
 
 // Client defines the subset of IDCloudHost Reseller SRS REST API v1 used by Zyad Cloud.
 type Client interface {
+	ListPublicTLDs(ctx context.Context) ([]PublicTLD, error)
+	ListDocTypes(ctx context.Context) ([]DocType, error)
+	RequestDocumentUploadURL(ctx context.Context, req DocumentUploadURLRequest) (DocumentUploadURLResponse, error)
+	UploadDocumentToPresignedURL(ctx context.Context, uploadURL string, headers map[string]string, contentType string, data []byte) error
+	ConfirmDocumentUpload(ctx context.Context, req ConfirmDocumentRequest) (DocumentRecord, error)
+	ListDocuments(ctx context.Context, domainName string) ([]DocumentRecord, error)
 	CheckAvailability(ctx context.Context, names []string) ([]AvailabilityResult, error)
 	GetPricingQuote(ctx context.Context, domain string, years int, action string) (PricingQuote, error)
 	CreateContact(ctx context.Context, req CreateContactRequest) (ContactResponse, error)
@@ -182,4 +188,66 @@ type AccountBalance struct {
 	Balance   int64 `json:"balance"`
 	Available int64 `json:"available"`
 	Held      int64 `json:"held"`
+}
+
+type PublicTLD struct {
+	TLD            string `json:"tld"`
+	Registry       string `json:"registry"`
+	Category       string `json:"category"`
+	RegisterPrice  int64  `json:"register_price"`
+	RenewPrice     int64  `json:"renew_price"`
+	TransferPrice  int64  `json:"transfer_price"`
+	RestorePrice   int64  `json:"restore_price"`
+	Currency       string `json:"currency"`
+	MinPeriodYears int    `json:"min_period_years"`
+	MaxPeriodYears int    `json:"max_period_years"`
+	IsPremium      bool   `json:"is_premium"`
+}
+
+type DocType struct {
+	Code        string   `json:"code"`
+	Label       string   `json:"label"`
+	Category    string   `json:"category"`
+	AppliesTo   string   `json:"applies_to"`
+	RequiredFor []string `json:"required_for"`
+	MaxSizeMB   int      `json:"max_size_mb"`
+}
+
+type DocumentUploadURLRequest struct {
+	DocType     string `json:"doc_type"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+}
+
+type DocumentUploadURLResponse struct {
+	Key       string            `json:"key"`
+	UploadURL string            `json:"upload_url"`
+	Headers   map[string]string `json:"headers"`
+	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
+}
+
+type ConfirmDocumentRequest struct {
+	Key                string `json:"key"`
+	DocType            string `json:"doc_type"`
+	Filename           string `json:"filename"`
+	SizeBytes          int64  `json:"size_bytes"`
+	ContentType        string `json:"content_type"`
+	DomainName         string `json:"domain_name,omitempty"`
+	OrderID            string `json:"order_id,omitempty"`
+	RegistrantHandleID string `json:"registrant_handle_id,omitempty"`
+}
+
+type DocumentRecord struct {
+	ID           string     `json:"id"`
+	DocType      string     `json:"doc_type"`
+	Filename     string     `json:"filename"`
+	SizeBytes    int64      `json:"size_bytes"`
+	ContentType  string     `json:"content_type"`
+	DomainName   string     `json:"domain_name"`
+	Status       string     `json:"status"`
+	RejectReason string     `json:"reject_reason"`
+	AVScanStatus string     `json:"av_scan_status"`
+	CreatedAt    *time.Time `json:"created_at,omitempty"`
+	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
 }

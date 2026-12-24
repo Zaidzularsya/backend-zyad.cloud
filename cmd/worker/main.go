@@ -250,6 +250,13 @@ func main() {
 				log.Info("domain registrar provisioning batch completed", "processed", n)
 			}
 		})
+		go runEvery(ctx, 6*time.Hour, func() {
+			if n, err := domainRegistrar.PlatformSyncTLDCosts(ctx); err != nil {
+				log.Warn("domain registrar TLD catalog sync failed", "error", err)
+			} else {
+				log.Info("domain registrar TLD catalog synced", "synced_tlds", n)
+			}
+		})
 	}
 
 	interval := time.Duration(cfg.Notification.WorkerIntervalSeconds) * time.Second

@@ -35,6 +35,7 @@ type PlatformCounts struct {
 	AwaitingBalance     int64
 	ProvisioningFailed  int64
 	PendingPayment      int64
+	PendingDocs         int64
 	ActiveRegistrations int64
 	ExpiringSoon        int64
 }
@@ -43,6 +44,8 @@ type Repository interface {
 	// TLD catalog (global)
 	ListTLDs(ctx context.Context, enabledOnly bool) ([]domain.TLDConfig, error)
 	FindTLD(ctx context.Context, tld string) (domain.TLDConfig, error)
+	UpsertDiscoveredTLD(ctx context.Context, cfg domain.TLDConfig) error
+	DisableUnsupportedTLDs(ctx context.Context, supportedTLDs []string) error
 	UpdateTLD(ctx context.Context, cfg domain.TLDConfig) (domain.TLDConfig, error)
 	UpdateTLDCachedCosts(ctx context.Context, tld string, registerCost, renewCost *int64, syncedAt time.Time) error
 
@@ -67,15 +70,25 @@ type Repository interface {
 	FindOrderByOrg(ctx context.Context, orgID, orderID string) (domain.DomainOrder, error)
 	FindOrderByID(ctx context.Context, orderID string) (domain.DomainOrder, error)
 	FindOrderByInvoiceID(ctx context.Context, invoiceID string) (domain.DomainOrder, error)
+	FindLatestRegisterOrderByDomain(ctx context.Context, orgID, domainName string) (domain.DomainOrder, error)
+	UpdatePendingDocsOrderStatusByDomain(ctx context.Context, domainName string, status domain.OrderStatus, lastErr string) error
 	MarkOrderPaid(ctx context.Context, orderID string, paidAt time.Time) (domain.DomainOrder, bool, error)
 	ClaimOrderForProvisioning(ctx context.Context, orderID string) (domain.DomainOrder, bool, error)
 	ListProvisionableOrderIDs(ctx context.Context, limit int) ([]string, error)
 	ListAwaitingBalanceOrderIDs(ctx context.Context, limit int) ([]string, error)
 	UpdateOrderOutcome(ctx context.Context, orderID string, status domain.OrderStatus, regID *string, providerOrderID string, chargedIDR int64, lastErr string, nextRetry *time.Time) error
+	CancelOrderAtomic(ctx context.Context, orderID string, allowedStatuses []domain.OrderStatus, newStatus domain.OrderStatus, note string) (domain.DomainOrder, bool, error)
 
 	// Platform admin queries
 	PlatformCounts(ctx context.Context) (PlatformCounts, error)
 	PlatformListOrders(ctx context.Context, filter PlatformOrderFilter) ([]PlatformOrderRow, int64, error)
+
+	// KYC documents (non-RLS; tenant queries filter organization_id explicitly)
+	ListKYCDocumentsByRegistration(ctx context.Context, orgID, registrationID string) ([]domain.KYCDocument, error)
+	CreateKYCDocument(ctx context.Context, doc domain.KYCDocument) (domain.KYCDocument, error)
+	SupersedePendingKYCDocuments(ctx context.Context, orgID, registrationID, docType string) error
+	UpdateKYCDocumentStatusByProviderID(ctx context.Context, providerDocID string, status domain.KYCDocumentStatus, reason string, reviewedAt *time.Time) (bool, error)
+	UpdateKYCDocumentStatusByDomainAndType(ctx context.Context, domainName, docType string, status domain.KYCDocumentStatus, reason string, reviewedAt *time.Time) error
 
 	// Webhook deduplication & audit
 	InsertWebhookEventIfNew(ctx context.Context, ev domain.WebhookEvent) (inserted bool, err error)
@@ -158,6 +171,49 @@ func (r *PostgresRepository) FindTLD(ctx context.Context, tld string) (domain.TL
 		return domain.TLDConfig{}, ErrNotFound
 	}
 	return c, err
+}
+
+func (r *PostgresRepository) UpsertDiscoveredTLD(ctx context.Context, cfg domain.TLDConfig) error {
+	tld := domain.NormalizeTLD(cfg.TLD)
+	if tld == "" {
+		return nil
+	}
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO domain_tld_configs (
+			tld, enabled, requires_documents, min_sld_length, min_years, max_years,
+			markup_type, markup_value, rounding_unit, display_order
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (tld) DO UPDATE SET
+			requires_documents = EXCLUDED.requires_documents,
+			min_years = EXCLUDED.min_years,
+			max_years = EXCLUDED.max_years,
+			updated_at = now()
+	`, tld, cfg.Enabled, cfg.RequiresDocuments, cfg.MinSLDLength, cfg.MinYears, cfg.MaxYears,
+		cfg.MarkupType, cfg.MarkupValue, cfg.RoundingUnit, cfg.DisplayOrder,
+	)
+	return err
+}
+
+func (r *PostgresRepository) DisableUnsupportedTLDs(ctx context.Context, supportedTLDs []string) error {
+	if len(supportedTLDs) == 0 {
+		return nil
+	}
+	normalized := make([]string, 0, len(supportedTLDs))
+	for _, t := range supportedTLDs {
+		if n := domain.NormalizeTLD(t); n != "" {
+			normalized = append(normalized, n)
+		}
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	_, err := r.db.Exec(ctx, `
+		UPDATE domain_tld_configs
+		SET enabled = false, updated_at = now()
+		WHERE NOT (tld = ANY($1)) AND enabled = true
+	`, normalized)
+	return err
 }
 
 func (r *PostgresRepository) UpdateTLD(ctx context.Context, cfg domain.TLDConfig) (domain.TLDConfig, error) {
@@ -593,6 +649,31 @@ func (r *PostgresRepository) FindOrderByInvoiceID(ctx context.Context, invoiceID
 	return o, err
 }
 
+func (r *PostgresRepository) FindLatestRegisterOrderByDomain(ctx context.Context, orgID, domainName string) (domain.DomainOrder, error) {
+	o, err := scanOrder(r.db.QueryRow(ctx, `
+		SELECT `+orderSelectCols+`
+		FROM domain_orders
+		WHERE organization_id = $1 AND lower(domain_name) = lower($2) AND action = 'register'
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, orgID, strings.TrimSpace(domainName)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.DomainOrder{}, ErrNotFound
+	}
+	return o, err
+}
+
+func (r *PostgresRepository) UpdatePendingDocsOrderStatusByDomain(ctx context.Context, domainName string, status domain.OrderStatus, lastErr string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE domain_orders
+		SET status = $2,
+		    last_error = CASE WHEN $3 <> '' THEN $3 ELSE last_error END,
+		    updated_at = now()
+		WHERE lower(domain_name) = lower($1) AND status = 'pending_docs'
+	`, strings.TrimSpace(domainName), string(status), lastErr)
+	return err
+}
+
 func (r *PostgresRepository) MarkOrderPaid(ctx context.Context, orderID string, paidAt time.Time) (domain.DomainOrder, bool, error) {
 	o, err := scanOrder(r.db.QueryRow(ctx, `
 		UPDATE domain_orders
@@ -704,6 +785,35 @@ func (r *PostgresRepository) UpdateOrderOutcome(
 	return err
 }
 
+func (r *PostgresRepository) CancelOrderAtomic(
+	ctx context.Context,
+	orderID string,
+	allowedStatuses []domain.OrderStatus,
+	newStatus domain.OrderStatus,
+	note string,
+) (domain.DomainOrder, bool, error) {
+	allowed := make([]string, 0, len(allowedStatuses))
+	for _, st := range allowedStatuses {
+		allowed = append(allowed, string(st))
+	}
+	o, err := scanOrder(r.db.QueryRow(ctx, `
+		UPDATE domain_orders
+		SET status = $3,
+		    last_error = $4,
+		    next_retry_at = NULL,
+		    updated_at = now()
+		WHERE id = $1
+		  AND status = ANY($2)
+		  AND provider_order_id = ''
+		RETURNING `+orderSelectCols,
+		orderID, allowed, string(newStatus), strings.TrimSpace(note),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.DomainOrder{}, false, nil
+	}
+	return o, err == nil, err
+}
+
 func (r *PostgresRepository) PlatformCounts(ctx context.Context) (PlatformCounts, error) {
 	var c PlatformCounts
 	err := r.db.QueryRow(ctx, `
@@ -711,9 +821,10 @@ func (r *PostgresRepository) PlatformCounts(ctx context.Context) (PlatformCounts
 			(SELECT count(*) FROM domain_orders WHERE status = 'awaiting_balance'),
 			(SELECT count(*) FROM domain_orders WHERE status = 'provisioning_failed'),
 			(SELECT count(*) FROM domain_orders WHERE status = 'pending_payment'),
+			(SELECT count(*) FROM domain_registrations WHERE deleted_at IS NULL AND status = 'pending_docs'),
 			(SELECT count(*) FROM domain_registrations WHERE deleted_at IS NULL AND status IN ('active', 'expiring_soon')),
 			(SELECT count(*) FROM domain_registrations WHERE deleted_at IS NULL AND status IN ('active', 'expiring_soon') AND expires_at IS NOT NULL AND expires_at <= now() + interval '30 days')
-	`).Scan(&c.AwaitingBalance, &c.ProvisioningFailed, &c.PendingPayment, &c.ActiveRegistrations, &c.ExpiringSoon)
+	`).Scan(&c.AwaitingBalance, &c.ProvisioningFailed, &c.PendingPayment, &c.PendingDocs, &c.ActiveRegistrations, &c.ExpiringSoon)
 	return c, err
 }
 
@@ -802,6 +913,119 @@ func (r *PostgresRepository) PlatformListOrders(ctx context.Context, filter Plat
 		items = append(items, row)
 	}
 	return items, total, rows.Err()
+}
+
+const kycDocSelectCols = `
+	id, organization_id, registration_id, order_id, domain_name, doc_type, doc_label,
+	filename, content_type, size_bytes, provider_document_id, provider_object_key,
+	status, reject_reason, uploaded_by, reviewed_at, created_at, updated_at
+`
+
+func scanKYCDocument(row pgx.Row) (domain.KYCDocument, error) {
+	var d domain.KYCDocument
+	var status string
+	err := row.Scan(
+		&d.ID, &d.OrganizationID, &d.RegistrationID, &d.OrderID, &d.DomainName,
+		&d.DocType, &d.DocLabel, &d.Filename, &d.ContentType, &d.SizeBytes,
+		&d.ProviderDocumentID, &d.ProviderObjectKey, &status, &d.RejectReason,
+		&d.UploadedBy, &d.ReviewedAt, &d.CreatedAt, &d.UpdatedAt,
+	)
+	if err != nil {
+		return domain.KYCDocument{}, err
+	}
+	d.Status = domain.KYCDocumentStatus(status)
+	return d, nil
+}
+
+func (r *PostgresRepository) ListKYCDocumentsByRegistration(ctx context.Context, orgID, registrationID string) ([]domain.KYCDocument, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT `+kycDocSelectCols+`
+		FROM domain_kyc_documents
+		WHERE organization_id = $1 AND registration_id = $2
+		ORDER BY created_at DESC
+	`, orgID, registrationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []domain.KYCDocument
+	for rows.Next() {
+		d, err := scanKYCDocument(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, d)
+	}
+	return items, rows.Err()
+}
+
+func (r *PostgresRepository) CreateKYCDocument(ctx context.Context, doc domain.KYCDocument) (domain.KYCDocument, error) {
+	return scanKYCDocument(r.db.QueryRow(ctx, `
+		INSERT INTO domain_kyc_documents (
+			organization_id, registration_id, order_id, domain_name, doc_type, doc_label,
+			filename, content_type, size_bytes, provider_document_id, provider_object_key,
+			status, reject_reason, uploaded_by
+		)
+		VALUES ($1, $2, $3, lower($4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		RETURNING `+kycDocSelectCols,
+		doc.OrganizationID, doc.RegistrationID, doc.OrderID, strings.TrimSpace(doc.DomainName),
+		strings.TrimSpace(doc.DocType), doc.DocLabel, doc.Filename, doc.ContentType, doc.SizeBytes,
+		doc.ProviderDocumentID, doc.ProviderObjectKey, string(doc.Status), doc.RejectReason, doc.UploadedBy,
+	))
+}
+
+func (r *PostgresRepository) SupersedePendingKYCDocuments(ctx context.Context, orgID, registrationID, docType string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE domain_kyc_documents
+		SET status = 'superseded', updated_at = now()
+		WHERE organization_id = $1
+		  AND registration_id = $2
+		  AND upper(doc_type) = upper($3)
+		  AND status IN ('pending_verification', 'request_info', 'rejected')
+	`, orgID, registrationID, strings.TrimSpace(docType))
+	return err
+}
+
+func (r *PostgresRepository) UpdateKYCDocumentStatusByProviderID(ctx context.Context, providerDocID string, status domain.KYCDocumentStatus, reason string, reviewedAt *time.Time) (bool, error) {
+	pid := strings.TrimSpace(providerDocID)
+	if pid == "" {
+		return false, nil
+	}
+	tag, err := r.db.Exec(ctx, `
+		UPDATE domain_kyc_documents
+		SET status = $2,
+		    reject_reason = CASE WHEN $2 = 'approved' THEN '' ELSE COALESCE(NULLIF($3, ''), reject_reason) END,
+		    reviewed_at = COALESCE($4, reviewed_at),
+		    updated_at = now()
+		WHERE provider_document_id = $1
+	`, pid, string(status), reason, reviewedAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (r *PostgresRepository) UpdateKYCDocumentStatusByDomainAndType(ctx context.Context, domainName, docType string, status domain.KYCDocumentStatus, reason string, reviewedAt *time.Time) error {
+	dn := strings.TrimSpace(domainName)
+	dt := strings.TrimSpace(docType)
+	if dn == "" || dt == "" {
+		return nil
+	}
+	_, err := r.db.Exec(ctx, `
+		UPDATE domain_kyc_documents
+		SET status = $3,
+		    reject_reason = CASE WHEN $3 = 'approved' THEN '' ELSE COALESCE(NULLIF($4, ''), reject_reason) END,
+		    reviewed_at = COALESCE($5, reviewed_at),
+		    updated_at = now()
+		WHERE id = (
+			SELECT id FROM domain_kyc_documents
+			WHERE lower(domain_name) = lower($1) AND upper(doc_type) = upper($2) AND status <> 'superseded'
+			ORDER BY created_at DESC
+			LIMIT 1
+		)
+	`, dn, dt, string(status), reason, reviewedAt)
+	return err
 }
 
 func (r *PostgresRepository) InsertWebhookEventIfNew(ctx context.Context, ev domain.WebhookEvent) (bool, error) {

@@ -211,10 +211,11 @@ type receivableModule struct {
 
 	Invoices  receivableservice.InvoiceService
 	Contracts receivableservice.ContractService
-	Billing   receivableservice.OrderBilling
-	Accounts  receivableservice.AccountService
-	Payments  receivableservice.PaymentService
-	Listeners *receivableservice.Registry
+	Billing     receivableservice.OrderBilling
+	Accounts    receivableservice.AccountService
+	Payments    receivableservice.PaymentService
+	Settlements receivableservice.SettlementService
+	Listeners   *receivableservice.Registry
 }
 
 func buildReceivable(b receivableBuild) receivableModule {
@@ -295,6 +296,8 @@ func buildReceivable(b receivableBuild) receivableModule {
 			appName: b.AppName, frontendURL: b.FrontendURL, locale: b.NotificationLocale,
 		})
 
+	settlementSvc := receivableservice.NewSettlementService(receivablerepo.NewSettlementLedgerRepository(db))
+
 	return receivableModule{
 		AccountHandler:    receivablehandler.NewAccountHandler(accountSvc).WithManualCreation(b.ManualCreation),
 		InvoiceHandler:    receivablehandler.NewInvoiceHandler(invoiceSvc, sendSvc).WithManualCreation(b.ManualCreation),
@@ -305,9 +308,9 @@ func buildReceivable(b receivableBuild) receivableModule {
 		ContractHandler:   receivablehandler.NewContractHandler(contractSvc).WithUpcoming(overviewSvc),
 		OverviewHandler:   receivablehandler.NewOverviewHandler(overviewSvc),
 		ArrearsHandler:    receivablehandler.NewArrearsHandler(arrearsSvc),
-		SettlementHandler: receivablehandler.NewSettlementHandler(receivableservice.NewSettlementService(receivablerepo.NewSettlementLedgerRepository(db))).WithPayoutSummary(payoutSvc),
+		SettlementHandler: receivablehandler.NewSettlementHandler(settlementSvc).WithPayoutSummary(payoutSvc),
 		PayoutHandler:     receivablehandler.NewPayoutAccountHandler(payoutSvc),
-		Invoices:          invoiceSvc, Accounts: accountSvc, Payments: paymentSvc, Listeners: listeners,
+		Invoices:          invoiceSvc, Accounts: accountSvc, Payments: paymentSvc, Settlements: settlementSvc, Listeners: listeners,
 		Contracts: contractSvc, Billing: orderBilling,
 	}
 }

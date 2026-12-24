@@ -162,3 +162,110 @@ func TestMockClientEndToEnd(t *testing.T) {
 		t.Fatalf("expected insufficient balance error, got %v", err)
 	}
 }
+
+func TestHTTPClientListPublicTLDsAndDocTypes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/public/tlds":
+			_, _ = w.Write([]byte(`{"data":[{"tld":".com","registry":"Verisign","category":"gTLD","register_price":240000,"renew_price":240000,"currency":"IDR","min_period_years":1,"max_period_years":10},{"tld":".co.id","registry":"PANDI","category":"ccTLD","register_price":300000,"renew_price":300000,"currency":"IDR","min_period_years":1,"max_period_years":5}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/doc-types":
+			_, _ = w.Write([]byte(`{"data":[{"code":"NIB_CO_ID","label":"NIB","category":"legal","applies_to":"registrant","required_for":[".co.id"],"max_size_mb":10}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewHTTPClient(Config{BaseURL: srv.URL + "/v1", APIKey: "k"})
+	ctx := context.Background()
+
+	tlds, err := client.ListPublicTLDs(ctx)
+	if err != nil {
+		t.Fatalf("ListPublicTLDs error: %v", err)
+	}
+	if len(tlds) != 2 || tlds[0].TLD != ".com" || tlds[1].TLD != ".co.id" {
+		t.Fatalf("unexpected public TLDs: %+v", tlds)
+	}
+
+	docs, err := client.ListDocTypes(ctx)
+	if err != nil {
+		t.Fatalf("ListDocTypes error: %v", err)
+	}
+	if len(docs) != 1 || docs[0].Code != "NIB_CO_ID" || len(docs[0].RequiredFor) != 1 || docs[0].RequiredFor[0] != ".co.id" {
+		t.Fatalf("unexpected doc types: %+v", docs)
+	}
+}
+
+func TestHTTPClientKYCDocumentUploadFlow(t *testing.T) {
+	var s3GotAuth string
+	var s3GotBody []byte
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		s3GotAuth = r.Header.Get("Authorization")
+		buf := make([]byte, r.ContentLength)
+		_, _ = r.Body.Read(buf)
+		s3GotBody = buf
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer s3Srv.Close()
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/documents/upload-url":
+			_, _ = fmt.Fprintf(w, `{"data":{"key":"RSL-8901/nib.pdf","upload_url":%q,"headers":{"Content-Type":"application/pdf"}}}`, s3Srv.URL+"/upload/nib.pdf")
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/documents":
+			_, _ = w.Write([]byte(`{"data":{"id":"doc-101","doc_type":"NIB_CO_ID","filename":"nib.pdf","domain_name":"contoh.co.id","status":"pending_verification"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/documents":
+			_, _ = w.Write([]byte(`{"data":[{"id":"doc-101","doc_type":"NIB_CO_ID","filename":"nib.pdf","domain_name":"contoh.co.id","status":"approved"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer apiSrv.Close()
+
+	client := NewHTTPClient(Config{BaseURL: apiSrv.URL + "/v1", APIKey: "rsl_secret_key"})
+	ctx := context.Background()
+
+	ticket, err := client.RequestDocumentUploadURL(ctx, DocumentUploadURLRequest{
+		DocType:     "NIB_CO_ID",
+		Filename:    "nib.pdf",
+		ContentType: "application/pdf",
+		SizeBytes:   9,
+	})
+	if err != nil || ticket.Key != "RSL-8901/nib.pdf" {
+		t.Fatalf("RequestDocumentUploadURL failed: %+v err=%v", ticket, err)
+	}
+
+	payload := []byte("%PDF-1.4\n")
+	if err := client.UploadDocumentToPresignedURL(ctx, ticket.UploadURL, ticket.Headers, "application/pdf", payload); err != nil {
+		t.Fatalf("UploadDocumentToPresignedURL failed: %v", err)
+	}
+	if s3GotAuth != "" {
+		t.Fatalf("expected no Authorization header on presigned S3 PUT, got %q", s3GotAuth)
+	}
+	if string(s3GotBody) != string(payload) {
+		t.Fatalf("unexpected S3 uploaded bytes: %q", string(s3GotBody))
+	}
+
+	confirmed, err := client.ConfirmDocumentUpload(ctx, ConfirmDocumentRequest{
+		Key:         ticket.Key,
+		DocType:     "NIB_CO_ID",
+		Filename:    "nib.pdf",
+		SizeBytes:   int64(len(payload)),
+		ContentType: "application/pdf",
+		DomainName:  "contoh.co.id",
+	})
+	if err != nil || confirmed.ID != "doc-101" || confirmed.Status != "pending_verification" {
+		t.Fatalf("ConfirmDocumentUpload failed: %+v err=%v", confirmed, err)
+	}
+
+	listed, err := client.ListDocuments(ctx, "contoh.co.id")
+	if err != nil || len(listed) != 1 || listed[0].Status != "approved" {
+		t.Fatalf("ListDocuments failed: %+v err=%v", listed, err)
+	}
+}
