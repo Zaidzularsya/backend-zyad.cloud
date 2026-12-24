@@ -53,6 +53,58 @@ type domainRegistrarBilling struct {
 	platformOrgID string
 	accounts      receivableservice.AccountService
 	invoices      receivableservice.InvoiceService
+	settlements   receivableservice.SettlementService
+}
+
+func (b domainRegistrarBilling) platformScope() (coretenant.Scope, error) {
+	if strings.TrimSpace(b.platformOrgID) == "" {
+		return coretenant.Scope{}, fmt.Errorf("platform organization id is not configured")
+	}
+	tctx, err := coretenant.NewVerifiedContext(coretenant.VerifiedContextInput{
+		OrganizationID:     b.platformOrgID,
+		OrganizationSlug:   "platform",
+		OrganizationType:   coretenant.OrganizationTypePlatform,
+		OrganizationStatus: coretenant.OrganizationStatusActive,
+		DataPlacement:      coretenant.DataPlacementShared,
+		ResolutionSource:   coretenant.ResolutionSourceWorker,
+	})
+	if err != nil {
+		return coretenant.Scope{}, err
+	}
+	return coretenant.NewScope(tctx)
+}
+
+func (b domainRegistrarBilling) VoidInvoice(ctx context.Context, invoiceID, reason, actorUserID string) error {
+	if b.invoices == nil || strings.TrimSpace(invoiceID) == "" {
+		return nil
+	}
+	scope, err := b.platformScope()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "Pesanan domain dibatalkan"
+	}
+	_, err = b.invoices.Void(ctx, scope, strings.TrimSpace(invoiceID), strings.TrimSpace(reason), actorUserID)
+	return err
+}
+
+func (b domainRegistrarBilling) CreditTenantBalance(ctx context.Context, tenantOrgID string, amountIDR int64, note, actorUserID string) (string, error) {
+	if b.settlements == nil {
+		return "", fmt.Errorf("settlement service is not configured")
+	}
+	if amountIDR <= 0 {
+		return "", fmt.Errorf("refund amount must be positive")
+	}
+	entry, err := b.settlements.Record(ctx, strings.TrimSpace(tenantOrgID), receivableservice.SettlementEntryInput{
+		Kind:   "adjustment",
+		Amount: fmt.Sprintf("%d.00", amountIDR),
+		Note:   strings.TrimSpace(note),
+	}, actorUserID)
+	if err != nil {
+		return "", err
+	}
+	return entry.ID, nil
 }
 
 func (b domainRegistrarBilling) IssueInvoice(
@@ -236,6 +288,7 @@ func buildDomainRegistrarHandler(
 		platformOrgID: cfg.MultiTenant.PlatformOrganizationID,
 		accounts:      rm.Accounts,
 		invoices:      rm.Invoices,
+		settlements:   rm.Settlements,
 	}
 	svc := domainregistrarservice.New(
 		repo,
@@ -251,6 +304,6 @@ func buildDomainRegistrarHandler(
 			AutoDNSTargetIPv4:  cfg.DomainRegistrar.AutoDNSTargetIPv4,
 		},
 		log,
-	)
+	).WithBillingAdjuster(billing)
 	return svc, domainregistrarhandler.New(svc, checker)
 }

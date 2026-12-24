@@ -39,12 +39,16 @@ func (h *Handler) RegisterTenantRoutes(protected *gin.RouterGroup) {
 	managePerm := permissionmiddleware.RequireOrganizationOrGlobal(h.checker, "domain_store.manage")
 
 	group.GET("/tlds", readPerm, h.ListTenantTLDs)
+	group.GET("/doc-types", readPerm, h.ListDocTypes)
 	group.POST("/check", readPerm, h.CheckDomains)
 	group.GET("/registrant-profiles", readPerm, h.ListRegistrantProfiles)
 	group.POST("/registrant-profiles", managePerm, h.CreateRegistrantProfile)
 	group.GET("/orders", readPerm, h.ListTenantOrders)
 	group.POST("/orders", managePerm, h.CreateRegisterOrder)
+	group.POST("/orders/:id/cancel", managePerm, h.CancelTenantOrder)
 	group.GET("/registrations", readPerm, h.ListRegistrations)
+	group.GET("/registrations/:id/documents", readPerm, h.ListRegistrationDocuments)
+	group.POST("/registrations/:id/documents", managePerm, h.UploadRegistrationDocument)
 	group.POST("/registrations/:id/renew", managePerm, h.CreateRenewOrder)
 	group.PATCH("/registrations/:id/nameservers", managePerm, h.UpdateNameservers)
 	group.POST("/registrations/:id/auth-code", managePerm, h.GetAuthCode)
@@ -63,6 +67,7 @@ func (h *Handler) RegisterPlatformRoutes(protected *gin.RouterGroup) {
 	group.POST("/tlds/sync-costs", managePerm, h.PlatformSyncTLDCosts)
 	group.GET("/orders", readPerm, h.PlatformListOrders)
 	group.POST("/orders/:id/retry", managePerm, h.PlatformRetryOrder)
+	group.POST("/orders/:id/cancel", managePerm, h.PlatformCancelOrder)
 }
 
 func (h *Handler) ListTenantTLDs(c *gin.Context) {
@@ -72,6 +77,15 @@ func (h *Handler) ListTenantTLDs(c *gin.Context) {
 		return
 	}
 	corehttp.OK(c, "tlds loaded", items)
+}
+
+func (h *Handler) ListDocTypes(c *gin.Context) {
+	items, err := h.svc.ListDocTypes(c.Request.Context())
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "doc types loaded", items)
 }
 
 func (h *Handler) CheckDomains(c *gin.Context) {
@@ -164,6 +178,23 @@ func (h *Handler) CreateRegisterOrder(c *gin.Context) {
 	corehttp.Created(c, "domain order created", order)
 }
 
+func (h *Handler) CancelTenantOrder(c *gin.Context) {
+	tc, err := middleware.RequireTenantContext(c)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	actorID := permissionmiddleware.UserID(c)
+	var req dto.TenantCancelOrderRequest
+	_ = c.ShouldBindJSON(&req)
+	order, err := h.svc.CancelTenantOrder(c.Request.Context(), tc.OrganizationID(), actorID, c.Param("id"), req)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "domain order cancelled", order)
+}
+
 func (h *Handler) ListRegistrations(c *gin.Context) {
 	tc, err := middleware.RequireTenantContext(c)
 	if err != nil {
@@ -229,6 +260,71 @@ func (h *Handler) GetAuthCode(c *gin.Context) {
 		return
 	}
 	corehttp.OK(c, "auth code generated", resp)
+}
+
+func (h *Handler) ListRegistrationDocuments(c *gin.Context) {
+	tc, err := middleware.RequireTenantContext(c)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	syncRemote := c.Query("sync") == "true" || c.Query("sync") == "1"
+	resp, err := h.svc.ListRegistrationDocuments(c.Request.Context(), tc.OrganizationID(), c.Param("id"), syncRemote)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "registration kyc documents loaded", resp)
+}
+
+func (h *Handler) UploadRegistrationDocument(c *gin.Context) {
+	tc, err := middleware.RequireTenantContext(c)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	actorID := permissionmiddleware.UserID(c)
+
+	// Cap request body to 12 MiB to prevent memory abuse while supporting 10 MB docs.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 12<<20)
+	if err := c.Request.ParseMultipartForm(12 << 20); err != nil {
+		corehttp.Fail(c, coreerrors.New("INVALID_UPLOAD", "Gagal membaca unggahan file (maksimal 10 MB).", http.StatusBadRequest))
+		return
+	}
+
+	docType := c.PostForm("doc_type")
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		corehttp.Fail(c, coreerrors.New("FILE_REQUIRED", "File dokumen KYC wajib dilampirkan.", http.StatusBadRequest))
+		return
+	}
+	file, err := fileHeader.Open()
+	if err != nil {
+		corehttp.Fail(c, coreerrors.New("INVALID_FILE", "Gagal membuka file yang diunggah.", http.StatusBadRequest))
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, (10<<20)+1))
+	if err != nil {
+		corehttp.Fail(c, coreerrors.New("READ_FILE_FAILED", "Gagal membaca isi file.", http.StatusBadRequest))
+		return
+	}
+
+	doc, err := h.svc.UploadRegistrationDocument(
+		c.Request.Context(),
+		tc.OrganizationID(),
+		actorID,
+		c.Param("id"),
+		docType,
+		fileHeader.Filename,
+		data,
+	)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.Created(c, "kyc document uploaded", doc)
 }
 
 func (h *Handler) HandleWebhook(c *gin.Context) {
@@ -328,4 +424,19 @@ func (h *Handler) PlatformRetryOrder(c *gin.Context) {
 		return
 	}
 	corehttp.OK(c, "domain order retried", order)
+}
+
+func (h *Handler) PlatformCancelOrder(c *gin.Context) {
+	actorID := permissionmiddleware.UserID(c)
+	var req dto.PlatformCancelOrderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", err.Error(), http.StatusBadRequest))
+		return
+	}
+	order, err := h.svc.PlatformCancelOrder(c.Request.Context(), actorID, c.Param("id"), req)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "domain order cancelled", order)
 }

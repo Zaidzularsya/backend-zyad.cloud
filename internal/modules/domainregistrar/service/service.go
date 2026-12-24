@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	coreerrors "zyad.cloud/internal/core/errors"
@@ -42,6 +44,13 @@ type InvoiceIssuer interface {
 	IssueInvoice(ctx context.Context, req InvoiceRequest, actorUserID string) (IssuedInvoice, error)
 }
 
+// BillingAdjuster handles unpaid invoice voiding on order cancellation and
+// crediting a tenant's settlement balance when a paid order is rejected.
+type BillingAdjuster interface {
+	VoidInvoice(ctx context.Context, invoiceID, reason, actorUserID string) error
+	CreditTenantBalance(ctx context.Context, tenantOrgID string, amountIDR int64, note, actorUserID string) (entryID string, err error)
+}
+
 // CustomDomainAttacher activates a newly registered domain directly inside
 // organization_domains (type=custom, status=active, ssl_status=provisioning)
 // so Caddy On-Demand TLS serves HTTPS without manual TXT verification.
@@ -62,10 +71,15 @@ type Service struct {
 	registrar idcloudhost.Client
 	dns       cloudflaredns.Client
 	invoices  InvoiceIssuer
+	adjuster  BillingAdjuster
 	attacher  CustomDomainAttacher
 	cfg       Config
 	logger    *slog.Logger
 	now       func() time.Time
+
+	docTypesMu       sync.Mutex
+	docTypesCache    []dto.DocTypeItem
+	docTypesCachedAt time.Time
 }
 
 func New(
@@ -92,16 +106,19 @@ func New(
 	}
 }
 
+func (s *Service) WithBillingAdjuster(adjuster BillingAdjuster) *Service {
+	s.adjuster = adjuster
+	return s
+}
+
 func (s *Service) ListTenantTLDs(ctx context.Context) ([]dto.TLDItem, error) {
 	tlds, err := s.repo.ListTLDs(ctx, true)
 	if err != nil {
 		return nil, err
 	}
+	docTypes := s.getRegistrantDocTypes(ctx)
 	out := make([]dto.TLDItem, 0, len(tlds))
 	for _, t := range tlds {
-		if t.RequiresDocuments {
-			continue
-		}
 		item := dto.TLDItem{
 			TLD:               t.TLD,
 			Enabled:           t.Enabled,
@@ -110,6 +127,9 @@ func (s *Service) ListTenantTLDs(ctx context.Context) ([]dto.TLDItem, error) {
 			MinYears:          t.MinYears,
 			MaxYears:          t.MaxYears,
 			DisplayOrder:      t.DisplayOrder,
+		}
+		if t.RequiresDocuments {
+			item.RequiredDocTypes = docTypesForTLD(docTypes, t.TLD)
 		}
 		if t.CachedRegisterCostIDR != nil && *t.CachedRegisterCostIDR > 0 {
 			_, sell := t.CalculateSellPrice(*t.CachedRegisterCostIDR)
@@ -120,17 +140,19 @@ func (s *Service) ListTenantTLDs(ctx context.Context) ([]dto.TLDItem, error) {
 	return out, nil
 }
 
+func (s *Service) ListDocTypes(ctx context.Context) ([]dto.DocTypeItem, error) {
+	return s.getRegistrantDocTypes(ctx), nil
+}
+
 func (s *Service) CheckDomains(ctx context.Context, req dto.CheckDomainsRequest) ([]dto.DomainCheckItem, error) {
 	tlds, err := s.repo.ListTLDs(ctx, true)
 	if err != nil {
 		return nil, err
 	}
+	docTypes := s.getRegistrantDocTypes(ctx)
 	tldMap := make(map[string]domain.TLDConfig, len(tlds))
 	knownTLDs := make([]string, 0, len(tlds))
 	for _, t := range tlds {
-		if t.RequiresDocuments {
-			continue
-		}
 		tldMap[t.TLD] = t
 		knownTLDs = append(knownTLDs, t.TLD)
 	}
@@ -174,8 +196,14 @@ func (s *Service) CheckDomains(ctx context.Context, req dto.CheckDomainsRequest)
 			MinYears:     cfg.MinYears,
 			MaxYears:     cfg.MaxYears,
 		}
+		if cfg.RequiresDocuments {
+			item.RequiredDocTypes = docTypesForTLD(docTypes, tld)
+		}
 
 		if !r.Available {
+			if r.Reason == "unsupported_tld" || r.Reason == "tld_disabled" {
+				continue
+			}
 			item.Purchasable = false
 			if item.Description == "" {
 				item.Description = "Domain sudah terdaftar"
@@ -341,7 +369,7 @@ func (s *Service) CreateRegisterOrder(ctx context.Context, orgID, actorUserID st
 		return dto.DomainOrderResponse{}, coreerrors.New("INVALID_DOMAIN", err.Error(), http.StatusBadRequest)
 	}
 	cfg := tldMap[tld]
-	if !cfg.Enabled || cfg.RequiresDocuments {
+	if !cfg.Enabled {
 		return dto.DomainOrderResponse{}, coreerrors.New("TLD_NOT_AVAILABLE", "Ekstensi domain ini belum tersedia untuk pembelian mandiri.", http.StatusUnprocessableEntity)
 	}
 	if len(sld) < cfg.MinSLDLength {
@@ -868,6 +896,171 @@ func (s *Service) GetAuthCode(ctx context.Context, orgID, registrationID string)
 	}, nil
 }
 
+func (s *Service) ListRegistrationDocuments(ctx context.Context, orgID, registrationID string, syncFromProvider bool) (dto.RegistrationDocumentsResponse, error) {
+	reg, err := s.repo.FindRegistration(ctx, orgID, registrationID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return dto.RegistrationDocumentsResponse{}, coreerrors.New("DOMAIN_NOT_FOUND", "Domain tidak ditemukan.", http.StatusNotFound)
+		}
+		return dto.RegistrationDocumentsResponse{}, err
+	}
+
+	if syncFromProvider {
+		if remoteDocs, syncErr := s.registrar.ListDocuments(ctx, reg.DomainName); syncErr == nil {
+			now := s.now()
+			for _, rd := range remoteDocs {
+				st := normalizeKYCDocStatus(rd.Status)
+				var reviewedAt *time.Time
+				if st == domain.KYCDocApproved || st == domain.KYCDocRejected || st == domain.KYCDocRequestInfo {
+					reviewedAt = &now
+				}
+				updated, _ := s.repo.UpdateKYCDocumentStatusByProviderID(ctx, rd.ID, st, rd.RejectReason, reviewedAt)
+				if !updated && rd.DocType != "" {
+					_ = s.repo.UpdateKYCDocumentStatusByDomainAndType(ctx, reg.DomainName, rd.DocType, st, rd.RejectReason, reviewedAt)
+				}
+			}
+		} else {
+			s.logger.Warn("failed to sync KYC document statuses from registrar", "domain", reg.DomainName, "error", syncErr)
+		}
+	}
+
+	docs, err := s.repo.ListKYCDocumentsByRegistration(ctx, orgID, reg.ID)
+	if err != nil {
+		return dto.RegistrationDocumentsResponse{}, err
+	}
+	reqTypes := docTypesForTLD(s.getRegistrantDocTypes(ctx), reg.TLD)
+	docItems := make([]dto.KYCDocumentResponse, 0, len(docs))
+	for _, d := range docs {
+		docItems = append(docItems, mapKYCDocumentResponse(d))
+	}
+	return dto.RegistrationDocumentsResponse{
+		RegistrationID:   reg.ID,
+		DomainName:       reg.DomainName,
+		TLD:              reg.TLD,
+		Status:           string(reg.Status),
+		RequiredDocTypes: reqTypes,
+		Documents:        docItems,
+	}, nil
+}
+
+func (s *Service) UploadRegistrationDocument(
+	ctx context.Context,
+	orgID, actorUserID, registrationID, docType, filename string,
+	data []byte,
+) (dto.KYCDocumentResponse, error) {
+	reg, err := s.repo.FindRegistration(ctx, orgID, registrationID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return dto.KYCDocumentResponse{}, coreerrors.New("DOMAIN_NOT_FOUND", "Domain tidak ditemukan.", http.StatusNotFound)
+		}
+		return dto.KYCDocumentResponse{}, err
+	}
+
+	code := strings.ToUpper(strings.TrimSpace(docType))
+	if code == "" {
+		return dto.KYCDocumentResponse{}, coreerrors.New("INVALID_DOC_TYPE", "Jenis dokumen KYC wajib dipilih.", http.StatusBadRequest)
+	}
+
+	allTypes := s.getRegistrantDocTypes(ctx)
+	reqTypes := docTypesForTLD(allTypes, reg.TLD)
+	var matchedDocType *dto.DocTypeItem
+	searchPool := reqTypes
+	if len(searchPool) == 0 {
+		searchPool = allTypes
+	}
+	for i := range searchPool {
+		if strings.EqualFold(searchPool[i].Code, code) {
+			matchedDocType = &searchPool[i]
+			break
+		}
+	}
+	if matchedDocType == nil {
+		return dto.KYCDocumentResponse{}, coreerrors.New("INVALID_DOC_TYPE", fmt.Sprintf("Jenis dokumen %s tidak berlaku untuk ekstensi %s.", code, reg.TLD), http.StatusBadRequest)
+	}
+
+	maxMB := matchedDocType.MaxSizeMB
+	if maxMB <= 0 {
+		maxMB = 10
+	}
+	maxBytes := int64(maxMB) * 1024 * 1024
+	if len(data) == 0 {
+		return dto.KYCDocumentResponse{}, coreerrors.New("EMPTY_FILE", "File dokumen tidak boleh kosong.", http.StatusBadRequest)
+	}
+	if int64(len(data)) > maxBytes {
+		return dto.KYCDocumentResponse{}, coreerrors.New("FILE_TOO_LARGE", fmt.Sprintf("Ukuran file melebihi batas maksimal %d MB.", maxMB), http.StatusBadRequest)
+	}
+
+	detectedType := detectAllowedDocumentMIME(data)
+	if detectedType == "" {
+		return dto.KYCDocumentResponse{}, coreerrors.New("UNSUPPORTED_FILE_TYPE", "Format dokumen harus berupa PDF, JPG, atau PNG.", http.StatusBadRequest)
+	}
+
+	safeName := sanitizeUploadFilename(filename, detectedType)
+
+	// Step 1: Issue S3 presigned upload URL from IDCloudHost.
+	uploadTicket, err := s.registrar.RequestDocumentUploadURL(ctx, idcloudhost.DocumentUploadURLRequest{
+		DocType:     matchedDocType.Code,
+		Filename:    safeName,
+		ContentType: detectedType,
+		SizeBytes:   int64(len(data)),
+	})
+	if err != nil {
+		return dto.KYCDocumentResponse{}, coreerrors.Wrap("DOC_UPLOAD_URL_FAILED", "Gagal meminta tautan unggah dokumen ke registrar.", http.StatusBadGateway, err)
+	}
+
+	// Step 2: PUT binary file directly to S3 presigned URL.
+	if err := s.registrar.UploadDocumentToPresignedURL(ctx, uploadTicket.UploadURL, uploadTicket.Headers, detectedType, data); err != nil {
+		return dto.KYCDocumentResponse{}, coreerrors.Wrap("DOC_UPLOAD_FAILED", "Gagal mengunggah file dokumen ke penyimpanan registrar.", http.StatusBadGateway, err)
+	}
+
+	// Link latest register order (provider_order_id + local order_id) when available.
+	var localOrderID *string
+	var providerOrderID string
+	if ord, ordErr := s.repo.FindLatestRegisterOrderByDomain(ctx, orgID, reg.DomainName); ordErr == nil {
+		oid := ord.ID
+		localOrderID = &oid
+		providerOrderID = ord.ProviderOrderID
+	}
+
+	// Step 3: Confirm upload at IDCloudHost to trigger AV scan + OCR + admin review queue.
+	confirmed, err := s.registrar.ConfirmDocumentUpload(ctx, idcloudhost.ConfirmDocumentRequest{
+		Key:                uploadTicket.Key,
+		DocType:            matchedDocType.Code,
+		Filename:           safeName,
+		SizeBytes:          int64(len(data)),
+		ContentType:        detectedType,
+		DomainName:         reg.DomainName,
+		OrderID:            providerOrderID,
+		RegistrantHandleID: reg.ProviderHandleID,
+	})
+	if err != nil {
+		return dto.KYCDocumentResponse{}, coreerrors.Wrap("DOC_CONFIRM_FAILED", "Gagal mengonfirmasi dokumen KYC di registrar.", http.StatusBadGateway, err)
+	}
+
+	_ = s.repo.SupersedePendingKYCDocuments(ctx, orgID, reg.ID, matchedDocType.Code)
+
+	saved, err := s.repo.CreateKYCDocument(ctx, domain.KYCDocument{
+		OrganizationID:     orgID,
+		RegistrationID:     reg.ID,
+		OrderID:            localOrderID,
+		DomainName:         reg.DomainName,
+		DocType:            matchedDocType.Code,
+		DocLabel:           matchedDocType.Label,
+		Filename:           safeName,
+		ContentType:        detectedType,
+		SizeBytes:          int64(len(data)),
+		ProviderDocumentID: confirmed.ID,
+		ProviderObjectKey:  uploadTicket.Key,
+		Status:             normalizeKYCDocStatus(confirmed.Status),
+		RejectReason:       confirmed.RejectReason,
+		UploadedBy:         nullIfEmpty(actorUserID),
+	})
+	if err != nil {
+		return dto.KYCDocumentResponse{}, err
+	}
+	return mapKYCDocumentResponse(saved), nil
+}
+
 // HandleWebhook validates HMAC signature, deduplicates via X-Webhook-Id, and
 // syncs domain/balance state from IDCloudHost events.
 func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, eventType, webhookID, xSig, xWebSig string) error {
@@ -909,15 +1102,39 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, eventType, 
 
 	var procErr error
 	switch eventType {
+	case "domain.docs_required":
+		if domainName != "" {
+			procErr = s.repo.UpdateRegistrationLifecycle(ctx, domainName, domain.RegPendingDocs, expiresAt)
+		}
+	case "document.approved", "document.info_requested", "document.rejected":
+		now := s.now()
+		docID := firstNonEmptyString(payload, "document_id", "id")
+		docType := firstNonEmptyString(payload, "doc_type", "document_type")
+		reason := firstNonEmptyString(payload, "reject_reason", "reason", "note", "message")
+		st := domain.KYCDocApproved
+		if eventType == "document.info_requested" {
+			st = domain.KYCDocRequestInfo
+		} else if eventType == "document.rejected" {
+			st = domain.KYCDocRejected
+		}
+		updated, err := s.repo.UpdateKYCDocumentStatusByProviderID(ctx, docID, st, reason, &now)
+		if err != nil {
+			procErr = err
+		} else if !updated && domainName != "" && docType != "" {
+			procErr = s.repo.UpdateKYCDocumentStatusByDomainAndType(ctx, domainName, docType, st, reason, &now)
+		}
 	case "domain.activated", "domain.renewed", "domain.restored":
 		if domainName != "" {
 			procErr = s.repo.UpdateRegistrationLifecycle(ctx, domainName, domain.RegActive, expiresAt)
-			if procErr == nil && s.attacher != nil && eventType == "domain.activated" {
-				if reg, err := s.repo.FindRegistrationByDomain(ctx, domainName); err == nil && reg.OrganizationDomainID == nil {
-					if id, err := s.attacher.AttachProvisionedDomain(ctx, reg.OrganizationID, reg.DomainName, ""); err == nil && id != "" {
-						reg.OrganizationDomainID = &id
-						reg.Status = domain.RegActive
-						_, _ = s.repo.UpsertRegistration(ctx, reg)
+			if procErr == nil && eventType == "domain.activated" {
+				_ = s.repo.UpdatePendingDocsOrderStatusByDomain(ctx, domainName, domain.OrderCompleted, "")
+				if s.attacher != nil {
+					if reg, err := s.repo.FindRegistrationByDomain(ctx, domainName); err == nil && reg.OrganizationDomainID == nil {
+						if id, err := s.attacher.AttachProvisionedDomain(ctx, reg.OrganizationID, reg.DomainName, ""); err == nil && id != "" {
+							reg.OrganizationDomainID = &id
+							reg.Status = domain.RegActive
+							_, _ = s.repo.UpsertRegistration(ctx, reg)
+						}
 					}
 				}
 			}
@@ -937,6 +1154,14 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, eventType, 
 	case "domain.deleted", "domain.deleted_after_expired":
 		if domainName != "" {
 			procErr = s.repo.UpdateRegistrationLifecycle(ctx, domainName, domain.RegDeleted, expiresAt)
+			if procErr == nil && eventType == "domain.deleted" {
+				_ = s.repo.UpdatePendingDocsOrderStatusByDomain(
+					ctx,
+					domainName,
+					domain.OrderRefunded,
+					"Verifikasi dokumen KYC ditolak; saldo deposit reseller telah dikembalikan otomatis oleh IDCloudHost.",
+				)
+			}
 		}
 	case "domain.transfer_out.completed":
 		if domainName != "" {
@@ -984,6 +1209,7 @@ func (s *Service) PlatformOverview(ctx context.Context) (dto.PlatformOverviewRes
 		AwaitingBalanceCount:     counts.AwaitingBalance,
 		ProvisioningFailedCount:  counts.ProvisioningFailed,
 		PendingPaymentCount:      counts.PendingPayment,
+		PendingDocsCount:         counts.PendingDocs,
 		ActiveRegistrationsCount: counts.ActiveRegistrations,
 		ExpiringSoonCount:        counts.ExpiringSoon,
 	}
@@ -1040,9 +1266,6 @@ func (s *Service) PlatformUpdateTLD(ctx context.Context, actorUserID, tld string
 		return dto.TLDItem{}, err
 	}
 	if req.Enabled != nil {
-		if *req.Enabled && cfg.RequiresDocuments {
-			return dto.TLDItem{}, coreerrors.New("TLD_REQUIRES_DOCS", "TLD berdokumen KYC baru didukung pada Fase 2.", http.StatusUnprocessableEntity)
-		}
 		cfg.Enabled = *req.Enabled
 	}
 	if req.MinSLDLength != nil && *req.MinSLDLength >= 1 {
@@ -1102,6 +1325,87 @@ func (s *Service) PlatformUpdateTLD(ctx context.Context, actorUserID, tld string
 }
 
 func (s *Service) PlatformSyncTLDCosts(ctx context.Context) (int, error) {
+	// 1. Auto-discover active TLD catalog & KYC document requirements from registrar.
+	supportedSet := make(map[string]bool)
+	if publicTLDs, err := s.registrar.ListPublicTLDs(ctx); err != nil {
+		s.logger.Warn("failed to discover public TLDs from registrar, falling back to existing catalog", "error", err)
+	} else if len(publicTLDs) > 0 {
+		docRequiredSet := map[string]bool{
+			".co.id":     true,
+			".or.id":     true,
+			".sch.id":    true,
+			".ac.id":     true,
+			".ponpes.id": true,
+		}
+		if docTypes, docErr := s.registrar.ListDocTypes(ctx); docErr != nil {
+			s.logger.Warn("failed to load doc-types from registrar, using default KYC TLD list", "error", docErr)
+		} else {
+			for _, dt := range docTypes {
+				for _, reqTLD := range dt.RequiredFor {
+					if norm := domain.NormalizeTLD(reqTLD); norm != "" {
+						docRequiredSet[norm] = true
+					}
+				}
+			}
+		}
+
+		supportedList := make([]string, 0, len(publicTLDs))
+		for idx, pt := range publicTLDs {
+			tld := domain.NormalizeTLD(pt.TLD)
+			if tld == "" {
+				continue
+			}
+			supportedSet[tld] = true
+			supportedList = append(supportedList, tld)
+
+			requiresDocs := docRequiredSet[tld]
+			minSLD := 3
+			if tld == ".id" {
+				minSLD = 5
+			}
+			minYears := pt.MinPeriodYears
+			if minYears < 1 {
+				minYears = 1
+			}
+			maxYears := pt.MaxPeriodYears
+			if maxYears < minYears {
+				maxYears = 5
+			}
+			if maxYears > 5 {
+				maxYears = 5
+			}
+			markup := int64(25000)
+			if tld == ".id" {
+				markup = 30000
+			} else if pt.RegisterPrice > 0 && pt.RegisterPrice < 100000 {
+				markup = 15000
+			}
+			displayOrder := 70 + idx
+			if requiresDocs {
+				displayOrder = 140 + idx
+			}
+
+			if err := s.repo.UpsertDiscoveredTLD(ctx, domain.TLDConfig{
+				TLD:               tld,
+				Enabled:           !requiresDocs,
+				RequiresDocuments: requiresDocs,
+				MinSLDLength:      minSLD,
+				MinYears:          minYears,
+				MaxYears:          maxYears,
+				MarkupType:        domain.MarkupTypeFlat,
+				MarkupValue:       markup,
+				RoundingUnit:      1000,
+				DisplayOrder:      displayOrder,
+			}); err != nil {
+				s.logger.Warn("failed to upsert discovered TLD", "tld", tld, "error", err)
+			}
+		}
+		if err := s.repo.DisableUnsupportedTLDs(ctx, supportedList); err != nil {
+			s.logger.Warn("failed to disable unsupported TLDs", "error", err)
+		}
+	}
+
+	// 2. Refresh Silver-tier register & renew quotes (including PPN) for supported TLDs.
 	tlds, err := s.repo.ListTLDs(ctx, false)
 	if err != nil {
 		return 0, err
@@ -1109,6 +1413,9 @@ func (s *Service) PlatformSyncTLDCosts(ctx context.Context) (int, error) {
 	synced := 0
 	now := s.now()
 	for _, t := range tlds {
+		if len(supportedSet) > 0 && !supportedSet[t.TLD] {
+			continue
+		}
 		sample := "zyadchecksample" + t.TLD
 		regQ, err := s.registrar.GetPricingQuote(ctx, sample, 1, domain.OrderActionRegister)
 		if err != nil || !regQ.Active {
@@ -1168,6 +1475,146 @@ func (s *Service) PlatformRetryOrder(ctx context.Context, orderID string) (dto.D
 	if err != nil {
 		return dto.DomainOrderResponse{}, err
 	}
+	return mapOrderResponse(updated, true, ""), nil
+}
+
+// CancelTenantOrder cancels an unpaid (pending_payment) domain order on behalf of the tenant
+// and voids its receivable invoice so the checkout link can no longer be paid.
+func (s *Service) CancelTenantOrder(ctx context.Context, orgID, actorUserID, orderID string, req dto.TenantCancelOrderRequest) (dto.DomainOrderResponse, error) {
+	order, err := s.repo.FindOrderByOrg(ctx, orgID, orderID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return dto.DomainOrderResponse{}, coreerrors.New("ORDER_NOT_FOUND", "Pesanan domain tidak ditemukan.", http.StatusNotFound)
+		}
+		return dto.DomainOrderResponse{}, err
+	}
+	if order.Status != domain.OrderPendingPayment {
+		return dto.DomainOrderResponse{}, coreerrors.New(
+			"ORDER_NOT_CANCELLABLE",
+			"Hanya pesanan yang belum dibayar yang dapat dibatalkan langsung. Untuk pesanan yang sudah dibayar, hubungi admin Zyad.",
+			http.StatusConflict,
+		)
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "Dibatalkan oleh pemesan"
+	}
+	note := "Dibatalkan pemesan: " + reason
+	updated, ok, err := s.repo.CancelOrderAtomic(ctx, order.ID, []domain.OrderStatus{domain.OrderPendingPayment}, domain.OrderCancelled, note)
+	if err != nil {
+		return dto.DomainOrderResponse{}, err
+	}
+	if !ok {
+		return dto.DomainOrderResponse{}, coreerrors.New("ORDER_NOT_CANCELLABLE", "Status pesanan sudah berubah dan tidak dapat dibatalkan.", http.StatusConflict)
+	}
+	if s.adjuster != nil && order.ReceivableInvoiceID != nil && strings.TrimSpace(*order.ReceivableInvoiceID) != "" {
+		if voidErr := s.adjuster.VoidInvoice(ctx, *order.ReceivableInvoiceID, note, actorUserID); voidErr != nil {
+			s.logger.Warn("failed to void unpaid receivable invoice on tenant cancel", "order_id", order.ID, "invoice_id", *order.ReceivableInvoiceID, "error", voidErr)
+		}
+	}
+	return mapOrderResponse(updated, false, ""), nil
+}
+
+// PlatformCancelOrder lets a platform admin cancel an unpaid order or reject & refund a paid
+// order that has not yet been registered at IDCloudHost (provider_order_id == "").
+func (s *Service) PlatformCancelOrder(ctx context.Context, actorUserID, orderID string, req dto.PlatformCancelOrderRequest) (dto.DomainOrderResponse, error) {
+	order, err := s.repo.FindOrderByID(ctx, orderID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return dto.DomainOrderResponse{}, coreerrors.New("ORDER_NOT_FOUND", "Order domain tidak ditemukan.", http.StatusNotFound)
+		}
+		return dto.DomainOrderResponse{}, err
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if len(reason) < 3 {
+		return dto.DomainOrderResponse{}, coreerrors.New("VALIDATION_ERROR", "Alasan penolakan atau pembatalan wajib diisi minimal 3 karakter.", http.StatusBadRequest)
+	}
+	if strings.TrimSpace(order.ProviderOrderID) != "" {
+		return dto.DomainOrderResponse{}, coreerrors.New(
+			"ORDER_ALREADY_REGISTERED",
+			"Order ini sudah diproses di registrar IDCloudHost sehingga tidak dapat dibatalkan sepihak.",
+			http.StatusConflict,
+		)
+	}
+
+	// Case 1: Unpaid order -> cancelled + void invoice.
+	if order.Status == domain.OrderPendingPayment {
+		note := "Dibatalkan admin: " + reason
+		updated, ok, err := s.repo.CancelOrderAtomic(ctx, order.ID, []domain.OrderStatus{domain.OrderPendingPayment}, domain.OrderCancelled, note)
+		if err != nil {
+			return dto.DomainOrderResponse{}, err
+		}
+		if !ok {
+			return dto.DomainOrderResponse{}, coreerrors.New("ORDER_NOT_CANCELLABLE", "Status order berubah sebelum dibatalkan.", http.StatusConflict)
+		}
+		if s.adjuster != nil && order.ReceivableInvoiceID != nil && strings.TrimSpace(*order.ReceivableInvoiceID) != "" {
+			if voidErr := s.adjuster.VoidInvoice(ctx, *order.ReceivableInvoiceID, note, actorUserID); voidErr != nil {
+				s.logger.Warn("failed to void unpaid receivable invoice on admin cancel", "order_id", order.ID, "invoice_id", *order.ReceivableInvoiceID, "error", voidErr)
+			}
+		}
+		return mapOrderResponse(updated, true, ""), nil
+	}
+
+	// Case 2: Paid but not yet registered at IDCloudHost -> rejected + refund.
+	if order.Status != domain.OrderPaid && order.Status != domain.OrderAwaitingBalance && order.Status != domain.OrderProvisioningFailed {
+		return dto.DomainOrderResponse{}, coreerrors.New(
+			"ORDER_NOT_CANCELLABLE",
+			"Hanya order berstatus pending_payment, paid, awaiting_balance, atau provisioning_failed yang belum terdaftar di registrar yang dapat ditolak.",
+			http.StatusConflict,
+		)
+	}
+
+	refundMethod := strings.TrimSpace(req.RefundMethod)
+	if refundMethod == "" {
+		refundMethod = "settlement_balance"
+	}
+	refundRef := strings.TrimSpace(req.RefundReference)
+
+	allowedPaid := []domain.OrderStatus{domain.OrderPaid, domain.OrderAwaitingBalance, domain.OrderProvisioningFailed}
+	note := "Ditolak admin (refund manual transfer bank): " + reason
+	if refundRef != "" {
+		note += " | Ref: " + refundRef
+	}
+	if refundMethod == "settlement_balance" {
+		note = "Ditolak admin (kredit otomatis ke Saldo Organisasi): " + reason
+	}
+
+	// Atomically claim the order into refunded status first to prevent double-crediting.
+	updated, ok, err := s.repo.CancelOrderAtomic(ctx, order.ID, allowedPaid, domain.OrderRefunded, note)
+	if err != nil {
+		return dto.DomainOrderResponse{}, err
+	}
+	if !ok {
+		return dto.DomainOrderResponse{}, coreerrors.New("ORDER_NOT_CANCELLABLE", "Order sedang diproses atau sudah tidak dapat ditolak.", http.StatusConflict)
+	}
+
+	if refundMethod == "settlement_balance" {
+		if s.adjuster == nil {
+			_ = s.repo.UpdateOrderOutcome(ctx, order.ID, order.Status, order.RegistrationID, "", 0, order.LastError, order.NextRetryAt)
+			return dto.DomainOrderResponse{}, coreerrors.New("REFUND_LEDGER_UNAVAILABLE", "Layanan kredit Saldo Organisasi belum terkonfigurasi. Gunakan metode Refund Manual.", http.StatusServiceUnavailable)
+		}
+		ledgerNote := fmt.Sprintf("Refund order domain %s (%s): %s", order.DomainName, order.ID[:8], reason)
+		if len(ledgerNote) > 480 {
+			ledgerNote = ledgerNote[:480]
+		}
+		entryID, creditErr := s.adjuster.CreditTenantBalance(ctx, order.OrganizationID, order.SellPriceIDR, ledgerNote, actorUserID)
+		if creditErr != nil {
+			// Restore previous status so admin can switch to manual transfer without losing the order.
+			_ = s.repo.UpdateOrderOutcome(ctx, order.ID, order.Status, order.RegistrationID, "", 0, order.LastError, order.NextRetryAt)
+			return dto.DomainOrderResponse{}, coreerrors.Wrap(
+				"REFUND_CREDIT_FAILED",
+				"Gagal mengkredit Saldo Organisasi tenant ("+creditErr.Error()+"). Coba gunakan metode Refund Manual.",
+				http.StatusUnprocessableEntity,
+				creditErr,
+			)
+		}
+		if entryID != "" {
+			finalNote := fmt.Sprintf("Ditolak admin (kredit otomatis ke Saldo Organisasi, entri %s): %s", entryID, reason)
+			_ = s.repo.UpdateOrderOutcome(ctx, order.ID, domain.OrderRefunded, order.RegistrationID, "", 0, finalNote, nil)
+			updated.LastError = finalNote
+		}
+	}
+
 	return mapOrderResponse(updated, true, ""), nil
 }
 
@@ -1277,4 +1724,154 @@ func randomHex(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func (s *Service) getRegistrantDocTypes(ctx context.Context) []dto.DocTypeItem {
+	s.docTypesMu.Lock()
+	if len(s.docTypesCache) > 0 && s.now().Sub(s.docTypesCachedAt) < 15*time.Minute {
+		out := append([]dto.DocTypeItem(nil), s.docTypesCache...)
+		s.docTypesMu.Unlock()
+		return out
+	}
+	s.docTypesMu.Unlock()
+
+	raw, err := s.registrar.ListDocTypes(ctx)
+	var items []dto.DocTypeItem
+	if err == nil {
+		for _, dt := range raw {
+			if dt.AppliesTo != "" && !strings.EqualFold(dt.AppliesTo, "registrant") && len(dt.RequiredFor) == 0 {
+				continue
+			}
+			if len(dt.RequiredFor) == 0 {
+				continue
+			}
+			reqFor := make([]string, 0, len(dt.RequiredFor))
+			for _, t := range dt.RequiredFor {
+				if norm := domain.NormalizeTLD(t); norm != "" {
+					reqFor = append(reqFor, norm)
+				}
+			}
+			maxMB := dt.MaxSizeMB
+			if maxMB <= 0 {
+				maxMB = 10
+			}
+			items = append(items, dto.DocTypeItem{
+				Code:        strings.ToUpper(strings.TrimSpace(dt.Code)),
+				Label:       strings.TrimSpace(dt.Label),
+				Category:    strings.TrimSpace(dt.Category),
+				RequiredFor: reqFor,
+				MaxSizeMB:   maxMB,
+			})
+		}
+	}
+	if len(items) == 0 {
+		items = defaultRegistrantDocTypes()
+	}
+
+	s.docTypesMu.Lock()
+	s.docTypesCache = append([]dto.DocTypeItem(nil), items...)
+	s.docTypesCachedAt = s.now()
+	s.docTypesMu.Unlock()
+	return items
+}
+
+func defaultRegistrantDocTypes() []dto.DocTypeItem {
+	return []dto.DocTypeItem{
+		{Code: "IDENTITAS_REGISTRANT", Label: "Identitas Registrant (KTP/Paspor)", Category: "identity", RequiredFor: []string{".co.id", ".ac.id", ".sch.id", ".or.id"}, MaxSizeMB: 10},
+		{Code: "NIB_CO_ID", Label: "NIB .CO.ID", Category: "legal", RequiredFor: []string{".co.id"}, MaxSizeMB: 10},
+		{Code: "SK_OR_ID", Label: "SK Organisasi", Category: "legal", RequiredFor: []string{".or.id"}, MaxSizeMB: 10},
+		{Code: "NPSN", Label: "Surat Keterangan Sekolah / NPSN", Category: "endorsement", RequiredFor: []string{".sch.id"}, MaxSizeMB: 10},
+		{Code: "SK_AC_ID", Label: "SK Akreditasi Universitas", Category: "endorsement", RequiredFor: []string{".ac.id"}, MaxSizeMB: 10},
+	}
+}
+
+func docTypesForTLD(all []dto.DocTypeItem, tld string) []dto.DocTypeItem {
+	norm := domain.NormalizeTLD(tld)
+	var out []dto.DocTypeItem
+	for _, dt := range all {
+		for _, r := range dt.RequiredFor {
+			if domain.NormalizeTLD(r) == norm {
+				out = append(out, dt)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func detectAllowedDocumentMIME(data []byte) string {
+	sniffLen := len(data)
+	if sniffLen > 512 {
+		sniffLen = 512
+	}
+	detected := http.DetectContentType(data[:sniffLen])
+	switch detected {
+	case "application/pdf", "image/jpeg", "image/png":
+		return detected
+	default:
+		return ""
+	}
+}
+
+func sanitizeUploadFilename(raw, mimeType string) string {
+	base := filepath.Base(strings.TrimSpace(raw))
+	base = strings.ReplaceAll(base, " ", "_")
+	if base == "" || base == "." || base == "/" {
+		switch mimeType {
+		case "application/pdf":
+			return "dokumen-kyc.pdf"
+		case "image/png":
+			return "dokumen-kyc.png"
+		default:
+			return "dokumen-kyc.jpg"
+		}
+	}
+	if len(base) > 120 {
+		ext := filepath.Ext(base)
+		base = base[:120-len(ext)] + ext
+	}
+	return base
+}
+
+func normalizeKYCDocStatus(raw string) domain.KYCDocumentStatus {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "approved":
+		return domain.KYCDocApproved
+	case "rejected":
+		return domain.KYCDocRejected
+	case "request_info", "info_requested":
+		return domain.KYCDocRequestInfo
+	case "superseded":
+		return domain.KYCDocSuperseded
+	default:
+		return domain.KYCDocPendingVerification
+	}
+}
+
+func firstNonEmptyString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func mapKYCDocumentResponse(d domain.KYCDocument) dto.KYCDocumentResponse {
+	return dto.KYCDocumentResponse{
+		ID:                 d.ID,
+		RegistrationID:     d.RegistrationID,
+		DomainName:         d.DomainName,
+		DocType:            d.DocType,
+		DocLabel:           d.DocLabel,
+		Filename:           d.Filename,
+		ContentType:        d.ContentType,
+		SizeBytes:          d.SizeBytes,
+		ProviderDocumentID: d.ProviderDocumentID,
+		Status:             string(d.Status),
+		RejectReason:       d.RejectReason,
+		ReviewedAt:         d.ReviewedAt,
+		CreatedAt:          d.CreatedAt,
+		UpdatedAt:          d.UpdatedAt,
+	}
 }
