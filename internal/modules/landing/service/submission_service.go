@@ -245,7 +245,12 @@ func (s *submissionService) syncToCRM(ctx context.Context, scope coretenant.Scop
 	if result.Merged {
 		status = domain.CRMSyncMerged
 	}
-	return record(repository.UpdateCRMSyncParams{LeadID: result.LeadID, Status: status})
+	converted := domain.SubmissionStatusConverted
+	return record(repository.UpdateCRMSyncParams{
+		LeadID:           result.LeadID,
+		Status:           status,
+		SubmissionStatus: &converted,
+	})
 }
 
 func isUniqueViolation(err error) bool {
@@ -269,6 +274,10 @@ func (s *submissionService) ListSubmissions(ctx context.Context, scope coretenan
 	return s.submissionRepo.List(ctx, scope, filter)
 }
 
+func (s *submissionService) CountSubmissions(ctx context.Context, scope coretenant.Scope, filter repository.SubmissionFilter) (int64, error) {
+	return s.submissionRepo.Count(ctx, scope, filter)
+}
+
 func (s *submissionService) UpdateSubmissionStatus(ctx context.Context, scope coretenant.Scope, id string, status domain.SubmissionStatus) (domain.LandingSubmission, error) {
 	return s.submissionRepo.Update(ctx, scope, id, repository.UpdateSubmissionParams{
 		Status: &status,
@@ -281,6 +290,10 @@ func (s *submissionService) AddSubmissionNote(ctx context.Context, scope coreten
 		Note:         note,
 		CreatedBy:    createdBy,
 	})
+}
+
+func (s *submissionService) ListSubmissionNotes(ctx context.Context, scope coretenant.Scope, submissionID string) ([]domain.LandingSubmissionNote, error) {
+	return s.submissionRepo.ListNotes(ctx, scope, submissionID)
 }
 
 func (s *submissionService) DeleteSubmission(ctx context.Context, scope coretenant.Scope, id string) error {
