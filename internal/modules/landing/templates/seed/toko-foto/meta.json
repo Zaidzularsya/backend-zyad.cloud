@@ -1,9 +1,9 @@
 {
   "slug": "toko-foto",
-  "name": "Toko & UMKM Modern (Foto)",
-  "description": "Halaman toko atau UMKM bergaya editorial dengan foto pasar dan pengrajin di Indonesia: produk unggulan, cara order via WhatsApp, cerita, galeri, FAQ, dan formulir pertanyaan.",
+  "name": "Toko & UMKM Modern",
+  "description": "Etalase hangat dengan kolase foto produk, katalog produk & checkout otomatis, kisah produksi lokal, dan form pemesanan.",
   "category": "ritel-umkm",
-  "sort_order": 6,
+  "sort_order": 4,
   "platform_only": false,
-  "version": 2
+  "version": 4
 }

@@ -1,30 +1,42 @@
 <div data-zyad-slot="tenant-nav" data-zyad-header='{"position":"sticky","variant":"glass","layout":"split","container":true,"showAction":true,"actionLabel":"Mulai gratis","actionUrl":"/auth/register","hideOnScroll":false}'></div>
 
 <section id="beranda" class="zm-sec zm-hero" aria-labelledby="hero-title">
-  <div class="zm-wrap zm-hero__grid">
+  <div class="zm-hero__aurora zy-aurora" aria-hidden="true"></div>
+  <div class="zm-wrap zm-hero__stack">
     <div class="zm-hero__copy">
-      <p class="zm-eyebrow">Platform bisnis all-in-one</p>
-      <h1 id="hero-title" class="zm-h1 zy-anim-hero">Dari lead pertama sampai <span class="zm-shimmer">invoice lunas</span>, dalam satu platform.</h1>
-      <p class="zm-lead">Zyad Cloud menyatukan CRM, penawaran, sales order, dan penagihan berulang untuk bisnis Indonesia. Tanpa pindah-pindah aplikasi, tanpa data tercecer.</p>
-      <div class="zm-actions">
+      <p class="zm-eyebrow zy-anim-hero"><span class="zm-node" aria-hidden="true"></span>Platform operasional bisnis all-in-one</p>
+      <h1 id="hero-title" class="zm-h1 zy-anim-hero">Dari lead pertama sampai <span class="zm-grad-text">invoice lunas</span>, dalam satu ruang kerja.</h1>
+      <p class="zm-lead zy-anim-hero">Zyad Cloud menyatukan CRM, sales pipeline, penawaran online, tagihan berulang dengan DOKU, hingga landing page builder dan domain sendiri untuk bisnis Indonesia.</p>
+      <div class="zm-actions zy-anim-hero">
         <a class="zm-btn zm-btn--primary" href="/auth/register">Mulai gratis</a>
-        <a class="zm-btn zm-btn--outline" href="#konsultasi">Minta demo</a>
+        <a class="zm-btn zm-btn--outline" href="#konsultasi">Jadwalkan demo</a>
       </div>
-      <p class="zm-trust">Tanpa kartu kredit · Support lokal berbahasa Indonesia · Bayar per bulan atau per tahun</p>
+      <p class="zm-trust zy-anim-hero">Tanpa kartu kredit · Dukungan lokal berbahasa Indonesia · Bayar bulanan atau tahunan</p>
+    </div>
+
+    <div class="zm-stage zy-scale-in-scroll">
+      <div class="zm-window">
+        <div class="zm-window__bar" aria-hidden="true">
+          <span class="zm-window__dots"><i></i><i></i><i></i></span>
+          <span class="zm-window__url">app.zyad.cloud/app/dashboard</span>
+        </div>
+        <img class="zm-window__img" src="/landing-templates/zyad-marketing/hero-dashboard.png" alt="Tampilan Beranda Zyad Cloud menampilkan ringkasan tagihan, penjualan, dan tindak lanjut" width="1366" height="840">
+      </div>
     </div>
   </div>
 </section>
 
 <section class="zm-sec zm-sec--tight zm-band" aria-label="Integrasi">
   <div class="zm-wrap">
-    <p class="zm-caption">Terhubung dengan alat yang sudah Anda pakai</p>
+    <p class="zm-caption">Terhubung dengan layanan yang sudah dipakai tim Anda</p>
     <div class="zy-marquee zm-marquee">
       <div class="zy-marquee__track">
-        <div class="zm-chip">WhatsApp</div>
-        <div class="zm-chip">Google</div>
-        <div class="zm-chip">DOKU</div>
-        <div class="zm-chip">Email</div>
-        <div class="zm-chip">Subdomain .zyad.cloud</div>
+        <div class="zm-chip">WhatsApp Bisnis</div>
+        <div class="zm-chip">Google Workspace</div>
+        <div class="zm-chip">Pembayaran DOKU</div>
+        <div class="zm-chip">Email SMTP &amp; OAuth</div>
+        <div class="zm-chip">Integrasi MikroTik</div>
+        <div class="zm-chip">Domain .id &amp; .zyad.cloud</div>
       </div>
     </div>
   </div>
@@ -32,143 +44,141 @@
 
 <section class="zm-sec" aria-labelledby="masalah-title">
   <div class="zm-wrap">
-    <h2 id="masalah-title" class="zm-h2 zm-h2--narrow">Kenapa tim sales Anda sibuk tapi closing lambat?</h2>
+    <h2 id="masalah-title" class="zm-h2 zm-h2--narrow zy-anim-fade-up">Kenapa tim sales sibuk setiap hari, tapi closing tetap lambat?</h2>
     <div class="zm-ps zy-anim-clip-reveal">
       <div class="zm-ps__col zm-ps__col--before">
-        <h3 class="zm-h3">Sebelum</h3>
+        <h3 class="zm-h3">Saat alat kerja masih terpisah</h3>
         <ul class="zm-ps__list">
-          <li>Lead tercatat di spreadsheet dan chat pribadi</li>
-          <li>Penawaran dibuat manual di Word, revisinya hilang</li>
-          <li>Tagihan dikirim satu-satu, pembayaran dicek manual</li>
-          <li>Tidak ada yang tahu deal mana yang macet</li>
+          <li>Prospek tersebar di spreadsheet dan chat pribadi tim</li>
+          <li>Penawaran disusun manual di dokumen terpisah, revisinya tercecer</li>
+          <li>Invoice dikirim satu per satu, status bayar dicek manual</li>
+          <li>Pimpinan sulit melihat deal mana yang butuh tindak lanjut</li>
         </ul>
       </div>
       <div class="zm-ps__col zm-ps__col--after">
-        <h3 class="zm-h3">Dengan Zyad Cloud</h3>
+        <h3 class="zm-h3">Saat semua menyatu di Zyad Cloud</h3>
         <ul class="zm-ps__list">
-          <li>Setiap lead masuk CRM dengan SOP follow-up otomatis</li>
-          <li>Penawaran dari katalog, dikirim via WhatsApp/email, disetujui online</li>
-          <li>Invoice dan tagihan berulang terbit otomatis, bayar online via DOKU</li>
-          <li>Pipeline menunjukkan posisi setiap deal secara real-time</li>
+          <li>Kiriman formulir masuk CRM otomatis lengkap dengan SOP follow-up</li>
+          <li>Penawaran ditarik dari katalog produk, dikirim via WA/email, disetujui online</li>
+          <li>Invoice &amp; tagihan berulang terbit otomatis, lunas langsung tercatat via DOKU</li>
+          <li>Papan pipeline visual menunjukkan posisi setiap peluang secara real-time</li>
         </ul>
       </div>
     </div>
   </div>
 </section>
 
-<section id="alur" class="zm-sec zm-sec--surface" aria-labelledby="alur-title">
+<section id="produk" class="zm-sec zm-sec--surface" aria-labelledby="produk-title">
   <div class="zm-wrap">
-    <h2 id="alur-title" class="zm-h2">Satu alur, satu sumber data</h2>
-    <p class="zm-lead zm-lead--narrow">Setiap tahap mengalir ke tahap berikutnya tanpa input ulang.</p>
+    <div class="zm-head-center zy-anim-fade-up">
+      <p class="zm-eyebrow zm-eyebrow--center">Lihat Produk Nyata</p>
+      <h2 id="produk-title" class="zm-h2">Dirancang untuk kerja harian tim sales, finance, dan marketing</h2>
+      <p class="zm-lead zm-lead--center">Setiap modul berbagi satu basis data pelanggan sehingga tim tidak perlu salin-tempel antar aplikasi.</p>
+    </div>
+
+    <div class="zm-showcases">
+      <article class="zm-showcase">
+        <div class="zm-showcase__copy zy-anim-slide-left">
+          <span class="zm-tag">CRM &amp; Sales Pipeline</span>
+          <h3 class="zm-h3 zm-h3--lg">Pantau setiap peluang dari prospek sampai menang</h3>
+          <p class="zm-p">Kelola leads, kontak, perusahaan, dan papan Kanban pipeline yang bisa disesuaikan dengan tahapan penjualan bisnis Anda.</p>
+          <ul class="zm-check-list">
+            <li>Playbook &amp; langkah tindak lanjut otomatis untuk setiap lead baru</li>
+            <li>Pindah tahap deal cukup geser kartu atau ubah dari detail peluang</li>
+            <li>Riwayat catatan, aktivitas, dan pesan WhatsApp tersimpan rapi</li>
+          </ul>
+        </div>
+        <div class="zm-showcase__media zy-anim-slide-right zy-tilt">
+          <div class="zm-window zm-window--sm">
+            <div class="zm-window__bar" aria-hidden="true">
+              <span class="zm-window__dots"><i></i><i></i><i></i></span>
+              <span class="zm-window__url">app.zyad.cloud/app/crm/deals</span>
+            </div>
+            <img class="zm-window__img" src="/landing-templates/zyad-marketing/crm-pipeline.png" alt="Tampilan papan Sales Pipeline CRM Zyad Cloud" width="1366" height="840" loading="lazy">
+          </div>
+        </div>
+      </article>
+
+      <article class="zm-showcase zm-showcase--rev">
+        <div class="zm-showcase__copy zy-anim-slide-right">
+          <span class="zm-tag">Penawaran, Order &amp; Penagihan</span>
+          <h3 class="zm-h3 zm-h3--lg">Penawaran online, invoice otomatis, dan pembayaran DOKU</h3>
+          <p class="zm-p">Susun quotation PDF dari katalog produk, konversi ke sales order dalam satu klik, lalu terbitkan invoice sekali bayar maupun tagihan berulang.</p>
+          <ul class="zm-check-list">
+            <li>Pelanggan menyetujui penawaran dan membayar langsung dari tautan</li>
+            <li>Status Draft, Terbit, Jatuh Tempo, hingga Lunas tercatat otomatis</li>
+            <li>Mendukung transfer virtual account, e-wallet, dan kartu via DOKU</li>
+          </ul>
+        </div>
+        <div class="zm-showcase__media zy-anim-slide-left zy-tilt">
+          <div class="zm-window zm-window--sm">
+            <div class="zm-window__bar" aria-hidden="true">
+              <span class="zm-window__dots"><i></i><i></i><i></i></span>
+              <span class="zm-window__url">app.zyad.cloud/app/billing/invoices</span>
+            </div>
+            <img class="zm-window__img" src="/landing-templates/zyad-marketing/billing-invoices.png" alt="Tampilan daftar Invoice dan status pembayaran di Zyad Cloud" width="1366" height="840" loading="lazy">
+          </div>
+        </div>
+      </article>
+
+      <article class="zm-showcase">
+        <div class="zm-showcase__copy zy-anim-slide-left">
+          <span class="zm-tag">Landing Page Builder &amp; Domain</span>
+          <h3 class="zm-h3 zm-h3--lg">Bangun halaman jualan sendiri yang langsung tersambung ke CRM</h3>
+          <p class="zm-p">Rancang halaman promosi dengan editor visual WYSIWYG, tema situs global, kartu harga langsung dari katalog, dan formulir konsultasi otomatis.</p>
+          <ul class="zm-check-list">
+            <li>Tampilan di editor sama dengan hasil publish di Desktop, Tablet, &amp; Mobile</li>
+            <li>Setiap kiriman formulir langsung tersimpan dan masuk pipeline CRM</li>
+            <li>Publikasi di subdomain .zyad.cloud atau hubungkan domain sendiri</li>
+          </ul>
+        </div>
+        <div class="zm-showcase__media zy-anim-slide-right zy-tilt">
+          <div class="zm-window zm-window--sm">
+            <div class="zm-window__bar" aria-hidden="true">
+              <span class="zm-window__dots"><i></i><i></i><i></i></span>
+              <span class="zm-window__url">app.zyad.cloud/app/landing-pages/content</span>
+            </div>
+            <img class="zm-window__img" src="/landing-templates/zyad-marketing/landing-editor.png" alt="Tampilan Page Editor visual Zyad Cloud" width="1366" height="840" loading="lazy">
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="alur" class="zm-sec" aria-labelledby="alur-title">
+  <div class="zm-wrap">
+    <h2 id="alur-title" class="zm-h2 zy-anim-fade-up">Satu alur, satu sumber data</h2>
+    <p class="zm-lead zm-lead--narrow zy-anim-fade-up">Setiap tahap mengalir ke tahap berikutnya tanpa input ulang.</p>
     <div class="zm-flow__line zy-parallax-slow" aria-hidden="true"></div>
     <ol class="zm-flow zy-stagger zy-anim-fade-up">
-        <li class="zm-flow__item">
-          <span class="zm-flow__no">1</span>
-          <h3 class="zm-h3">Landing page</h3>
-          <p class="zm-p">Tarik calon pelanggan dengan halaman yang Anda buat sendiri.</p>
-        </li>
-        <li class="zm-flow__item">
-          <span class="zm-flow__no">2</span>
-          <h3 class="zm-h3">Lead</h3>
-          <p class="zm-p">Form masuk langsung ke CRM, SOP follow-up berjalan.</p>
-        </li>
-        <li class="zm-flow__item">
-          <span class="zm-flow__no">3</span>
-          <h3 class="zm-h3">Deal</h3>
-          <p class="zm-p">Pantau peluang di pipeline sesuai tahapan penjualan Anda.</p>
-        </li>
-        <li class="zm-flow__item">
-          <span class="zm-flow__no">4</span>
-          <h3 class="zm-h3">Penawaran</h3>
-          <p class="zm-p">Susun dari katalog produk, kirim, dan biarkan pelanggan menyetujui online.</p>
-        </li>
-        <li class="zm-flow__item">
-          <span class="zm-flow__no">5</span>
-          <h3 class="zm-h3">Sales order</h3>
-          <p class="zm-p">Penawaran disetujui menjadi pesanan dalam satu klik.</p>
-        </li>
-        <li class="zm-flow__item">
-          <span class="zm-flow__no">6</span>
-          <h3 class="zm-h3">Invoice &amp; tagihan</h3>
-          <p class="zm-p">Invoice pertama dan tagihan berulang terbit otomatis, dibayar online.</p>
-        </li>
+      <li class="zm-flow__item"><span class="zm-flow__no">1</span><h3 class="zm-h3">Landing page</h3><p class="zm-p">Tarik calon pelanggan lewat halaman yang Anda susun sendiri.</p></li>
+      <li class="zm-flow__item"><span class="zm-flow__no">2</span><h3 class="zm-h3">Lead CRM</h3><p class="zm-p">Form masuk otomatis ke CRM beserta pengingat follow-up.</p></li>
+      <li class="zm-flow__item"><span class="zm-flow__no">3</span><h3 class="zm-h3">Deal</h3><p class="zm-p">Pantau peluang berjalan di papan pipeline visual.</p></li>
+      <li class="zm-flow__item"><span class="zm-flow__no">4</span><h3 class="zm-h3">Penawaran</h3><p class="zm-p">Kirim quotation PDF via WhatsApp/email untuk persetujuan online.</p></li>
+      <li class="zm-flow__item"><span class="zm-flow__no">5</span><h3 class="zm-h3">Sales order</h3><p class="zm-p">Konversi penawaran yang disetujui menjadi pesanan dalam satu klik.</p></li>
+      <li class="zm-flow__item"><span class="zm-flow__no">6</span><h3 class="zm-h3">Invoice lunas</h3><p class="zm-p">Tagihan sekali bayar atau berulang terbit dan tercatat otomatis.</p></li>
     </ol>
-  </div>
-</section>
-
-<section id="fitur" class="zm-sec" aria-labelledby="fitur-title">
-  <div class="zm-wrap">
-    <h2 id="fitur-title" class="zm-h2 zm-h2--narrow">Semua yang dibutuhkan tim penjualan dan keuangan Anda</h2>
-    <div class="zm-bento">
-        <article class="zm-card zm-bento__crm zy-tilt zy-hover-glow zy-anim-fade-up">
-          <h3 class="zm-h3">CRM &amp; SOP follow-up</h3>
-          <p class="zm-p">Lead, kontak, perusahaan, dan pipeline dengan langkah follow-up otomatis untuk setiap lead baru.</p>
-        </article>
-        <article class="zm-card zm-bento__quote zy-tilt zy-hover-glow zy-anim-fade-up">
-          <h3 class="zm-h3">Penawaran online</h3>
-          <p class="zm-p">PDF profesional, kirim via WhatsApp atau email, pelanggan menyetujui atau meminta revisi lewat tautan.</p>
-        </article>
-        <article class="zm-card zm-bento__bill zy-tilt zy-hover-glow zy-anim-fade-up">
-          <h3 class="zm-h3">Tagihan berulang + DOKU</h3>
-          <p class="zm-p">Kontrak, invoice periodik, dan pembayaran online yang tercatat otomatis.</p>
-        </article>
-        <article class="zm-card zm-bento__page zy-tilt zy-hover-glow zy-anim-fade-up">
-          <h3 class="zm-h3">Landing page builder</h3>
-          <p class="zm-p">Editor visual di subdomain .zyad.cloud, form yang langsung menjadi lead.</p>
-        </article>
-        <article class="zm-card zm-bento__wa zy-tilt zy-hover-glow zy-anim-fade-up">
-          <h3 class="zm-h3">WhatsApp</h3>
-          <p class="zm-p">Hubungkan nomor bisnis Anda untuk follow-up langsung dari detail lead.</p>
-        </article>
-        <article class="zm-card zm-bento__role zy-tilt zy-hover-glow zy-anim-fade-up">
-          <h3 class="zm-h3">User &amp; hak akses</h3>
-          <p class="zm-p">Atur peran dan izin tim per workspace.</p>
-        </article>
-    </div>
-  </div>
-</section>
-
-<section class="zm-sec zm-sec--surface" aria-label="Untuk siapa">
-  <div class="zm-wrap zm-who">
-    <div class="zm-who__panel zm-who__panel--light">
-      <h3 class="zm-h3 zm-h3--lg">Bisnis kecil &amp; freelancer</h3>
-      <p class="zm-lead">Daftar sendiri dalam hitungan menit, pilih paket, langsung pakai.</p>
-      <div class="zm-actions"><a class="zm-btn zm-btn--primary" href="#harga">Lihat harga</a></div>
-    </div>
-    <div class="zm-who__panel zm-who__panel--dark">
-      <h3 class="zm-h3 zm-h3--lg">Perusahaan menengah &amp; enterprise</h3>
-      <p class="zm-lead">Workflow disesuaikan proses Anda, onboarding dan migrasi data didampingi, multi-workspace dengan hak akses lanjutan.</p>
-      <div class="zm-actions"><a class="zm-btn zm-btn--light" href="#konsultasi">Bicara dengan tim kami</a></div>
-    </div>
   </div>
 </section>
 
 <section id="harga" class="zm-sec zm-sec--surface zm-pricing" aria-label="Harga">
   <div class="zm-wrap">
-    <div data-zyad-slot="catalog-pricing" data-zyad-config='{"title":"Pilih paket sesuai tahap bisnis Anda","subtitle":"Mulai gratis, bayar saat Anda siap berkembang.","categoryIds":[],"defaultFrequency":"monthly","featuredCode":null,"showYearlySavings":true,"enterpriseCard":{"enabled":true,"title":"Enterprise / Business","points":["Workflow disesuaikan proses bisnis Anda","Onboarding & migrasi data didampingi","Multi-workspace & hak akses lanjutan","Support prioritas"]},"contactHref":"#konsultasi"}'></div>
+    <div data-zyad-slot="catalog-pricing" data-zyad-config='{"title":"Pilih paket sesuai tahap bisnis Anda","subtitle":"Mulai gratis, tingkatkan kapan saja saat tim dan transaksi bertumbuh.","categoryIds":[],"defaultFrequency":"monthly","featuredCode":null,"showYearlySavings":true,"enterpriseCard":{"enabled":true,"title":"Enterprise / Business","points":["Workflow disesuaikan proses bisnis Anda","Onboarding &amp; migrasi data didampingi","Multi-workspace &amp; hak akses lanjutan","Support prioritas tim lokal"]},"contactHref":"#konsultasi"}'></div>
   </div>
 </section>
 
-<section class="zm-sec" aria-labelledby="kenapa-title">
-  <div class="zm-wrap">
-    <h2 id="kenapa-title" class="zm-h2">Kenapa Zyad</h2>
-    <div class="zm-pillars">
-        <div class="zm-pillar zy-scale-in-scroll">
-          <h3 class="zm-h3">Lebih terjangkau</h3>
-          <p class="zm-p">Fitur CRM hingga penagihan dengan biaya yang lebih ringan dari CRM global.</p>
-        </div>
-        <div class="zm-pillar zy-scale-in-scroll">
-          <h3 class="zm-h3">Fleksibel</h3>
-          <p class="zm-p">Pipeline, SOP follow-up, dan katalog mengikuti cara kerja bisnis Anda.</p>
-        </div>
-        <div class="zm-pillar zy-scale-in-scroll">
-          <h3 class="zm-h3">Terintegrasi</h3>
-          <p class="zm-p">Penjualan, penawaran, dan penagihan berbagi data yang sama.</p>
-        </div>
-        <div class="zm-pillar zy-scale-in-scroll">
-          <h3 class="zm-h3">Support lokal</h3>
-          <p class="zm-p">Tim kami berbahasa Indonesia dan memahami cara bisnis di sini.</p>
-        </div>
+<section class="zm-sec" aria-label="Untuk siapa">
+  <div class="zm-wrap zm-who">
+    <div class="zm-who__panel zm-who__panel--light zy-hover-lift">
+      <h3 class="zm-h3 zm-h3--lg">Bisnis berkembang &amp; tim sales</h3>
+      <p class="zm-lead">Daftar sendiri dalam hitungan menit, pilih paket dari katalog, dan langsung pakai seluruh modul inti.</p>
+      <div class="zm-actions"><a class="zm-btn zm-btn--primary" href="#harga">Lihat paket harga</a></div>
+    </div>
+    <div class="zm-who__panel zm-who__panel--dark zy-hover-lift">
+      <h3 class="zm-h3 zm-h3--lg">Perusahaan menengah &amp; enterprise</h3>
+      <p class="zm-lead">Workflow disesuaikan proses Anda, onboarding dan migrasi data didampingi, serta multi-workspace dengan kontrol peran ketat.</p>
+      <div class="zm-actions"><a class="zm-btn zm-btn--light" href="#konsultasi">Bicara dengan tim kami</a></div>
     </div>
   </div>
 </section>
@@ -177,59 +187,28 @@
   <div class="zm-wrap zm-faq">
     <h2 id="faq-title" class="zm-h2 zm-faq__title">Pertanyaan umum</h2>
     <div class="zm-faq__list">
-        <details class="zm-faq__item">
-          <summary class="zm-faq__q">Apakah ada paket gratis?</summary>
-          <p class="zm-faq__a">Ada. Daftar dengan akun Google dan mulai pakai fitur dasar tanpa kartu kredit.</p>
-        </details>
-        <details class="zm-faq__item">
-          <summary class="zm-faq__q">Bagaimana cara pembayarannya?</summary>
-          <p class="zm-faq__a">Pembayaran online melalui DOKU (transfer bank virtual account, e-wallet, kartu) per bulan atau per tahun.</p>
-        </details>
-        <details class="zm-faq__item">
-          <summary class="zm-faq__q">Bisakah saya pindah paket?</summary>
-          <p class="zm-faq__a">Untuk saat ini perubahan paket setelah pembayaran dibantu oleh tim kami. Hubungi kami lewat form konsultasi.</p>
-        </details>
-        <details class="zm-faq__item">
-          <summary class="zm-faq__q">Apa yang terjadi bila tagihan terlambat dibayar?</summary>
-          <p class="zm-faq__a">Kami mengirim pengingat lewat email. Workspace ditangguhkan bila tagihan belum dibayar 7 hari setelah jatuh tempo, dan aktif kembali otomatis setelah dibayar.</p>
-        </details>
-        <details class="zm-faq__item">
-          <summary class="zm-faq__q">Bisakah data dari sistem lama dipindahkan?</summary>
-          <p class="zm-faq__a">Untuk paket Enterprise / Business, tim kami mendampingi migrasi data Anda.</p>
-        </details>
-        <details class="zm-faq__item">
-          <summary class="zm-faq__q">Apakah tersedia support?</summary>
-          <p class="zm-faq__a">Ya, support berbahasa Indonesia melalui email dan WhatsApp.</p>
-        </details>
+      <details class="zm-faq__item"><summary class="zm-faq__q">Apakah ada paket gratis?</summary><p class="zm-faq__a">Ada. Daftar dengan akun Google atau email dan mulai pakai fitur dasar tanpa kartu kredit.</p></details>
+      <details class="zm-faq__item"><summary class="zm-faq__q">Bagaimana cara pembayarannya?</summary><p class="zm-faq__a">Pembayaran online melalui DOKU (virtual account bank, e-wallet, kartu) dengan pilihan siklus bulanan atau tahunan.</p></details>
+      <details class="zm-faq__item"><summary class="zm-faq__q">Bisakah landing page memakai domain sendiri?</summary><p class="zm-faq__a">Bisa. Anda mendapat subdomain .zyad.cloud otomatis dan dapat menghubungkan domain kustom atau mendaftarkan domain baru langsung dari workspace.</p></details>
+      <details class="zm-faq__item"><summary class="zm-faq__q">Bisakah saya pindah paket?</summary><p class="zm-faq__a">Bisa. Tim kami membantu penyesuaian paket saat kebutuhan workspace dan jumlah tim Anda meningkat.</p></details>
+      <details class="zm-faq__item"><summary class="zm-faq__q">Bisakah data dari sistem lama dipindahkan?</summary><p class="zm-faq__a">Untuk paket Enterprise / Business, tim kami mendampingi proses migrasi data kontak, produk, dan alur kerja Anda.</p></details>
     </div>
   </div>
 </section>
 
 <section id="konsultasi" class="zm-sec" aria-labelledby="konsultasi-title">
-  <div class="zm-wrap zm-consult">
-    <div class="zm-consult__copy">
-      <h2 id="konsultasi-title" class="zm-h2">Bicara dengan tim kami</h2>
-      <p class="zm-lead">Ceritakan proses bisnis Anda. Kami bantu menilai apakah Zyad Cloud cocok, tanpa komitmen.</p>
-      <h3 class="zm-h3">Yang Anda dapat dari sesi demo</h3>
-      <ul class="zm-points">
-        <li>Demo alur lead sampai invoice dengan contoh bisnis Anda</li>
-        <li>Rekomendasi paket dan konfigurasi</li>
-        <li>Perkiraan waktu onboarding</li>
-      </ul>
-    </div>
-    <div class="zm-consult__form">
-      <div data-zyad-slot="lead-form" data-zyad-config='{"style":"split","split":{"title":"Bicarakan kebutuhan bisnis Anda","points":["Demo 30 menit bersama tim kami","Rekomendasi paket sesuai alur bisnis Anda","Didukung tim lokal Indonesia"]}}'></div>
-    </div>
+  <div class="zm-wrap">
+    <div data-zyad-slot="lead-form" data-zyad-config='{"style":"split","split":{"title":"Bicarakan kebutuhan bisnis Anda","points":["Demo 30 menit bersama tim kami","Rekomendasi paket sesuai alur bisnis Anda","Didukung tim lokal Indonesia"]}}'></div>
   </div>
 </section>
 
 <section class="zm-cta" aria-labelledby="cta-title">
   <div class="zm-wrap zm-cta__in">
-    <span class="zm-cta__node zy-float" aria-hidden="true"></span>
-    <h2 id="cta-title" class="zm-h2 zm-h2--light">Mulai rapikan penjualan Anda hari ini.</h2>
+    <span class="zm-cta__node" aria-hidden="true"></span>
+    <h2 id="cta-title" class="zm-h2 zm-h2--light">Rapikan alur penjualan dan penagihan bisnis Anda hari ini.</h2>
     <div class="zm-actions zm-actions--center">
-      <a class="zm-btn zm-btn--grad" href="/auth/register">Mulai gratis</a>
-      <a class="zm-btn zm-btn--outline-light" href="#konsultasi">Minta demo</a>
+      <a class="zm-btn zm-btn--grad" href="/auth/register">Mulai gratis sekarang</a>
+      <a class="zm-btn zm-btn--outline-light" href="#konsultasi">Jadwalkan demo</a>
     </div>
   </div>
 </section>

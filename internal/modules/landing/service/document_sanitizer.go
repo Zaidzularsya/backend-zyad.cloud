@@ -31,6 +31,10 @@ func buildGrapesHTMLPolicy() *bluemonday.Policy {
 		"table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col",
 		"button", "label",
 		"details", "summary",
+		// Safe inline SVG geometric primitives for static icons (no script/use/foreignObject/animate).
+		"svg", "g", "path", "circle", "rect", "line", "polyline", "polygon",
+		// Video embeds — restricted strictly to YouTube/Vimeo embed URLs below.
+		"iframe",
 	)
 
 	// Global structural / styling attributes.
@@ -49,6 +53,15 @@ func buildGrapesHTMLPolicy() *bluemonday.Policy {
 	p.AllowAttrs("colspan", "rowspan", "scope").OnElements("td", "th")
 	p.AllowAttrs("span").OnElements("col", "colgroup")
 	p.AllowAttrs("open").OnElements("details")
+	p.AllowAttrs("viewBox", "xmlns", "width", "height", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "focusable").OnElements("svg")
+	p.AllowAttrs("fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "transform").OnElements("g")
+	p.AllowAttrs("d", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin").OnElements("path")
+	p.AllowAttrs("cx", "cy", "r", "fill", "stroke", "stroke-width").OnElements("circle")
+	p.AllowAttrs("x", "y", "width", "height", "rx", "ry", "fill", "stroke", "stroke-width").OnElements("rect")
+	p.AllowAttrs("x1", "y1", "x2", "y2", "stroke", "stroke-width", "stroke-linecap").OnElements("line")
+	p.AllowAttrs("points", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin").OnElements("polyline", "polygon")
+	p.AllowAttrs("src").Matching(safeVideoIframeSrcRe).OnElements("iframe")
+	p.AllowAttrs("width", "height", "title", "frameborder", "allow", "allowfullscreen", "loading", "referrerpolicy").OnElements("iframe")
 
 	p.AllowStandardURLs()
 	p.AllowURLSchemes("http", "https", "mailto", "tel")
@@ -60,6 +73,10 @@ func buildGrapesHTMLPolicy() *bluemonday.Policy {
 }
 
 var (
+	// Strict allowlist for embedded video iframes (YouTube / Vimeo only).
+	safeVideoIframeSrcRe = regexp.MustCompile(`^https://(?:www\.youtube\.com/embed/|www\.youtube-nocookie\.com/embed/|player\.vimeo\.com/video/)[A-Za-z0-9_-]+(?:\?[A-Za-z0-9_=&%-]+)?$`)
+	iframeTagRe          = regexp.MustCompile(`(?is)<iframe\b[^>]*>.*?</iframe>`)
+	iframeSrcAttrRe      = regexp.MustCompile(`(?i)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 	// Standalone executable / exfiltration keywords (url() targets are handled
 	// separately by isSafeCSSURL).
 	cssDangerRe = regexp.MustCompile(`(?i)(expression\s*\(|-moz-binding|behaviou?r\s*:|@import|@charset)`)
@@ -124,10 +141,29 @@ func sanitizeInlineStyles(html string) string {
 	})
 }
 
+// stripDisallowedIframes removes any <iframe> whose src was rejected or absent
+// (bluemonday strips the disallowed src attribute, leaving an empty <iframe>).
+func stripDisallowedIframes(html string) string {
+	return iframeTagRe.ReplaceAllStringFunc(html, func(tag string) string {
+		m := iframeSrcAttrRe.FindStringSubmatch(tag)
+		if len(m) < 2 {
+			return ""
+		}
+		src := m[1]
+		if src == "" {
+			src = m[2]
+		}
+		if !safeVideoIframeSrcRe.MatchString(strings.TrimSpace(src)) {
+			return ""
+		}
+		return tag
+	})
+}
+
 // SanitizeGrapesHTML returns page-builder HTML with every executable construct
 // removed and inline styles re-sanitized as CSS.
 func SanitizeGrapesHTML(html string) string {
-	return sanitizeInlineStyles(grapesHTMLPolicy.Sanitize(html))
+	return stripDisallowedIframes(sanitizeInlineStyles(grapesHTMLPolicy.Sanitize(html)))
 }
 
 // SanitizeGrapesCSS returns the exported stylesheet with unsafe constructs removed.

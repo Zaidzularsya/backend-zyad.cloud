@@ -16,8 +16,6 @@ import (
 
 var pageTemplateSlugPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-const catalogPricingSlot = "catalog-pricing"
-
 func templateValidationError(msg string) error {
 	return coreerrors.New("VALIDATION_ERROR", msg, http.StatusUnprocessableEntity)
 }
@@ -42,12 +40,11 @@ func ValidatePageTemplateMeta(name, slug, category, description string, sortOrde
 	return nil
 }
 
-// LockPlatformOnly memaksa platform_only bila markup memakai slot katalog (K13).
-func LockPlatformOnly(markup string, requested bool) bool {
-	if requested {
-		return true
-	}
-	return strings.Contains(markup, `data-zyad-slot="`+catalogPricingSlot+`"`)
+// LockPlatformOnly menghormati flag platform_only yang diminta admin/seed.
+// Slot catalog-pricing kini juga mendukung tenant (katalog produk milik tenant
+// sendiri), sehingga tidak lagi memaksa template menjadi khusus platform.
+func LockPlatformOnly(_ string, requested bool) bool {
+	return requested
 }
 
 func isTenantSentinel(n *html.Node) bool {

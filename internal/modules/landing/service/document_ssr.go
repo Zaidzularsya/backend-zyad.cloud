@@ -25,7 +25,7 @@ const ssrBaseCSS = `*,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0}
 img,video,iframe{max-width:100%}`
 
-const ssrChromeCSS = `.zyad-tenant-header{padding:14px 24px;font-family:'Inter','Segoe UI',system-ui,sans-serif}
+const ssrChromeCSS = `.zyad-tenant-header{padding:14px 24px;font-family:var(--zy-font-body,'Inter','Segoe UI',system-ui,sans-serif)}
 .zyad-tenant-header--solid{background:#fff;border-bottom:1px solid #e5e7eb}
 .zyad-tenant-header--glass{background:rgba(255,255,255,.72);backdrop-filter:blur(8px);border-bottom:1px solid #e5e7eb}
 .zyad-tenant-header--transparent{background:transparent}
@@ -38,31 +38,33 @@ const ssrChromeCSS = `.zyad-tenant-header{padding:14px 24px;font-family:'Inter',
 .zyad-tenant-header--group-right .zyad-tenant-header__inner{justify-content:flex-end}
 .zyad-tenant-header--split .zyad-tenant-header__nav{margin-left:auto}
 .zyad-tenant-header--spread .zyad-tenant-header__nav{flex:1;justify-content:center}
-.zyad-tenant-header__brand{display:flex;flex:0 0 auto;align-items:center;gap:8px;font-weight:700;color:var(--zyad-header-brand-color, #0f172a);text-decoration:none;font-size:16px}
+.zyad-tenant-header__brand{display:flex;flex:0 0 auto;align-items:center;gap:8px;font-weight:700;color:var(--zyad-header-brand-color,#0f172a);text-decoration:none;font-size:16px}
 .zyad-tenant-header__brand img{height:28px;width:auto;display:block}
 .zyad-tenant-header__nav{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
-.zyad-tenant-header__nav a{color:var(--zyad-header-nav-color, #475569);text-decoration:none;font-size:14px;font-weight:500}
-.zyad-tenant-header__action{display:inline-block;flex:0 0 auto;padding:9px 18px;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;font-size:14px;text-decoration:none;white-space:nowrap}
-.zyad-tenant-footer{padding:48px 24px;background:#0f172a;color:#cbd5e1;font-size:14px}
+.zyad-tenant-header__nav a{color:var(--zyad-header-nav-color,#475569);text-decoration:none;font-size:14px;font-weight:500}
+.zyad-tenant-header__action{display:inline-block;flex:0 0 auto;padding:9px 18px;border-radius:var(--zy-radius,8px);background:var(--zy-primary,#0058be);color:#fff;font-weight:600;font-size:14px;text-decoration:none;white-space:nowrap}
+.zyad-tenant-footer{padding:48px 24px;background:var(--zy-footer-bg,#0b1f3a);color:var(--zy-footer-ink,#cbd5e1);font-family:var(--zy-font-body,'Inter','Segoe UI',system-ui,sans-serif);font-size:14px}
 .zyad-tenant-footer__top{max-width:1120px;margin:0 auto;display:flex;flex-wrap:wrap;gap:32px;justify-content:space-between}
+.zyad-tenant-footer__brand-wrap{max-width:300px;display:flex;flex-direction:column;gap:10px}
 .zyad-tenant-footer__brand{display:flex;align-items:center;gap:10px;color:#fff;font-weight:800;font-size:16px}
 .zyad-tenant-footer__brand img{height:28px;width:auto}
+.zyad-tenant-footer__desc{margin:0;color:var(--zy-footer-ink,#cbd5e1);font-size:13px;line-height:1.6;opacity:.85}
 .zyad-tenant-footer__title{color:#fff;font-weight:600;margin:0 0 10px}
 .zyad-tenant-footer__col nav{display:flex;flex-direction:column;gap:6px}
-.zyad-tenant-footer__col a{color:#cbd5e1;text-decoration:none}
-.zyad-tenant-footer__copyright{max-width:1120px;margin:28px auto 0;border-top:1px solid #1e293b;padding-top:16px;font-size:13px}
-.zyad-pricing-plans{padding:64px 24px;font-family:'Inter','Segoe UI',system-ui,sans-serif}
+.zyad-tenant-footer__col a{color:var(--zy-footer-ink,#cbd5e1);text-decoration:none}
+.zyad-tenant-footer__copyright{max-width:1120px;margin:28px auto 0;border-top:1px solid rgba(255,255,255,.14);padding-top:16px;font-size:13px}
+.zyad-pricing-plans{padding:64px 24px;font-family:var(--zy-font-body,'Inter','Segoe UI',system-ui,sans-serif)}
 .zyad-pricing-plans__grid{max-width:1120px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}
-.zyad-pricing-plans__card{padding:32px 28px;border:1px solid #e2e8f0;border-radius:16px;background:#fff}
-.zyad-pricing-plans__card--featured{border-color:#465fff;box-shadow:0 12px 32px rgba(70,95,255,.16)}
-.zyad-pricing-plans__badge{display:inline-block;margin:0 0 12px;padding:4px 10px;border-radius:999px;background:#465fff;color:#fff;font-size:12px;font-weight:600}
-.zyad-pricing-plans__name{margin:0 0 8px;font-size:18px;font-weight:700;color:#0f172a}
-.zyad-pricing-plans__price{margin:0 0 4px;font-size:32px;font-weight:800;color:#0f172a}
-.zyad-pricing-plans__interval{font-size:14px;font-weight:500;color:#64748b}
-.zyad-pricing-plans__desc{margin:8px 0 20px;font-size:14px;color:#475569}
+.zyad-pricing-plans__card{padding:32px 28px;border:1px solid #e2e8f0;border-radius:var(--zy-radius,16px);background:var(--zy-surface,#fff)}
+.zyad-pricing-plans__card--featured{border-color:var(--zy-primary,#0058be);box-shadow:0 12px 32px rgba(0,88,190,.14)}
+.zyad-pricing-plans__badge{display:inline-block;margin:0 0 12px;padding:4px 10px;border-radius:999px;background:var(--zy-primary,#0058be);color:#fff;font-size:12px;font-weight:600}
+.zyad-pricing-plans__name{margin:0 0 8px;font-size:18px;font-weight:700;color:var(--zy-ink,#0b1f3a)}
+.zyad-pricing-plans__price{margin:0 0 4px;font-size:32px;font-weight:800;color:var(--zy-ink,#0b1f3a)}
+.zyad-pricing-plans__interval{font-size:14px;font-weight:500;color:var(--zy-muted,#64748b)}
+.zyad-pricing-plans__desc{margin:8px 0 20px;font-size:14px;color:var(--zy-muted,#475569)}
 .zyad-pricing-plans__features{list-style:none;margin:0 0 24px;padding:0;display:flex;flex-direction:column;gap:10px;font-size:14px;color:#334155}
-.zyad-pricing-plans__cta{display:block;text-align:center;padding:11px 20px;border-radius:10px;background:#465fff;color:#fff;font-weight:600;text-decoration:none}
-.zyad-pricing-plans__card--featured .zyad-pricing-plans__cta{background:#2563eb}`
+.zyad-pricing-plans__cta{display:block;text-align:center;padding:11px 20px;border-radius:var(--zy-radius,10px);border:1px solid var(--zy-primary,#0058be);background:transparent;color:var(--zy-primary,#0058be);font-weight:600;text-decoration:none}
+.zyad-pricing-plans__card--featured .zyad-pricing-plans__cta{background:var(--zy-primary,#0058be);color:#fff}`
 
 var (
 	navSentinelRe            = regexp.MustCompile(`(?is)<div\b[^>]*\bdata-zyad-slot="tenant-nav"[^>]*>.*?</div>`)
@@ -280,7 +282,8 @@ func RenderGrapesDocument(resolved ResolvedPage) string {
 	if ogImage != "" && strings.HasPrefix(ogImage, "http") {
 		b.WriteString(`<meta property="og:image" content="` + html.EscapeString(ogImage) + `">` + "\n")
 	}
-	b.WriteString("<style>\n" + ssrBaseCSS + "\n" + ssrChromeCSS + "\n" + css + "\n</style>\n")
+	themeCSS := buildSSRThemeCSS(resolved.Branding)
+	b.WriteString("<style>\n" + ssrBaseCSS + "\n" + themeCSS + "\n" + ssrChromeCSS + "\n" + css + "\n</style>\n")
 	b.WriteString("</head>\n<body>\n")
 	b.WriteString(body)
 	b.WriteString("\n</body>\n</html>\n")
@@ -348,12 +351,11 @@ func fillGrapesSentinels(
 			return ""
 		}
 		catalogFilled = true
-		// Catalog pricing is a platform-only slot: tenants that copied the
-		// sentinel get an empty container, never the placeholder.
-		if organizationType != string(coretenant.OrganizationTypePlatform) {
+		// Hanya sembunyikan bila tipe organisasi belum diketahui (fallback defensif).
+		if strings.TrimSpace(organizationType) == "" {
 			return sentinelOpenTag(sentinel) + `</div>`
 		}
-		return sentinelOpenTag(sentinel) + buildCatalogPricingMarkup(parseSSRCatalogPricingTitle(sentinel)) + `</div>`
+		return sentinelOpenTag(sentinel) + buildCatalogPricingMarkup(parseSSRCatalogPricingTitle(sentinel), organizationType) + `</div>`
 	})
 
 	return markup
@@ -395,9 +397,13 @@ func parseSSRCatalogPricingTitle(sentinel string) string {
 // buildCatalogPricingMarkup is the static no-JS placeholder for the
 // catalog-pricing slot. The title was unescaped from an attribute, so it must
 // be re-escaped before landing in HTML.
-func buildCatalogPricingMarkup(title string) string {
+func buildCatalogPricingMarkup(title, organizationType string) string {
+	href := "/auth/register"
+	if organizationType != string(coretenant.OrganizationTypePlatform) {
+		href = "#konsultasi"
+	}
 	return `<section class="zy-slot-catalog-pricing"><h2>` + html.EscapeString(title) +
-		`</h2><a href="/auth/register">Lihat paket harga</a></section>`
+		`</h2><a href="` + href + `">Lihat paket harga</a></section>`
 }
 
 func buildPricingMarkup(plans []ResolvedPricingPlan) string {
@@ -503,7 +509,7 @@ func buildFooterMarkup(branding domain.LandingBranding, columns []ssrChromeColum
 	var b strings.Builder
 	b.WriteString(`<div class="zyad-tenant-footer"><div class="zyad-tenant-footer__top">`)
 
-	b.WriteString(`<div class="zyad-tenant-footer__brand">`)
+	b.WriteString(`<div class="zyad-tenant-footer__brand-wrap"><div class="zyad-tenant-footer__brand">`)
 	if logo := strings.TrimSpace(branding.LogoLightURL); strings.HasPrefix(logo, "https://") ||
 		strings.HasPrefix(logo, "http://") {
 		if !strings.ContainsAny(logo, "\"'<> \t\r\n") {
@@ -513,6 +519,10 @@ func buildFooterMarkup(branding domain.LandingBranding, columns []ssrChromeColum
 	}
 	if branding.CompanyName != "" {
 		b.WriteString(`<span>` + html.EscapeString(branding.CompanyName) + `</span>`)
+	}
+	b.WriteString(`</div>`)
+	if tagline := strings.TrimSpace(branding.Tagline); tagline != "" {
+		b.WriteString(`<p class="zyad-tenant-footer__desc">` + html.EscapeString(tagline) + `</p>`)
 	}
 	b.WriteString(`</div>`)
 
@@ -638,4 +648,62 @@ func safeSSRHref(raw string) string {
 		return href
 	}
 	return "#"
+}
+
+var (
+	safeSSRHexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{3,8}$`)
+	safeSSRRadiusRe   = regexp.MustCompile(`^(\d{1,2})px$`)
+	ssrFontStacks     = map[string]string{
+		"Inter":             `'Inter', 'Segoe UI', system-ui, sans-serif`,
+		"Plus Jakarta Sans": `'Plus Jakarta Sans', 'Inter', system-ui, sans-serif`,
+		"DM Sans":           `'DM Sans', 'Inter', system-ui, sans-serif`,
+		"Merriweather":      `'Merriweather', Georgia, serif`,
+		"System":            `system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`,
+	}
+)
+
+func safeSSRHex(raw, fallback string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || !safeSSRHexColorRe.MatchString(v) {
+		return fallback
+	}
+	return v
+}
+
+func safeSSRRadius(raw, fallback string) string {
+	v := strings.TrimSpace(raw)
+	if !safeSSRRadiusRe.MatchString(v) {
+		return fallback
+	}
+	return v
+}
+
+func safeSSRFontStack(raw string) string {
+	if stack, ok := ssrFontStacks[strings.TrimSpace(raw)]; ok {
+		return stack
+	}
+	return ssrFontStacks["Inter"]
+}
+
+// buildSSRThemeCSS mirrors frontend branding-theme.ts so SSR output carries the
+// same --zy-* site theme tokens as ShadowPageRenderer and GrapesEditor canvas.
+func buildSSRThemeCSS(branding domain.LandingBranding) string {
+	primary := safeSSRHex(branding.Colors.Primary, "#0058be")
+	accent := safeSSRHex(branding.Colors.Accent, "#0ea5e9")
+	surface := safeSSRHex(branding.Colors.Background, "#ffffff")
+	surfaceAlt := safeSSRHex(branding.Colors.Surface, "#f7f9fb")
+	ink := safeSSRHex(branding.Colors.Text, "#0b1f3a")
+	muted := safeSSRHex(branding.Colors.Muted, "#475569")
+	footerBg := safeSSRHex(branding.Colors.Secondary, "#0b1f3a")
+	footerInk := "#cbd5e1"
+	fontHeading := safeSSRFontStack(branding.Typography.HeadingFont)
+	fontBody := safeSSRFontStack(branding.Typography.BodyFont)
+	rawRadius := branding.Shape.ButtonRadius
+	if strings.TrimSpace(rawRadius) == "" {
+		rawRadius = branding.Shape.CardRadius
+	}
+	radius := safeSSRRadius(rawRadius, "12px")
+
+	return fmt.Sprintf(`:root,body{--zy-primary:%s;--zy-accent:%s;--zy-surface:%s;--zy-surface-alt:%s;--zy-ink:%s;--zy-muted:%s;--zy-footer-bg:%s;--zy-footer-ink:%s;--zy-font-heading:%s;--zy-font-body:%s;--zy-radius:%s;background:var(--zy-surface);color:var(--zy-ink);font-family:var(--zy-font-body)}`,
+		primary, accent, surface, surfaceAlt, ink, muted, footerBg, footerInk, fontHeading, fontBody, radius)
 }

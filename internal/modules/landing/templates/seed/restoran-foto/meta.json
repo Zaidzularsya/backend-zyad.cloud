@@ -1,9 +1,9 @@
 {
   "slug": "restoran-foto",
-  "name": "Restoran & Kafe Modern (Foto)",
-  "description": "Halaman restoran atau kafe bergaya gelap dengan foto hidangan dan suasana di Indonesia: menu andalan, cerita, suasana, FAQ, dan formulir reservasi.",
+  "name": "Restoran & Kafe",
+  "description": "Hero kuliner atmosferik terpusat, daftar menu 2 kolom khas restoran, galeri suasana, jam operasional, dan form reservasi meja.",
   "category": "kuliner",
-  "sort_order": 7,
+  "sort_order": 5,
   "platform_only": false,
-  "version": 2
+  "version": 4
 }

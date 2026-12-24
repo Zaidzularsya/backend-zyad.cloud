@@ -14,10 +14,8 @@ func TestLoadSeeds_ValidAndComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"asosiasi", "asosiasi-foto", "company-profile", "event", "isp-foto", "isp-rtrw-net",
-		"jasa-foto", "jasa-profesional", "klinik", "klinik-foto", "portfolio", "pricing",
-		"properti", "properti-foto", "restoran-foto", "restoran-kafe", "saas",
-		"sekolah-foto", "sekolah-kursus", "toko-foto", "toko-umkm", "zyad-marketing",
+		"asosiasi-foto", "isp-foto", "jasa-foto", "klinik-foto",
+		"properti-foto", "restoran-foto", "sekolah-foto", "toko-foto", "zyad-marketing",
 	}
 	if len(seeds) != len(want) {
 		t.Fatalf("got %d seeds, want %d", len(seeds), len(want))
@@ -32,22 +30,22 @@ func TestLoadSeeds_ValidAndComplete(t *testing.T) {
 		if s.Version < 1 || s.HTML == "" || s.Name == "" {
 			t.Errorf("%s: incomplete seed", s.Slug)
 		}
-		if s.Slug == "zyad-marketing" != s.PlatformOnly {
+		if (s.Slug == "zyad-marketing") != s.PlatformOnly {
 			t.Errorf("%s: platform_only = %v", s.Slug, s.PlatformOnly)
 		}
 	}
 }
 
-// leadFormStyles = pemetaan gaya Form Konsultasi per template (spec Form Konsultasi Fleksibel §7).
+// leadFormStyles = pemetaan gaya Form Konsultasi per template unggulan.
 var leadFormStyles = map[string]string{
-	"klinik": "minimal", "klinik-foto": "glass",
-	"sekolah-kursus": "kartu", "sekolah-foto": "glass",
-	"asosiasi": "kartu", "asosiasi-foto": "glass",
-	"isp-rtrw-net": "inline", "isp-foto": "glass",
-	"jasa-profesional": "split", "jasa-foto": "split",
-	"toko-umkm": "inline", "toko-foto": "kartu",
-	"restoran-kafe": "minimal", "restoran-foto": "glass",
-	"properti": "minimal", "properti-foto": "glass",
+	"klinik-foto":    "minimal",
+	"sekolah-foto":   "kartu",
+	"asosiasi-foto":  "kartu",
+	"isp-foto":       "glass",
+	"jasa-foto":      "split",
+	"toko-foto":      "kartu",
+	"restoran-foto":  "glass",
+	"properti-foto":  "minimal",
 	"zyad-marketing": "split",
 }
 
@@ -67,21 +65,19 @@ func TestSeeds_LeadFormStyles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jasaSplit := splitWant{"Konsultasi gratis 30 menit", []string{
-		"Tanpa biaya dan tanpa komitmen",
-		"Dijawab tim kami dalam 1 hari kerja",
-		"Rekomendasi sesuai kebutuhan Anda",
-	}}
 	splits := map[string]splitWant{
-		"jasa-profesional": jasaSplit,
-		"jasa-foto":        jasaSplit,
+		"jasa-foto": {"Konsultasi gratis 30 menit", []string{
+			"Tanpa biaya dan tanpa komitmen",
+			"Dijawab tim kami dalam 1 hari kerja",
+			"Rekomendasi sesuai kebutuhan Anda",
+		}},
 		"zyad-marketing": {"Bicarakan kebutuhan bisnis Anda", []string{
 			"Demo 30 menit bersama tim kami",
 			"Rekomendasi paket sesuai alur bisnis Anda",
 			"Didukung tim lokal Indonesia",
 		}},
 	}
-	twoColumns := map[string]bool{"sekolah-kursus": true, "asosiasi": true}
+	twoColumns := map[string]bool{"sekolah-foto": true, "asosiasi-foto": true}
 
 	seen := 0
 	for _, s := range seeds {
@@ -130,6 +126,24 @@ func TestSeeds_LeadFormStyles(t *testing.T) {
 	}
 	if seen != len(leadFormStyles) {
 		t.Errorf("checked %d templates, want %d", seen, len(leadFormStyles))
+	}
+}
+
+var shorthandVarCSSRe = regexp.MustCompile(`(?i)(?:^|[;{\s])(?:background|border-radius)\s*:\s*[^;{}]*\bvar\(`)
+
+// TestSeeds_NoShorthandCSSWithVar mencegah bug GrapesJS CSSOM: shorthand
+// `background:` / `border-radius:` yang berisi `var(...)` ikut terhapus saat
+// editor menyimpan halaman. Gunakan `background-color`, `background-image`,
+// atau `border-top-left-radius` dkk.
+func TestSeeds_NoShorthandCSSWithVar(t *testing.T) {
+	seeds, err := LoadSeeds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range seeds {
+		if m := shorthandVarCSSRe.FindString(s.CSS); m != "" {
+			t.Errorf("%s: shorthand CSS dengan var() akan hilang di GrapesJS: %q", s.Slug, m)
+		}
 	}
 }
 

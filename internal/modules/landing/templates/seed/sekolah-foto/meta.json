@@ -1,9 +1,9 @@
 {
   "slug": "sekolah-foto",
-  "name": "Sekolah & Kursus Modern (Foto)",
-  "description": "Halaman sekolah atau lembaga kursus bergaya editorial dengan foto siswa dan kelas di Indonesia: program, keunggulan, alur pendaftaran, galeri, dan formulir minat.",
+  "name": "Sekolah & Lembaga Kursus",
+  "description": "Tata letak kampus terstruktur dengan jenjang program, suasana belajar, alur pendaftaran PPDB, dan formulir pendaftaran 2 kolom.",
   "category": "pendidikan",
-  "sort_order": 2,
+  "sort_order": 7,
   "platform_only": false,
-  "version": 2
+  "version": 4
 }
