@@ -23,7 +23,7 @@ func freePlanByKey(t *testing.T) map[string]json.RawMessage {
 
 func TestFreePlanFeaturesMatchSpecTable(t *testing.T) {
 	want := map[string]string{
-		"landing.enabled": "true", "landing.max_pages": "3", "landing.max_sections_per_page": "12", "landing.custom_domain": "false",
+		"landing.enabled": "true", "landing.max_pages": "3", "landing.max_sections_per_page": "12", "landing.custom_domain": "false", "landing.pro_themes": "false",
 		"domain.enabled": "true", "domain.max_domains": "1",
 		"media.enabled": "true", "media.max_storage_mb": "500", "storage.max_bytes": "524288000", "media.max_file_size_mb": "10",
 		"users.max_users": "2", "users.invite_user": "true",
@@ -75,6 +75,8 @@ func registryFromMigrations(t *testing.T) map[string]string {
 		"000055_seed_billing_features_plans", "000061_seed_product_catalog", "000074_seed_crm_lead_form_feature",
 		"000128_seed_whatsapp_max_sessions_feature", "000144_create_receivable", "000158_entitlement_quota_features",
 		"000159_domain_max_domains_feature", "000160_storage_max_bytes_feature", "000161_tenant_offerable_features",
+		"000168_create_mikrotik_routers", "000193_service_areas",
+		"000212_landing_pro_theme_builder", "000213_mikrotik_max_routers_feature",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "migrations", file+".up.sql"))
 		if err != nil {

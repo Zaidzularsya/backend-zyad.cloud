@@ -19,15 +19,24 @@ var baseForTest = feat("crm.enabled", "true", "crm.max_contacts", "100", "landin
 
 // Daftar ini sama dengan uji package-form.spec.ts di frontend: pratinjau dan halaman harga harus sama.
 func TestPackageLinesMatchThePreview(t *testing.T) {
-	got := PackageLines(feat("mikrotik.enabled", "true", "landing.custom_domain", "false", "users.max_users", "10",
+	got := PackageLines(feat("mikrotik.enabled", "true", "mikrotik.max_routers", "5", "landing.pro_themes", "true", "landing.custom_domain", "false", "users.max_users", "10",
 		"storage.max_bytes", "5368709120", "crm.max_leads", "2500"), baseForTest, map[string]string{"crm.max_leads": "Lead sampai 2.500"})
 	want := []string{
-		"MikroTik dan isolir otomatis", "Hingga 10 user", "Hingga 100 kontak", "Lead sampai 2.500", "3 halaman landing page",
+		"MikroTik dan isolir otomatis", "Tema Pro Non-Editor", "Hingga 5 router MikroTik", "Hingga 10 user", "Hingga 100 kontak", "Lead sampai 2.500", "3 halaman landing page",
 		"Invoice per bulan tanpa batas", "Storage 5 GB", "Perusahaan tanpa batas", "Deal tanpa batas", "Pipeline penjualan tanpa batas",
 		"Penawaran per bulan tanpa batas", "Sales order per bulan tanpa batas", "12 section per halaman", "Subdomain tanpa batas", "10 area layanan",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("lines:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestPackageLinesOmitsMikrotikRoutersWhenDisabled(t *testing.T) {
+	got := PackageLines(feat("users.max_users", "2"), baseForTest, nil)
+	for _, line := range got {
+		if line == "Router MikroTik tanpa batas" {
+			t.Fatalf("must omit mikrotik.max_routers when mikrotik.enabled is off: %q", got)
+		}
 	}
 }
 
@@ -48,6 +57,7 @@ func TestCheckPackage(t *testing.T) {
 		{"base modules are enough", feat("crm.max_leads", "10", "mikrotik.enabled", "true"), baseForTest, nil},
 		{"quota with its module off", feat("crm.enabled", "false", "crm.max_leads", "10"), baseForTest, ErrQuotaWithoutModule},
 		{"mikrotik without receivable", feat("mikrotik.enabled", "true"), feat("crm.enabled", "true"), ErrMikrotikWithoutReceivable},
+		{"mikrotik router cap without mikrotik", feat("mikrotik.max_routers", "1"), baseForTest, ErrQuotaWithoutModule},
 		{"zero quota", feat("users.max_users", "0"), baseForTest, ErrQuotaBelowOne},
 	}
 	for _, tc := range cases {

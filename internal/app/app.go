@@ -373,6 +373,7 @@ func New(ctx context.Context) (*App, error) {
 		landingPageRepo,
 		landingSectionRepo,
 		landingservice.WithLandingPageQuotaGuard(entitlementGuard),
+		landingservice.WithLandingPageFeatureGate(entitlementGuard),
 		landingservice.WithLandingPageBrandingRepo(landingBrandingRepo),
 		landingservice.WithLandingPageActivationGuard(landingActivationRepo),
 	)
@@ -795,6 +796,7 @@ func New(ctx context.Context) (*App, error) {
 			accounts: receivableModule.Accounts, contracts: receivableModule.Contracts,
 		},
 		OnboardPermissions: mikrotikOnboardingPermissions{checker: permService},
+		Quota:              crmQuotaEnforcer,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build mikrotik: %w", err)

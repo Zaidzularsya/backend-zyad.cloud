@@ -62,11 +62,15 @@ type VPNService struct {
 	secret string
 	repo   repository.VPNRepository
 	audit  VPNAuditor
+	quota  RouterQuotaEnforcer // nil until SetQuotaEnforcer
 }
 
 func NewVPNService(cfg config.MikrotikVPNConfig, caPEM, appSecret string, repo repository.VPNRepository, audit VPNAuditor) *VPNService {
 	return &VPNService{cfg: cfg, caPEM: caPEM, secret: appSecret, repo: repo, audit: audit}
 }
+
+// SetQuotaEnforcer enforces mikrotik.max_routers before allocating a VPN router.
+func (s *VPNService) SetQuotaEnforcer(q RouterQuotaEnforcer) { s.quota = q }
 
 func (s *VPNService) Enabled() bool { return s.cfg.Enabled }
 
@@ -82,6 +86,11 @@ func (s *VPNService) Create(ctx context.Context, scope coretenant.Scope, in VPNC
 	}
 	if in.Port == 0 {
 		in.Port = vpnDefaultAPIPort
+	}
+	if s.quota != nil {
+		if err := s.quota.RequireRoom(ctx, scope.OrganizationID(), domain.FeatureMikrotikMaxRouters); err != nil {
+			return VPNScriptResult{}, err
+		}
 	}
 	peer, err := s.newPeer(in.Version, in.Protocol, in.Port)
 	if err != nil {

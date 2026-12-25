@@ -85,14 +85,21 @@ type UpdateInput struct {
 	ActorUserID    string
 }
 
+// RouterQuotaEnforcer enforces workspace router count caps (mikrotik.max_routers).
+// Satisfied by *organizationservice.QuotaEnforcer.
+type RouterQuotaEnforcer interface {
+	RequireRoom(ctx context.Context, organizationID, featureKey string) error
+}
+
 type RouterService struct {
 	repo           repository.RouterRepository
 	factory        ClientFactory
 	secret         string
 	allowedPrivate []netip.Prefix
 	validateHost   func(ctx context.Context, host string, allowed []netip.Prefix) ([]netip.Addr, bool, error)
-	vpns           VPNReader        // nil until SetVPNReader
-	now            func() time.Time // injectable clock
+	vpns           VPNReader           // nil until SetVPNReader
+	quota          RouterQuotaEnforcer // nil until SetQuotaEnforcer
+	now            func() time.Time    // injectable clock
 
 	statsMu    sync.Mutex
 	statsCache map[string]statsCacheEntry
@@ -118,6 +125,9 @@ type VPNReader interface {
 // SetVPNReader makes every loaded router carry its VPN peer. Without a reader a
 // VPN router is treated as a regular one, whose address the host policy refuses.
 func (s *RouterService) SetVPNReader(r VPNReader) { s.vpns = r }
+
+// SetQuotaEnforcer enforces mikrotik.max_routers before probing/storing a router.
+func (s *RouterService) SetQuotaEnforcer(q RouterQuotaEnforcer) { s.quota = q }
 
 // attachVPN fills VPN on routers loaded from the repository. A read error is
 // returned: guessing would apply the wrong host policy.
@@ -351,6 +361,12 @@ func (s *RouterService) Register(ctx context.Context, scope coretenant.Scope, in
 		return domain.Router{}, err
 	}
 	in.Port = defaultPort(in.Port, in.UseTLS)
+
+	if s.quota != nil {
+		if err := s.quota.RequireRoom(ctx, scope.OrganizationID(), domain.FeatureMikrotikMaxRouters); err != nil {
+			return domain.Router{}, err
+		}
+	}
 
 	if err := s.checkHostPolicy(ctx, in.Host, in.UseTLS, s.allowedPrivate); err != nil {
 		return domain.Router{}, err

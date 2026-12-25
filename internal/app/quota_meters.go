@@ -7,6 +7,7 @@ import (
 
 	crmdomain "zyad.cloud/internal/modules/crm/domain"
 	landingdomain "zyad.cloud/internal/modules/landing/domain"
+	mikrotikdomain "zyad.cloud/internal/modules/mikrotik/domain"
 	organizationrepo "zyad.cloud/internal/modules/organization/repository"
 	organizationservice "zyad.cloud/internal/modules/organization/service"
 	productrepo "zyad.cloud/internal/modules/product/repository"
@@ -91,6 +92,12 @@ func registerRegionQuotaMeters(reg *organizationservice.QuotaMeterRegistry, db *
 	reg.Register(regiondomain.FeatureMaxServiceAreas, scopedCountMeter{db: db, query: `SELECT COUNT(*) FROM organization_service_areas WHERE organization_id = $1`})
 }
 
+// registerMikrotikQuotaMeters registers the active MikroTik router meter: every
+// non-deleted router owned by the workspace (mikrotik.max_routers).
+func registerMikrotikQuotaMeters(reg *organizationservice.QuotaMeterRegistry, db *database.Pool) {
+	reg.Register(mikrotikdomain.FeatureMikrotikMaxRouters, scopedCountMeter{db: db, query: `SELECT COUNT(*) FROM mikrotik_routers WHERE organization_id = $1 AND deleted_at IS NULL`})
+}
+
 // registerMonthlyQuotaMeters registers the meters of the *PerMonth features.
 // They count rows created since periodStart (the first day of the current
 // month in business time, see organizationservice.PeriodStart), so unlike the
@@ -123,6 +130,7 @@ func newQuotaMeterRegistry(db *database.Pool) *organizationservice.QuotaMeterReg
 	registerDomainQuotaMeters(meters, db)
 	registerCoreQuotaMeters(meters, db)
 	registerRegionQuotaMeters(meters, db)
+	registerMikrotikQuotaMeters(meters, db)
 	return meters
 }
 

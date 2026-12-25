@@ -199,6 +199,9 @@ func (s *resolverService) resolvePageData(ctx context.Context, scope tenant.Scop
 	if page.Builder == domain.PageBuilderGrapesJS {
 		return s.resolveGrapesPage(ctx, scope, page, isDraftPreview), nil
 	}
+	if page.Builder == domain.PageBuilderProTheme {
+		return s.resolveProThemePage(ctx, scope, page, isDraftPreview), nil
+	}
 
 	if isDraftPreview {
 		return s.resolveDraftPage(ctx, scope, page), nil
@@ -260,6 +263,9 @@ func (s *resolverService) resolveDraftPage(ctx context.Context, scope tenant.Sco
 	if page.Builder == domain.PageBuilderGrapesJS {
 		return s.resolveGrapesPage(ctx, scope, page, true)
 	}
+	if page.Builder == domain.PageBuilderProTheme {
+		return s.resolveProThemePage(ctx, scope, page, true)
+	}
 	sections := s.resolveSections(ctx, scope, page.ID)
 	forms := s.resolveForms(ctx, scope, page.ID)
 	branding, _ := s.resolverRepo.ResolveBranding(ctx, scope, page.ID)
@@ -313,6 +319,42 @@ func (s *resolverService) resolveGrapesPage(ctx context.Context, scope tenant.Sc
 	if err == nil {
 		resolved.HTML = SanitizeGrapesHTML(doc.HTML)
 		resolved.CSS = SanitizeGrapesCSS(doc.CSS)
+	}
+	return resolved
+}
+
+// resolveProThemePage serves a paid non-editor Pro Theme page. Its structured
+// configuration lives in landing_page_documents.project (or the latest version
+// snapshot once published), while branding, menus, pricing, and active forms
+// stay live.
+func (s *resolverService) resolveProThemePage(ctx context.Context, scope tenant.Scope, page domain.LandingPage, isDraftPreview bool) ResolvedPage {
+	branding, _ := s.resolverRepo.ResolveBranding(ctx, scope, page.ID)
+	if branding.ID == "" {
+		branding, _ = s.brandingRepo.GetDefault(ctx, scope)
+	}
+
+	resolved := ResolvedPage{
+		Page:         page,
+		Builder:      string(domain.PageBuilderProTheme),
+		Branding:     branding,
+		Menus:        s.resolveMenus(ctx, scope),
+		CTAs:         s.resolveCTAs(ctx, scope),
+		PricingPlans: s.resolvePricingPlans(ctx, scope),
+		IsDraft:      isDraftPreview,
+		Forms:        s.resolveActiveFormsWithFields(ctx, scope, page.ID),
+		Project:      map[string]any{},
+	}
+
+	if !isDraftPreview {
+		if versions, err := s.resolverRepo.ResolveVersions(ctx, scope, page.ID); err == nil && len(versions) > 0 {
+			resolved.Snapshot = versions[0].Snapshot
+			resolved.Project = proThemeSnapshotProject(versions[0].Snapshot)
+			return resolved
+		}
+	}
+
+	if doc, err := s.documentRepo.GetByPageID(ctx, scope, page.ID); err == nil && doc.Project != nil {
+		resolved.Project = doc.Project
 	}
 	return resolved
 }
