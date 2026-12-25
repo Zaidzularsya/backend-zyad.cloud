@@ -23,6 +23,7 @@ type pageService struct {
 	sectionRepo  repository.SectionRepository
 	brandingRepo repository.BrandingRepository
 	quotaGuard   LandingPageQuotaGuard
+	featureGate  DomainFeatureGate
 	activations  ActivationOpenFinder
 }
 
@@ -63,6 +64,14 @@ func WithLandingPageQuotaGuard(guard LandingPageQuotaGuard) PageServiceOption {
 	}
 }
 
+// WithLandingPageFeatureGate enforces paid landing feature entitlements such as
+// `landing.pro_themes` when a tenant creates a non-editor Pro Theme page.
+func WithLandingPageFeatureGate(gate DomainFeatureGate) PageServiceOption {
+	return func(service *pageService) {
+		service.featureGate = gate
+	}
+}
+
 // WithLandingPageBrandingRepo enables copying a source page's per-page branding
 // override when duplicating a page or instantiating one from a template. It is
 // optional: without it, branding copy is simply skipped.
@@ -88,6 +97,11 @@ func (s *pageService) Create(ctx context.Context, scope coretenant.Scope, params
 		if err := s.requireCreateQuota(ctx, scope); err != nil {
 			return domain.LandingPage{}, err
 		}
+		if params.Builder == domain.PageBuilderProTheme {
+			if err := s.requireProThemeFeature(ctx, scope); err != nil {
+				return domain.LandingPage{}, err
+			}
+		}
 	}
 	// Sanitize and generate a safe slug
 	params.Slug = generateSafeSlug(params.Slug, params.Title)
@@ -98,13 +112,9 @@ func (s *pageService) Create(ctx context.Context, scope coretenant.Scope, params
 	}
 
 	// Every real (non-template) section-builder page starts with a sticky Header
-	// section at the very top. Its link items are synthesized at render time from
-	// the tenant's location=header menu (see the frontend renderer); deleting this
-	// section leaves the page without a menu. Seeded via the repo so it does not
-	// count against the section quota. Non-fatal: page create still succeeds if
-	// this fails, the header can be re-added from the builder palette. GrapesJS
-	// pages have no sections, so they are not seeded.
-	if !params.IsTemplate && params.Builder != domain.PageBuilderGrapesJS {
+	// section at the very top. GrapesJS and Pro Theme pages own their own layout
+	// and have no legacy sections, so they are not seeded.
+	if !params.IsTemplate && params.Builder != domain.PageBuilderGrapesJS && params.Builder != domain.PageBuilderProTheme {
 		_, _ = s.sectionRepo.Create(ctx, scope, repository.CreateSectionParams{
 			LandingPageID: page.ID,
 			Key:           "header",
@@ -119,6 +129,14 @@ func (s *pageService) Create(ctx context.Context, scope coretenant.Scope, params
 	}
 
 	return page, nil
+}
+
+func (s *pageService) requireProThemeFeature(ctx context.Context, scope coretenant.Scope) error {
+	if s.featureGate == nil {
+		return nil
+	}
+	_, err := s.featureGate.RequireFeature(ctx, scope.OrganizationID(), domain.FeatureLandingProThemes)
+	return err
 }
 
 func (s *pageService) requireCreateQuota(ctx context.Context, scope coretenant.Scope) error {

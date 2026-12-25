@@ -202,3 +202,30 @@ func grapesSnapshotMarkup(snapshot map[string]any) (html string, css string) {
 	}
 	return html, css
 }
+
+// buildProThemeSnapshot is the landing_page_versions.snapshot payload for a
+// published non-editor Pro Theme page. Only the structured JSON config is
+// stored; the Vue renderer renders the theme from this data at runtime.
+func buildProThemeSnapshot(page domain.LandingPage, doc domain.LandingPageDocument, at time.Time) map[string]any {
+	project := doc.Project
+	if project == nil {
+		project = map[string]any{}
+	}
+	return map[string]any{
+		"builder":       string(domain.PageBuilderProTheme),
+		"page":          page,
+		"seo":           page.SEO,
+		"project":       project,
+		"snapshot_time": at,
+	}
+}
+
+func proThemeSnapshotProject(snapshot map[string]any) map[string]any {
+	if snapshot == nil {
+		return map[string]any{}
+	}
+	if v, ok := snapshot["project"].(map[string]any); ok && v != nil {
+		return v
+	}
+	return map[string]any{}
+}

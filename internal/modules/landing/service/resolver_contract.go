@@ -23,11 +23,12 @@ type ResolvedPage struct {
 	// renderer can gate platform-only slots such as catalog-pricing.
 	OrganizationType string
 
-	// Set only for pages authored with the GrapesJS builder. When Builder is
-	// "grapesjs" the renderer ignores Sections/Forms and uses HTML+CSS instead.
+	// Set for GrapesJS ("grapesjs") and Pro Theme ("pro_theme") pages.
+	// GrapesJS uses HTML+CSS; Pro Theme uses the typed Project config map.
 	Builder string
 	HTML    string
 	CSS     string
+	Project map[string]any `json:"project,omitempty"`
 }
 
 // ResolvedCTA is the public-safe projection of domain.LandingCTA. The footer

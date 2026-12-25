@@ -17,7 +17,9 @@ var (
 const (
 	featureCustomDomain   = "landing.custom_domain"
 	featurePageActivation = "landing.page_activation"
+	featureProThemes      = "landing.pro_themes"
 	featureMikrotik       = "mikrotik.enabled"
+	featureMikrotikRouter = "mikrotik.max_routers"
 	featureReceivable     = "receivable.enabled"
 	featureStorage        = "storage.max_bytes"
 	featureMaxDomains     = "domain.max_domains"
@@ -27,16 +29,20 @@ const (
 // packageExtras: fitur di luar akses dasar, urut seperti di kartu harga.
 var packageExtras = []struct{ Key, Text string }{
 	{featureMikrotik, "MikroTik dan isolir otomatis"},
+	{featureProThemes, "Tema Pro Non-Editor"},
 	{featureCustomDomain, "Pakai domain sendiri"},
 	{featurePageActivation, "Jual landing page ke klien"},
 }
 
 // packageLimits: batas yang tampil di kartu harga. Default 0 = tanpa baris berarti tanpa batas.
+// RequiresModule: bila diisi, baris hanya tampil saat modul boolean tersebut aktif di paket.
 // Urutan dan teksnya sama dengan LIMITS di frontend (package-form.ts).
 var packageLimits = []struct {
 	Key, Name, Before, After string
 	Default                  int64
+	RequiresModule           string
 }{
+	{Key: featureMikrotikRouter, Name: "Router MikroTik", Before: "Hingga ", After: " router MikroTik", RequiresModule: featureMikrotik},
 	{Key: "users.max_users", Name: "User", Before: "Hingga ", After: " user"},
 	{Key: "crm.max_contacts", Name: "Kontak", Before: "Hingga ", After: " kontak"},
 	{Key: "crm.max_leads", Name: "Lead", Before: "Hingga ", After: " lead"},
@@ -86,6 +92,9 @@ func PackageLines(features, base []ProductFeature, texts map[string]string) []st
 		}
 	}
 	for _, l := range packageLimits {
+		if l.RequiresModule != "" && own[l.RequiresModule] != "true" && fallback[l.RequiresModule] != "true" {
+			continue
+		}
 		value, ok := numberOf(own[l.Key])
 		if !ok {
 			value, ok = numberOf(fallback[l.Key])
@@ -143,6 +152,9 @@ func CheckPackage(features, base []ProductFeature) error {
 		}
 		module, _, _ := strings.Cut(key, ".")
 		if v, known := effective[module+".enabled"]; known && v != "true" {
+			return ErrQuotaWithoutModule
+		}
+		if key == featureMikrotikRouter && effective[featureMikrotik] != "true" {
 			return ErrQuotaWithoutModule
 		}
 	}

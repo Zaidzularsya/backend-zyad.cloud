@@ -67,6 +67,8 @@ type mikrotikBuild struct {
 	// Secret onboarding: the CRM chain adapter and the operator permission check.
 	OnboardCRM         mikrotikservice.OnboardingCRM
 	OnboardPermissions mikrotikservice.OnboardingPermissions
+	// Quota enforces mikrotik.max_routers on direct and VPN router creation.
+	Quota mikrotikservice.RouterQuotaEnforcer
 }
 
 // buildMikrotik assembles the Mikrotik module: repositories, production
@@ -78,6 +80,9 @@ type mikrotikBuild struct {
 func buildMikrotik(cfg config.Config, db *database.Pool, b mikrotikBuild) (mikrotikModule, error) {
 	repo := mikrotikrepo.NewRouterRepository(db)
 	svc := newMikrotikRouterService(cfg, db, repo)
+	if b.Quota != nil {
+		svc.SetQuotaEnforcer(b.Quota)
+	}
 	vpnCfg := cfg.Mikrotik.VPN
 	caPEM := ""
 	if vpnCfg.Enabled {
@@ -87,6 +92,9 @@ func buildMikrotik(cfg config.Config, db *database.Pool, b mikrotikBuild) (mikro
 		}
 	}
 	vpnSvc := mikrotikservice.NewVPNService(vpnCfg, caPEM, cfg.App.Secret, mikrotikrepo.NewVPNRepository(db), repo)
+	if b.Quota != nil {
+		vpnSvc.SetQuotaEnforcer(b.Quota)
+	}
 	var vpnHub *mikrotikhandler.VPNHubHandler
 	if vpnCfg.Enabled {
 		vpnHub = mikrotikhandler.NewVPNHubHandler(vpnSvc, vpnCfg.HubToken)

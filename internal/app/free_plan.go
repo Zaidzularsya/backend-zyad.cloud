@@ -26,6 +26,7 @@ func FreePlanFeatures() []catalogdomain.ProductFeature {
 		integer("landing.max_pages", 3),
 		integer("landing.max_sections_per_page", 12),
 		boolean("landing.custom_domain", false),
+		boolean("landing.pro_themes", false),
 
 		boolean("domain.enabled", true),
 		integer("domain.max_domains", 1),

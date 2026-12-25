@@ -101,6 +101,16 @@ func (s *publishService) ValidateForPublish(ctx context.Context, scope tenant.Sc
 		return result, nil
 	}
 
+	if page.Builder == domain.PageBuilderProTheme {
+		doc, docErr := s.documentRepo.GetByPageID(ctx, scope, pageID)
+		themeKey, _ := doc.Project["theme_key"].(string)
+		if docErr != nil || strings.TrimSpace(themeKey) == "" {
+			result.Errors = append(result.Errors, "Konfigurasi Tema Pro belum disimpan.")
+			result.IsValid = false
+		}
+		return result, nil
+	}
+
 	// Check sections
 	sections, err := s.sectionRepo.ListByPage(ctx, scope, pageID)
 	if err != nil {
@@ -175,13 +185,20 @@ func (s *publishService) createSnapshotVersion(ctx context.Context, scope tenant
 	}
 
 	var snapshot map[string]any
-	if page.Builder == domain.PageBuilderGrapesJS {
+	switch page.Builder {
+	case domain.PageBuilderGrapesJS:
 		doc, docErr := s.documentRepo.GetByPageID(ctx, scope, pageID)
 		if docErr != nil {
 			return domain.LandingPageVersion{}, ErrValidationFailed
 		}
 		snapshot = buildGrapesJSSnapshot(page, doc, time.Now().UTC())
-	} else {
+	case domain.PageBuilderProTheme:
+		doc, docErr := s.documentRepo.GetByPageID(ctx, scope, pageID)
+		if docErr != nil {
+			return domain.LandingPageVersion{}, ErrValidationFailed
+		}
+		snapshot = buildProThemeSnapshot(page, doc, time.Now().UTC())
+	default:
 		sections, _ := s.sectionRepo.ListByPage(ctx, scope, pageID)
 		forms, _ := s.formRepo.ListByPage(ctx, scope, pageID)
 		snapshot = map[string]any{
