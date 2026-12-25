@@ -84,6 +84,7 @@ var platformStaticPaths = []struct {
 	Priority   string
 }{
 	{Path: "/", ChangeFreq: "weekly", Priority: "1.0"},
+	{Path: "/perusahaan", ChangeFreq: "weekly", Priority: "0.9"},
 	{Path: "/legal/terms", ChangeFreq: "monthly", Priority: "0.4"},
 	{Path: "/legal/privacy", ChangeFreq: "monthly", Priority: "0.4"},
 	{Path: "/legal/refund", ChangeFreq: "monthly", Priority: "0.4"},

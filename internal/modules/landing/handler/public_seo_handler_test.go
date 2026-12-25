@@ -93,6 +93,7 @@ func TestPublicSEOHandlerSitemapPlatformAndTenant(t *testing.T) {
 	xmlBody := rec.Body.String()
 	for _, loc := range []string{
 		"<loc>https://zyad.cloud/</loc>",
+		"<loc>https://zyad.cloud/perusahaan</loc>",
 		"<loc>https://zyad.cloud/legal/terms</loc>",
 		"<loc>https://zyad.cloud/legal/privacy</loc>",
 		"<loc>https://zyad.cloud/legal/refund</loc>",
