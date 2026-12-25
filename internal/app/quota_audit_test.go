@@ -24,7 +24,7 @@ func TestBuildQuotaAudit(t *testing.T) {
 	all := organizationservice.UncappedWhenAbsentQuotaKeys()
 	products := []catalogdomain.Product{
 		auditProduct("FREE", true, "crm.enabled"),                 // Free is never audited
-		auditProduct("PRO", true, "crm.enabled", "crm.max_leads"), // missing 7
+		auditProduct("PRO", true, "crm.enabled", "crm.max_leads"), // missing len(all)-1
 		auditProduct("FULL", true, all...),                        // complete
 		auditProduct("OLD", false, "crm.enabled"),                 // inactive: ignored
 	}
@@ -38,7 +38,7 @@ func TestBuildQuotaAudit(t *testing.T) {
 	}
 	report := BuildQuotaAudit("FREE", products, rows)
 
-	if len(report.Products) != 1 || report.Products[0].SKU != "PRO" || len(report.Products[0].Missing) != 7 {
+	if len(report.Products) != 1 || report.Products[0].SKU != "PRO" || len(report.Products[0].Missing) != len(all)-1 {
 		t.Fatalf("products = %+v", report.Products)
 	}
 	if len(report.Orgs) != 1 || report.Orgs[0].Slug != "acme" {
@@ -48,8 +48,8 @@ func TestBuildQuotaAudit(t *testing.T) {
 	if !reflect.DeepEqual(org.Sources, []string{"contract:c-1", "plan"}) {
 		t.Errorf("sources = %v", org.Sources)
 	}
-	// acme holds max_leads and max_deals (union across sources); 6 remain missing.
-	if len(org.Missing) != 6 {
+	// acme holds max_leads and max_deals (union across sources); len(all)-2 remain missing.
+	if len(org.Missing) != len(all)-2 {
 		t.Errorf("missing = %v", org.Missing)
 	}
 	for _, k := range org.Missing {
