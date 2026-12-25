@@ -1,9 +1,9 @@
 {
   "slug": "jasa-foto",
-  "name": "Jasa Profesional & Agensi Modern (Foto)",
-  "description": "Halaman jasa profesional atau agensi bergaya editorial dengan foto tim di Indonesia: layanan, proses kerja, tim, FAQ, dan formulir konsultasi.",
+  "name": "Jasa Profesional & Konsultan",
+  "description": "Gaya editorial asimetris bersih dengan panorama tim, matriks layanan bergaris tipis, pendekatan kerja kontras, dan form konsultasi split.",
   "category": "bisnis-jasa",
-  "sort_order": 5,
+  "sort_order": 3,
   "platform_only": false,
-  "version": 2
+  "version": 4
 }

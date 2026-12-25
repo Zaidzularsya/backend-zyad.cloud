@@ -42,6 +42,8 @@ type Router struct {
 	RouterOSVersion string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	// VPN is set for routers reached through the VPN hub; nil for regular routers.
+	VPN *RouterVPN
 }
 
 // SetupSnapshot is the operator-visible part of the last applied setup. Hosts

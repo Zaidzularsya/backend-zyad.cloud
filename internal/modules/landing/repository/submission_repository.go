@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -193,36 +194,50 @@ func (r *submissionRepository) FindByIdempotencyKey(ctx context.Context, scope c
 	return submission, nil
 }
 
+func buildSubmissionWhere(orgID string, filter SubmissionFilter) (string, []interface{}) {
+	where := `WHERE organization_id = $1 AND deleted_at IS NULL`
+	args := []interface{}{orgID}
+	argCount := 2
+
+	if filter.LandingPageID != "" {
+		where += fmt.Sprintf(" AND landing_page_id = $%d", argCount)
+		args = append(args, filter.LandingPageID)
+		argCount++
+	}
+	if filter.FormID != "" {
+		where += fmt.Sprintf(" AND form_id = $%d", argCount)
+		args = append(args, filter.FormID)
+		argCount++
+	}
+	if filter.Status != "" {
+		where += fmt.Sprintf(" AND status = $%d", argCount)
+		args = append(args, filter.Status)
+		argCount++
+	}
+	if filter.CRMSyncStatus != "" {
+		where += fmt.Sprintf(" AND crm_sync_status = $%d", argCount)
+		args = append(args, filter.CRMSyncStatus)
+		argCount++
+	}
+	if search := strings.TrimSpace(filter.Search); search != "" {
+		pattern := "%" + search + "%"
+		where += fmt.Sprintf(
+			" AND (COALESCE(reference, '') ILIKE $%d OR submitted_data::text ILIKE $%d OR COALESCE(source_url, '') ILIKE $%d OR COALESCE(utm_source, '') ILIKE $%d OR COALESCE(utm_campaign, '') ILIKE $%d)",
+			argCount, argCount, argCount, argCount, argCount,
+		)
+		args = append(args, pattern)
+	}
+	return where, args
+}
+
 func (r *submissionRepository) List(ctx context.Context, scope coretenant.Scope, filter SubmissionFilter) ([]domain.LandingSubmission, error) {
 	if !scope.IsValid() {
 		return nil, coretenant.ErrInvalidScope
 	}
 
-	query := `SELECT` + submissionColumns + `
-		FROM landing_submissions
-		WHERE organization_id = $1 AND deleted_at IS NULL
-	`
-	var args []interface{}
-	args = append(args, scope.OrganizationID())
-	argCount := 2
-
-	if filter.LandingPageID != "" {
-		query += fmt.Sprintf(" AND landing_page_id = $%d", argCount)
-		args = append(args, filter.LandingPageID)
-		argCount++
-	}
-	if filter.FormID != "" {
-		query += fmt.Sprintf(" AND form_id = $%d", argCount)
-		args = append(args, filter.FormID)
-		argCount++
-	}
-	if filter.Status != "" {
-		query += fmt.Sprintf(" AND status = $%d", argCount)
-		args = append(args, filter.Status)
-		argCount++
-	}
-
-	query += ` ORDER BY submitted_at DESC`
+	where, args := buildSubmissionWhere(scope.OrganizationID(), filter)
+	query := `SELECT` + submissionColumns + ` FROM landing_submissions ` + where + ` ORDER BY submitted_at DESC`
+	argCount := len(args) + 1
 
 	if filter.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT $%d", argCount)
@@ -232,10 +247,9 @@ func (r *submissionRepository) List(ctx context.Context, scope coretenant.Scope,
 	if filter.Offset > 0 {
 		query += fmt.Sprintf(" OFFSET $%d", argCount)
 		args = append(args, filter.Offset)
-		argCount++
 	}
 
-	var submissions []domain.LandingSubmission
+	submissions := []domain.LandingSubmission{}
 
 	err := r.withTx(ctx, scope, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, query, args...)
@@ -259,6 +273,24 @@ func (r *submissionRepository) List(ctx context.Context, scope coretenant.Scope,
 	}
 
 	return submissions, nil
+}
+
+func (r *submissionRepository) Count(ctx context.Context, scope coretenant.Scope, filter SubmissionFilter) (int64, error) {
+	if !scope.IsValid() {
+		return 0, coretenant.ErrInvalidScope
+	}
+
+	where, args := buildSubmissionWhere(scope.OrganizationID(), filter)
+	query := `SELECT COUNT(*) FROM landing_submissions ` + where
+
+	var total int64
+	err := r.withTx(ctx, scope, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, query, args...).Scan(&total)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 func (r *submissionRepository) Update(ctx context.Context, scope coretenant.Scope, id string, params UpdateSubmissionParams) (domain.LandingSubmission, error) {
@@ -297,12 +329,6 @@ func (r *submissionRepository) UpdateCRMSync(ctx context.Context, scope coretena
 		return domain.LandingSubmission{}, coretenant.ErrInvalidScope
 	}
 
-	query := `
-		UPDATE landing_submissions
-		SET crm_lead_id = $1, crm_sync_status = $2, crm_sync_error = $3, updated_at = NOW()
-		WHERE id = $4 AND organization_id = $5 AND deleted_at IS NULL
-		RETURNING` + submissionColumns
-
 	var leadID interface{} = nil
 	if p.LeadID != "" {
 		leadID = p.LeadID
@@ -312,10 +338,30 @@ func (r *submissionRepository) UpdateCRMSync(ctx context.Context, scope coretena
 		syncErr = p.Error
 	}
 
+	query := `
+		UPDATE landing_submissions
+		SET crm_lead_id = $1, crm_sync_status = $2, crm_sync_error = $3, updated_at = NOW()
+		WHERE id = $4 AND organization_id = $5 AND deleted_at IS NULL
+		RETURNING` + submissionColumns
+	args := []interface{}{leadID, p.Status, syncErr, id, scope.OrganizationID()}
+
+	if p.SubmissionStatus != nil {
+		query = `
+			UPDATE landing_submissions
+			SET crm_lead_id = $1,
+				crm_sync_status = $2,
+				crm_sync_error = $3,
+				status = CASE WHEN status = 'new' THEN $4 ELSE status END,
+				updated_at = NOW()
+			WHERE id = $5 AND organization_id = $6 AND deleted_at IS NULL
+			RETURNING` + submissionColumns
+		args = []interface{}{leadID, p.Status, syncErr, *p.SubmissionStatus, id, scope.OrganizationID()}
+	}
+
 	var submission domain.LandingSubmission
 	err := r.withTx(ctx, scope, func(tx pgx.Tx) error {
 		var err error
-		submission, err = scanSubmission(tx.QueryRow(ctx, query, leadID, p.Status, syncErr, id, scope.OrganizationID()), scope.OrganizationID())
+		submission, err = scanSubmission(tx.QueryRow(ctx, query, args...), scope.OrganizationID())
 		return err
 	})
 	if err != nil {
@@ -374,4 +420,39 @@ func (r *submissionRepository) CreateNote(ctx context.Context, scope coretenant.
 		)
 		return err
 	})
+}
+
+func (r *submissionRepository) ListNotes(ctx context.Context, scope coretenant.Scope, submissionID string) ([]domain.LandingSubmissionNote, error) {
+	if !scope.IsValid() {
+		return nil, coretenant.ErrInvalidScope
+	}
+
+	query := `
+		SELECT id, organization_id, submission_id, note, COALESCE(created_by::text, ''), created_at, updated_at
+		FROM landing_submission_notes
+		WHERE organization_id = $1 AND submission_id = $2
+		ORDER BY created_at DESC
+	`
+
+	notes := []domain.LandingSubmissionNote{}
+	err := r.withTx(ctx, scope, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query, scope.OrganizationID(), submissionID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var n domain.LandingSubmissionNote
+			if err := rows.Scan(&n.ID, &n.OrganizationID, &n.SubmissionID, &n.Note, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt); err != nil {
+				return err
+			}
+			notes = append(notes, n)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return notes, nil
 }

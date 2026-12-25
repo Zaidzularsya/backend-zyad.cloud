@@ -101,6 +101,18 @@ func defaultNotificationRules() map[string]NotificationRule {
 			Channel:      domain.ChannelEmail,
 			Locale:       defaultRuleLocale,
 		},
+		"auth.email_verification": {
+			EventType:    "auth.email_verification",
+			TemplateCode: "auth.email_verification",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
+		"auth.welcome": {
+			EventType:    "auth.welcome",
+			TemplateCode: "auth.welcome",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
 		"auth.password_changed": {
 			EventType:    "auth.password_changed",
 			TemplateCode: "auth.password_changed",
@@ -182,6 +194,36 @@ func defaultNotificationRules() map[string]NotificationRule {
 		"receivable.payout_account_assigned": {
 			EventType:    "receivable.payout_account_assigned",
 			TemplateCode: "receivable.payout_account_assigned",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
+		"crm.sales_order_created": {
+			EventType:    "crm.sales_order_created",
+			TemplateCode: "crm.sales_order_created",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
+		"crm.quotation_approved": {
+			EventType:    "crm.quotation_approved",
+			TemplateCode: "crm.quotation_approved",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
+		"crm.quotation_revision_requested": {
+			EventType:    "crm.quotation_revision_requested",
+			TemplateCode: "crm.quotation_revision_requested",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
+		"social.moderation_post_hidden": {
+			EventType:    "social.moderation_post_hidden",
+			TemplateCode: "social.moderation_post_hidden",
+			Channel:      domain.ChannelEmail,
+			Locale:       defaultRuleLocale,
+		},
+		"social.media_storage_warning": {
+			EventType:    "social.media_storage_warning",
+			TemplateCode: "social.media_storage_warning",
 			Channel:      domain.ChannelEmail,
 			Locale:       defaultRuleLocale,
 		},

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	permissionrepository "zyad.cloud/internal/core/permission/repository"
 	"zyad.cloud/internal/modules/user/model"
 	"zyad.cloud/internal/modules/user/service"
 	"zyad.cloud/internal/platform/database"
@@ -84,6 +85,11 @@ func (r *UserRepository) CreateUser(ctx context.Context, user service.NewUser) (
 			INSERT INTO user_roles (user_id, role_id, organization_id, assigned_by)
 			VALUES ($1, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid)
 		`, userID, role.RoleID, role.OrganizationID, user.ActorUserID); err != nil {
+			return "", err
+		}
+	}
+	if len(user.Roles) > 0 {
+		if err := permissionrepository.EnsurePlatformStaffMembership(ctx, tx, userID); err != nil {
 			return "", err
 		}
 	}
@@ -685,6 +691,30 @@ func (r *UserRepository) ListIdentities(ctx context.Context, userID string) ([]s
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// GlobalRoleSlugs returns the slugs of roles the user holds without organization scope.
+func (r *UserRepository) GlobalRoleSlugs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT COALESCE(NULLIF(r.slug, ''), r.role_name)
+		FROM user_roles ur
+		JOIN roles r ON r.id = ur.role_id
+		WHERE ur.user_id = $1 AND ur.organization_id IS NULL
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	slugs := make([]string, 0)
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			return nil, err
+		}
+		slugs = append(slugs, slug)
+	}
+	return slugs, rows.Err()
 }
 
 func (r *UserRepository) userRoles(ctx context.Context, userID string) ([]service.UserRoleRecord, error) {

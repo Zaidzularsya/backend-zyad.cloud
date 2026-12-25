@@ -12,6 +12,11 @@ const (
 	// Contract: fitur produk dari contract workspace; Default: paket gratis dari produk FREE.
 	EntitlementSourceContract EntitlementSource = "contract"
 	EntitlementSourceDefault  EntitlementSource = "default"
+	// Base: akses dasar yang selalu dimiliki workspace; prioritas terendah, tidak dicabut oleh contract.
+	EntitlementSourceBase EntitlementSource = "base"
+	// TenantContract: fitur dari contract milik tenant (penjualnya bukan platform). Dipisah dari
+	// Contract supaya paket yang dibeli dari platform selalu menang untuk fitur yang sama.
+	EntitlementSourceTenantContract EntitlementSource = "tenant_contract"
 )
 
 func (s EntitlementSource) IsValid() bool {
@@ -21,7 +26,9 @@ func (s EntitlementSource) IsValid() bool {
 		EntitlementSourceTrial,
 		EntitlementSourcePlatformOverride,
 		EntitlementSourceContract,
-		EntitlementSourceDefault:
+		EntitlementSourceDefault,
+		EntitlementSourceBase,
+		EntitlementSourceTenantContract:
 		return true
 	default:
 		return false

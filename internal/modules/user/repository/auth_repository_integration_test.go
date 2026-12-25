@@ -791,3 +791,31 @@ func emailVerifiedAt(ctx context.Context, t *testing.T, db *database.Pool, userI
 	}
 	return at
 }
+
+func TestAuthRepositoryClaimWelcomeEmailOnceIntegration(t *testing.T) {
+	db := testutil.OpenTestDatabase(t)
+	repo := NewAuthRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	suffix := time.Now().UnixNano()
+	userID := insertUnverifiedUser(ctx, t, db, fmt.Sprintf("welcome-%d@example.test", suffix), fmt.Sprintf("welcome-%d", suffix))
+
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	first, err := repo.ClaimWelcomeEmail(ctx, userID, at)
+	if err != nil || !first {
+		t.Fatalf("first claim = %v, %v; want true, nil", first, err)
+	}
+	second, err := repo.ClaimWelcomeEmail(ctx, userID, time.Now().UTC())
+	if err != nil || second {
+		t.Fatalf("second claim = %v, %v; want false, nil", second, err)
+	}
+
+	var queued sql.NullTime
+	if err := db.QueryRow(ctx, `SELECT welcome_email_queued_at FROM users WHERE id = $1`, userID).Scan(&queued); err != nil {
+		t.Fatalf("query welcome_email_queued_at: %v", err)
+	}
+	if !queued.Valid || !queued.Time.Equal(at) {
+		t.Fatalf("welcome_email_queued_at = %v, want %v", queued, at)
+	}
+}

@@ -186,7 +186,7 @@ func grapesPage() *ptPageStub {
 	return &ptPageStub{page: domain.LandingPage{ID: "p1", Builder: domain.PageBuilderGrapesJS}}
 }
 
-func TestPageTemplateService_CreateFromPage_SanitizesAndLocks(t *testing.T) {
+func TestPageTemplateService_CreateFromPage_SanitizesAndKeepsTenantAvailable(t *testing.T) {
 	repo := &ptRepoStub{}
 	docs := &ptDocStub{doc: domain.LandingPageDocument{
 		HTML: `<section onclick="x()">A</section><div data-zyad-slot="catalog-pricing"></div>`,
@@ -200,7 +200,7 @@ func TestPageTemplateService_CreateFromPage_SanitizesAndLocks(t *testing.T) {
 	if strings.Contains(p.HTML, "onclick") {
 		t.Errorf("html not sanitized: %s", p.HTML)
 	}
-	if !p.PlatformOnly || p.Status != domain.PageTemplateStatusDraft || p.Source != domain.PageTemplateSourceAdmin {
+	if p.PlatformOnly || p.Status != domain.PageTemplateStatusDraft || p.Source != domain.PageTemplateSourceAdmin {
 		t.Errorf("params: %+v", p)
 	}
 	if p.SourcePageID == nil || *p.SourcePageID != "p1" || p.CreatedBy != "user-1" || got.ID != "new" {
@@ -267,7 +267,7 @@ func TestPageTemplateService_Refresh_SeedMarksModified(t *testing.T) {
 	}
 }
 
-func TestPageTemplateService_UpdateMeta_CannotUnlockPlatformOnly(t *testing.T) {
+func TestPageTemplateService_UpdateMeta_AllowsUnlockPlatformOnlyWithCatalogPricing(t *testing.T) {
 	repo := &ptRepoStub{items: map[string]domain.PageTemplate{
 		"a": {ID: "a", Slug: "a", Name: "n", Category: "dasar", HTML: `<div data-zyad-slot="catalog-pricing"></div>`, PlatformOnly: true},
 	}}
@@ -277,8 +277,8 @@ func TestPageTemplateService_UpdateMeta_CannotUnlockPlatformOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repo.updateParams.PlatformOnly == nil || !*repo.updateParams.PlatformOnly {
-		t.Errorf("platform_only must stay true: %+v", repo.updateParams)
+	if repo.updateParams.PlatformOnly == nil || *repo.updateParams.PlatformOnly {
+		t.Errorf("platform_only should be unlockable for tenant catalog templates: %+v", repo.updateParams)
 	}
 }
 

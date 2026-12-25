@@ -17,6 +17,7 @@ var ErrInvitationExpired = errors.New("membership invitation expired")
 var ErrMembershipAlreadyExists = errors.New("membership already exists")
 var ErrMembershipStatusInvalid = errors.New("membership status transition is invalid")
 var ErrRoleNotFound = errors.New("one or more roles were not found")
+var ErrRoleNotAssignable = errors.New("platform roles cannot be assigned to organization members")
 
 type MembershipServiceRepository struct {
 	db *database.Pool
@@ -581,16 +582,22 @@ func validateRoleIDs(ctx context.Context, tx pgx.Tx, roleIDs []string) error {
 	if len(roleIDs) == 0 {
 		return nil
 	}
-	var count int
+	var count, platformCount int
 	if err := tx.QueryRow(ctx, `
-		SELECT count(*)
+		SELECT
+			count(*),
+			count(*) FILTER (WHERE slug = 'super_admin' OR slug LIKE 'platform\_%')
 		FROM roles
 		WHERE id = ANY($1::uuid[])
-	`, roleIDs).Scan(&count); err != nil {
+	`, roleIDs).Scan(&count, &platformCount); err != nil {
 		return err
 	}
 	if count != len(roleIDs) {
 		return ErrRoleNotFound
+	}
+	// Platform staff roles are global only; an org-scoped grant would leak console permissions.
+	if platformCount > 0 {
+		return ErrRoleNotAssignable
 	}
 	return nil
 }

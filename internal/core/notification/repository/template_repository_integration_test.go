@@ -91,3 +91,97 @@ func TestTemplateRepositoryLifecycleIntegration(t *testing.T) {
 		t.Fatal("FindActiveByCodeChannelLocale() expected error after soft delete")
 	}
 }
+
+func TestTemplateRepositoryCategoryByIDIntegration(t *testing.T) {
+	db := testutil.OpenTestDatabase(t)
+	repo := NewTemplateRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	template := domain.NotificationTemplate{
+		Code: testutil.UniqueCode("category.lookup"), Name: "Category", Channel: domain.ChannelEmail, Locale: "id-ID",
+		SubjectTemplate: "S", BodyTemplate: "B", IsActive: true,
+	}
+	if err := repo.Create(ctx, &template); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	t.Cleanup(func() { _ = repo.SoftDelete(context.Background(), template.ID) })
+
+	if _, err := db.Exec(ctx, `UPDATE notification_templates SET category = 'billing' WHERE id = $1`, template.ID); err != nil {
+		t.Fatalf("set category: %v", err)
+	}
+	got, err := repo.CategoryByID(ctx, template.ID)
+	if err != nil || got != "billing" {
+		t.Fatalf("CategoryByID() = %q, %v; want billing", got, err)
+	}
+	if _, err := repo.CategoryByID(ctx, "00000000-0000-0000-0000-000000000000"); err == nil {
+		t.Fatal("CategoryByID(unknown) expected error")
+	}
+}
+
+func TestTemplateRepositoryPersistsCategory(t *testing.T) {
+	db := testutil.OpenTestDatabase(t)
+	repo := NewTemplateRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	template := domain.NotificationTemplate{
+		Code: testutil.UniqueCode("category.persist"), Name: "Category", Channel: domain.ChannelEmail, Locale: "id-ID",
+		SubjectTemplate: "S", BodyTemplate: "B", IsActive: true, Category: "billing",
+	}
+	if err := repo.Create(ctx, &template); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	t.Cleanup(func() { _ = repo.SoftDelete(context.Background(), template.ID) })
+	if template.Category != "billing" {
+		t.Fatalf("Create() Category = %q, want billing", template.Category)
+	}
+
+	template.Category = "account"
+	if err := repo.Update(ctx, &template); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	found, err := repo.FindByID(ctx, template.ID)
+	if err != nil || found.Category != "account" {
+		t.Fatalf("FindByID() Category = %q, %v; want account", found.Category, err)
+	}
+
+	empty := domain.NotificationTemplate{
+		Code: testutil.UniqueCode("category.default"), Name: "Default", Channel: domain.ChannelEmail, Locale: "id-ID",
+		SubjectTemplate: "S", BodyTemplate: "B", IsActive: true,
+	}
+	if err := repo.Create(ctx, &empty); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	t.Cleanup(func() { _ = repo.SoftDelete(context.Background(), empty.ID) })
+	if empty.Category != "support" {
+		t.Fatalf("Create() empty Category = %q, want support", empty.Category)
+	}
+}
+
+func TestTemplateListFiltersByCategory(t *testing.T) {
+	db := testutil.OpenTestDatabase(t)
+	repo := NewTemplateRepository(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	code := testutil.UniqueCode("category.filter")
+	for _, category := range []string{"billing", "info"} {
+		template := domain.NotificationTemplate{
+			Code: code, Name: "Filter", Channel: domain.ChannelEmail, Locale: "id-ID", Version: map[string]int{"billing": 1, "info": 2}[category],
+			SubjectTemplate: "S", BodyTemplate: "B", Category: category,
+		}
+		if err := repo.Create(ctx, &template); err != nil {
+			t.Fatalf("Create(%s) error = %v", category, err)
+		}
+		t.Cleanup(func() { _ = repo.SoftDelete(context.Background(), template.ID) })
+	}
+
+	list, err := repo.List(ctx, TemplateListFilter{Code: code, Category: "billing"})
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(list) != 1 || list[0].Category != "billing" {
+		t.Fatalf("List(category=billing) = %+v, want exactly 1 billing", list)
+	}
+}

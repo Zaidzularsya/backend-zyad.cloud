@@ -37,6 +37,8 @@ type subReader struct {
 	contract SubscriptionContract
 	bySource []BillingInvoice
 	byCtr    []BillingInvoice
+	// tenantCustomer: workspace dibuat oleh checkout tenant (tidak pernah memakai paket Free).
+	tenantCustomer bool
 }
 
 func (r subReader) Contract(context.Context, coretenant.Scope, string) (SubscriptionContract, error) {
@@ -48,8 +50,8 @@ func (r subReader) InvoicesBySource(context.Context, coretenant.Scope, string, s
 func (r subReader) InvoicesByContract(context.Context, coretenant.Scope, string) ([]BillingInvoice, error) {
 	return r.byCtr, nil
 }
-func (r subReader) FreeFeatures(context.Context, coretenant.Scope) ([]domain.FeatureSnapshot, error) {
-	return []domain.FeatureSnapshot{{FeatureKey: "user.max", Value: []byte("1"), Label: "1 pengguna"}}, nil
+func (r subReader) UnpaidFeatures(_ context.Context, _ coretenant.Scope, tenantOrgID string) ([]domain.FeatureSnapshot, bool, error) {
+	return []domain.FeatureSnapshot{{FeatureKey: "user.max", Value: []byte("1"), Label: "1 pengguna"}}, r.tenantCustomer && tenantOrgID == "ws-1", nil
 }
 func (r subReader) Link(_ context.Context, _ coretenant.Scope, id string) (string, error) {
 	return "https://app.test/i/" + id, nil
@@ -87,6 +89,25 @@ func TestSubscriptionFree(t *testing.T) {
 	v, err = newSubAccess(true, domain.SalesOrder{ID: "so-1", Status: domain.SalesOrderCancelled}, subReader{}).Subscription(ctx, coretenant.Scope{}, "ws-1", today, 7)
 	if err != nil || v.Status != "free" {
 		t.Fatalf("no contract = %+v err=%v", v, err)
+	}
+}
+
+func TestSubscriptionTenantCustomerIsBaseAccess(t *testing.T) {
+	ctx, today := context.Background(), *day("2026-10-07")
+	v, err := newSubAccess(false, domain.SalesOrder{}, subReader{tenantCustomer: true}).Subscription(ctx, coretenant.Scope{}, "ws-1", today, 7)
+	if err != nil || v.Status != "free" || !v.BaseAccess || len(v.Features) != 1 {
+		t.Fatalf("tenant customer = %+v err=%v", v, err)
+	}
+	v, err = newSubAccess(false, domain.SalesOrder{}, subReader{}).Subscription(ctx, coretenant.Scope{}, "ws-1", today, 7)
+	if err != nil || v.BaseAccess {
+		t.Fatalf("free workspace = %+v err=%v, must not be flagged as base access", v, err)
+	}
+	// Menunggu pembayaran paket Zyad pertama: yang berlaku tetap akses dasar.
+	so := domain.SalesOrder{ID: "so-1", InitialInvoiceID: "i1"}
+	r := subReader{tenantCustomer: true, bySource: []BillingInvoice{subInv("i1", "INV-1", "issued", "2026-10-12")}}
+	v, err = newSubAccess(true, so, r).Subscription(ctx, coretenant.Scope{}, "ws-1", today, 7)
+	if err != nil || v.Status != "awaiting_payment" || !v.BaseAccess {
+		t.Fatalf("awaiting = %+v err=%v", v, err)
 	}
 }
 

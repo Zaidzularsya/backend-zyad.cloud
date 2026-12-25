@@ -1,8 +1,11 @@
 package consumer
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"zyad.cloud/internal/core/notification/domain"
@@ -120,4 +123,37 @@ func (s *fakeSender) SendByTemplate(ctx context.Context, notification domain.Not
 		Channel:      notification.Channel,
 		Status:       domain.LogStatusSent,
 	}, nil
+}
+
+func TestNotificationEventConsumerWarnsOnIgnoredEvent(t *testing.T) {
+	var buf bytes.Buffer
+	consumer := NewNotificationEventConsumer(service.NewNotificationRuleService(), &fakeSender{})
+	consumer.SetLogger(slog.New(slog.NewJSONHandler(&buf, nil)))
+
+	result, err := consumer.Consume(context.Background(), service.NotificationEvent{
+		ID:      "event-9",
+		Type:    "unknown.event",
+		Payload: map[string]any{"verification_url": "secret-token"},
+	})
+	if err != nil {
+		t.Fatalf("Consume() error = %v", err)
+	}
+	if !result.Ignored {
+		t.Fatalf("result.Ignored = false, result = %#v", result)
+	}
+
+	out := buf.String()
+	for _, want := range []string{
+		`"level":"WARN"`,
+		`"msg":"notification event ignored: no rule"`,
+		`"event_type":"unknown.event"`,
+		`"event_id":"event-9"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log %s missing %s", out, want)
+		}
+	}
+	if strings.Contains(out, "secret-token") {
+		t.Errorf("log leaks payload: %s", out)
+	}
 }

@@ -106,3 +106,27 @@ func TestSanitizeGrapesHTMLKeepsZyadConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeGrapesHTMLAllowsSafeSVGAndVettedVideoIframe(t *testing.T) {
+	in := `
+		<div>
+			<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" onload="alert(1)">
+				<script>evil()</script>
+				<path d="M5 12h14"></path>
+			</svg>
+			<iframe src="https://www.youtube.com/embed/abc123XYZ_-"></iframe>
+			<iframe src="https://evil.test/embed/123"></iframe>
+		</div>`
+	out := SanitizeGrapesHTML(in)
+	if !strings.Contains(strings.ToLower(out), `<svg viewbox="0 0 24 24"`) || !strings.Contains(out, `<path d="M5 12h14">`) {
+		t.Fatalf("safe SVG was dropped:\n%s", out)
+	}
+	if !strings.Contains(out, `https://www.youtube.com/embed/abc123XYZ_-`) {
+		t.Fatalf("safe YouTube iframe was dropped:\n%s", out)
+	}
+	for _, banned := range []string{"onload", "<script", "evil.test"} {
+		if strings.Contains(out, banned) {
+			t.Fatalf("unsafe construct %q survived:\n%s", banned, out)
+		}
+	}
+}

@@ -45,7 +45,8 @@ type Product struct {
 	IsPublic       bool
 	ListingCode    string
 	ListingOrder   int
-	Features       []ProductFeature // urut position, lalu feature_key
+	Features       []ProductFeature  // urut position, lalu feature_key
+	CardTexts      map[string]string // teks pengganti di kartu harga, per feature_key (paket platform)
 
 	CategoryPosition int // hasil join, read-only (dipakai ListPublic)
 

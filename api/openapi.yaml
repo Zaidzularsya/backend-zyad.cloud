@@ -4741,6 +4741,457 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/transports:
+    get:
+      summary: List SMTP transports
+      operationId: listPlatformMailTransports
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Mail transports retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTransportListEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.read` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      summary: Create SMTP transport
+      operationId: createPlatformMailTransport
+      description: Only one transport may exist; a second create returns 409. `password` is required on create, stored encrypted, and never returned.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTransportRequest"
+      responses:
+        "201":
+          description: Mail transport created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTransportEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: A transport already exists (`MAIL_TRANSPORT_EXISTS`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed (`MAIL_VALIDATION_FAILED`, field details in `data`) or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/transports/{id}:
+    put:
+      summary: Update SMTP transport
+      operationId: updatePlatformMailTransport
+      description: An empty `password` keeps the existing password; a null `is_active` leaves it unchanged.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTransportRequest"
+      responses:
+        "200":
+          description: Mail transport updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTransportEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Transport not found (`MAIL_TRANSPORT_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed (`MAIL_VALIDATION_FAILED`, field details in `data`) or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/transports/{id}/test:
+    post:
+      summary: Send a test email through a transport
+      operationId: testPlatformMailTransport
+      description: |
+        Sends a real test email. The body is optional; `to` defaults to the caller's email. A delivery failure is
+        returned as `200` with `data.status = "failed"` and a truncated `data.error`, not as an HTTP error.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTestRequest"
+      responses:
+        "200":
+          description: Test finished (check `data.status`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTestResultEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Transport not found (`MAIL_TRANSPORT_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Invalid recipient (`MAIL_VALIDATION_FAILED`) or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Test rate limit exceeded (5 requests per 10 minutes per user, `RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/senders:
+    get:
+      summary: List sender slots per email category
+      operationId: listPlatformMailSenders
+      description: Always returns the four categories. `effective_source` is `db` when an active sender is configured, otherwise `env` (fallback mailer).
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Mail senders retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailSenderSlotListEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.read` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/senders/{category}:
+    put:
+      summary: Save sender for a category
+      operationId: savePlatformMailSender
+      description: Requires an active transport (409 `MAIL_TRANSPORT_REQUIRED` otherwise).
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/MailCategory"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailSenderRequest"
+      responses:
+        "200":
+          description: Mail sender saved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailSenderEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: No active SMTP transport (`MAIL_TRANSPORT_REQUIRED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unknown category (`MAIL_CATEGORY_INVALID`), validation failed (`MAIL_VALIDATION_FAILED`), or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/platform/mail/senders/{category}/test:
+    post:
+      summary: Send a test email using a category sender
+      operationId: testPlatformMailSender
+      description: |
+        Sends a real test email. The body is optional; `to` defaults to the caller's email. A delivery failure is
+        returned as `200` with `data.status = "failed"` and a truncated `data.error`, not as an HTTP error.
+      tags:
+        - Platform Mail
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/MailCategory"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailTestRequest"
+      responses:
+        "200":
+          description: Test finished (check `data.status`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailTestResultEnvelope"
+        "403":
+          description: Missing `platform.mail.sender.manage` permission, or caller is not in the platform tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unknown category (`MAIL_CATEGORY_INVALID`), invalid recipient, or malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Test rate limit exceeded (5 requests per 10 minutes per user, `RATE_LIMITED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/notification-templates:
+    get:
+      summary: List notification templates
+      operationId: listNotificationTemplates
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      parameters:
+        - {name: code, in: query, schema: {type: string}}
+        - {name: channel, in: query, schema: {type: string}}
+        - {name: locale, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string}}
+        - {name: is_active, in: query, schema: {type: boolean}}
+        - {name: limit, in: query, schema: {type: integer, default: 20}}
+        - {name: offset, in: query, schema: {type: integer, default: 0}}
+        - name: category
+          in: query
+          description: Filter by email category.
+          schema:
+            $ref: "#/components/schemas/MailCategory"
+      responses:
+        "200":
+          description: Notification templates retrieved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplateListEnvelope"
+        "403":
+          description: Missing `notification_template.read` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Unknown `category` (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      summary: Create notification template
+      operationId: createNotificationTemplate
+      description: "`category` is optional; when set it must be one of `account`, `billing`, `support`, `info`."
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationTemplateRequest"
+      responses:
+        "201":
+          description: Notification template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplateEnvelope"
+        "403":
+          description: Missing `notification_template.create` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/notification-templates/{id}:
+    patch:
+      summary: Update notification template
+      operationId: updateNotificationTemplate
+      description: Partial update; `category` (when present) must be one of `account`, `billing`, `support`, `info`.
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationTemplateRequest"
+      responses:
+        "200":
+          description: Notification template updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplateEnvelope"
+        "403":
+          description: Missing `notification_template.update` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/notification-templates/{id}/preview:
+    post:
+      summary: Preview notification template
+      operationId: previewNotificationTemplate
+      description: >-
+        Merender template dengan `payload`. Untuk channel `email`, `html` berisi versi HTML bermerek
+        dengan layout yang sama seperti email terkirim (Reply-To mengikuti kategori template);
+        channel lain tidak mengisi `html`. Kegagalan render HTML tidak menggagalkan pratinjau
+        (`html` kosong). Permission: `notification_template.preview`.
+      tags:
+        - Notifications
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                payload:
+                  type: object
+                  additionalProperties: true
+                locale:
+                  type: string
+                  maxLength: 20
+                  description: Saat ini diabaikan; pratinjau memakai locale template.
+      responses:
+        "200":
+          description: Preview rendered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTemplatePreviewEnvelope"
+        "403":
+          description: Missing `notification_template.preview` permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Template not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/platform/product/features:
     get:
       summary: List billing features
@@ -5027,6 +5478,9 @@ paths:
                       status:
                         type: string
                         enum: [free, awaiting_payment, active, overdue]
+                      base_access:
+                        type: boolean
+                        description: true bila workspace tanpa contract aktif memakai akses dasar pelanggan (bukan paket Free)
                       product:
                         type: object
                         nullable: true
@@ -7722,6 +8176,11 @@ paths:
           enum:
           - 'true'
           - 'false'
+      - name: exclude_packages
+        in: query
+        description: Leave out products managed as packages
+        schema:
+          type: boolean
       - name: page
         in: query
         schema:
@@ -7976,6 +8435,280 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found (PRODUCT_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/app/catalog/packages:
+    get:
+      summary: List packages and base access sets
+      operationId: listCatalogPackages
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.read`. A package is a prepaid monthly product with a listing code, plus the annual product that shares that code.'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      packages:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/CatalogPackage'
+                      base_sets:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/CatalogPackage'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      summary: Create a package
+      operationId: createCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.create`. SKU, listing code, category and order are assigned by the server.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogPackageInput'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    $ref: '#/components/schemas/CatalogPackage'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/app/catalog/packages/{id}:
+    put:
+      summary: Replace a package
+      operationId: updateCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.update`. Existing contracts keep the features they were bought with. Saving a base access set applies it to every matching workspace and returns `synced`.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID of the monthly product
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogPackageInput'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    $ref: '#/components/schemas/CatalogPackage'
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Package not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Delete a package
+      operationId: deleteCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.delete`. System packages (Free and base access) cannot be deleted.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID of the monthly product
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      product_ids:
+                        type: array
+                        items:
+                          type: string
+                          format: uuid
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Package not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: System package (SYSTEM_PRODUCT)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/app/catalog/packages/restore:
+    post:
+      summary: Undo a package deletion
+      operationId: restoreCatalogPackage
+      tags:
+      - Catalog
+      security:
+      - BearerAuth: []
+      description: 'Platform organizations only. Permission: `catalog_product.delete`. Send the `product_ids` returned by the delete.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - product_ids
+              properties:
+                product_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  data:
+                    nullable: true
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden (missing permission or not a platform organization)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Package not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: SKU or listing code already used
           content:
             application/json:
               schema:
@@ -9671,7 +10404,7 @@ paths:
       - Receivable
       security:
       - BearerAuth: []
-      description: "Requires `invoice.send` plus `email.send` / `whatsapp.message.send`. `client_request_id` is required: the same id returns the first result without sending again. A delivery failure is logged and returned as a send with `status=failed` (HTTP 200); an unusable channel (`CHANNEL_UNAVAILABLE`, e.g. WhatsApp for an account without a CRM contact) is returned as 422 and not logged. Sender order: invoice PIC, then the acting user, then the default sender. Permission: `invoice.send`. Tenant: customer or platform organization; requires entitlement `receivable.enabled`."
+      description: "Requires `invoice.send` plus `email.send` / `whatsapp.message.send`. `client_request_id` is required: the same id returns the first result without sending again. A delivery failure is logged and returned as a send with `status=failed` (HTTP 200); an unusable channel (`CHANNEL_UNAVAILABLE`, e.g. WhatsApp for an account without a CRM contact) is returned as 422 and not logged. Sender order: invoice PIC, then the acting user, then the default sender. For the platform organization with an active \"Tagihan\" sender, email is sent from that sender and no PIC or default sender is needed (WhatsApp still needs one). Permission: `invoice.send`. Tenant: customer or platform organization; requires entitlement `receivable.enabled`."
       parameters:
       - name: id
         in: path
@@ -15489,6 +16222,308 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/vpn:
+    get:
+      summary: Status VPN router tanpa IP publik
+      operationId: getMikrotikVPNStatus
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Memberi tahu frontend apakah onboarding router tanpa IP publik tersedia (`MIKROTIK_VPN_ENABLED`). Permission: `mikrotik_router.read`. Mewajibkan entitlement `mikrotik.enabled`."
+      responses:
+        '200':
+          description: "Success"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNStatusEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/vpn:
+    post:
+      summary: Daftarkan router tanpa IP publik dan buat script onboarding
+      operationId: createMikrotikVPNRouter
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Membuat router yang dijangkau lewat VPN hub (alamat tunnel dialokasikan otomatis) dan mengembalikan script RouterOS satu kali. Script memuat rahasia: simpan hanya di sisi pengguna; respons memakai `Cache-Control: no-store` dan script tidak bisa diambil lagi (buat script baru lewat `POST /routers/{id}/vpn/script`). Router tidak diuji koneksinya saat dibuat. `protocol` kosong berarti `wireguard` untuk v7 dan `openvpn` untuk v6 (v6 tidak mendukung wireguard). `port` adalah port API router (default 8728). Permission: `mikrotik_router.create`. Mewajibkan entitlement `mikrotik.enabled`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikCreateVPNRouterRequest'}
+      responses:
+        '201':
+          description: "Created"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_VPN_DISABLED | MIKROTIK_ROUTER_NAME_TAKEN"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '429':
+          description: "RATE_LIMITED (bucket 20 panggilan per menit per organization, dipakai bersama route yang menghubungi router)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '503':
+          description: "MIKROTIK_VPN_ADDRESS_EXHAUSTED (alamat tunnel untuk protokol itu habis; alamat tidak pernah dipakai ulang)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/{id}/vpn:
+    post:
+      summary: Pindahkan router non-VPN ke VPN hub
+      operationId: enableMikrotikRouterVPN
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Memindahkan router yang sudah ada (non-VPN) ke VPN hub (OpenVPN/WireGuard) dan mengembalikan script RouterOS satu kali. Alamat tunnel dialokasikan otomatis; `api_type` menjadi `binary`, `use_tls=false`, kredensial API diganti, sedangkan secret pelanggan dan status siap isolir tetap dipertahankan. Respons memakai `Cache-Control: no-store`. Permission: `mikrotik_router.update`. Mewajibkan entitlement `mikrotik.enabled`."
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikRotateVPNScriptRequest'}
+      responses:
+        '200':
+          description: "Success"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '404':
+          description: "MIKROTIK_ROUTER_NOT_FOUND"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_VPN_DISABLED | MIKROTIK_ALREADY_VPN_ROUTER"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '429':
+          description: "RATE_LIMITED (bucket 20 panggilan per menit per organization, dipakai bersama route yang menghubungi router)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '503':
+          description: "MIKROTIK_VPN_ADDRESS_EXHAUSTED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/{id}/vpn/script:
+    post:
+      summary: Buat script VPN baru untuk router
+      operationId: rotateMikrotikVPNScript
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Mengganti seluruh kredensial tunnel router dan mengembalikan script baru satu kali; tunnel lama berhenti bekerja. Status isolir tidak berubah. Endpoint router tidak bisa diubah lewat `PATCH`. Respons memakai `Cache-Control: no-store`. Permission: `mikrotik_router.update`. Mewajibkan entitlement `mikrotik.enabled`."
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikRotateVPNScriptRequest'}
+      responses:
+        '200':
+          description: "Success"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '404':
+          description: "MIKROTIK_ROUTER_NOT_FOUND"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_VPN_DISABLED | MIKROTIK_NOT_VPN_ROUTER"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '429':
+          description: "RATE_LIMITED (bucket 20 panggilan per menit per organization, dipakai bersama route yang menghubungi router)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '503':
+          description: "MIKROTIK_VPN_ADDRESS_EXHAUSTED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/app/mikrotik/routers/{id}/vpn/cleanup-script:
+    get:
+      summary: Script pembersih VPN untuk router
+      operationId: getMikrotikVPNCleanupScript
+      tags:
+      - Mikrotik
+      security:
+      - BearerAuth: []
+      description: "Script RouterOS tanpa rahasia yang menghapus semua objek yang dibuat script onboarding. Bila parameter query `version` (`v6` atau `v7`) dikirim, versi tersebut dipakai langsung; jika kosong, versi mayor dipilih 7 bila versi RouterOS tersimpan diawali 7 atau protokol peer wireguard, selain itu 6. Tetap tersedia saat `MIKROTIK_VPN_ENABLED=false` supaya router VPN lama masih bisa dihapus. Permission: `mikrotik_router.read`. Mewajibkan entitlement `mikrotik.enabled`."
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: version
+        in: query
+        required: false
+        description: "Opsional: paksa versi script pembersih (`v6` atau `v7`), berguna untuk router v7 lewat OpenVPN yang belum pernah dicek koneksinya."
+        schema:
+          type: string
+          enum: [v6, v7]
+      responses:
+        '200':
+          description: "Success"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNCleanupScriptEnvelope'}
+        '401':
+          description: "UNAUTHORIZED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '403':
+          description: "Forbidden. Kode yang dapat muncul (dari middleware): FORBIDDEN (permission), ENTITLEMENT_REQUIRED (entitlement `mikrotik.enabled`), ORGANIZATION_NOT_ACTIVE, CUSTOMER_OR_PLATFORM_ORGANIZATION_REQUIRED, TENANT_CONTEXT_REQUIRED"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '404':
+          description: "MIKROTIK_ROUTER_NOT_FOUND"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '409':
+          description: "MIKROTIK_NOT_VPN_ROUTER"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR (nilai `version` selain `v6` atau `v7`)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/internal/vpn/peers:
+    get:
+      summary: Daftar peer VPN aktif (agent hub)
+      operationId: listMikrotikVPNHubPeers
+      tags:
+      - Mikrotik
+      security:
+      - MikrotikVPNHubToken: []
+      description: "Hanya untuk agent di VPN hub: seluruh peer aktif lintas tenant. Autentikasi `Authorization: Bearer <MIKROTIK_VPN_HUB_TOKEN>`; route ini tidak terdaftar (404) saat `MIKROTIK_VPN_ENABLED=false`. Semua kegagalan autentikasi memberi 401 dengan body identik. Respons memuat hash password dan `Cache-Control: no-store`; kedua daftar selalu berupa array."
+      responses:
+        '200':
+          description: "Success"
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikVPNHubPeersEnvelope'}
+        '401':
+          description: "UNAUTHORIZED (token tidak ada atau salah)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+  /api/v1/internal/vpn/status:
+    post:
+      summary: Laporan status peer VPN (agent hub)
+      operationId: reportMikrotikVPNHubStatus
+      tags:
+      - Mikrotik
+      security:
+      - MikrotikVPNHubToken: []
+      description: "Agent melaporkan peer yang sedang terhubung. Nama peer yang tidak dikenal atau kosong dilewati. Maksimal 20000 peer dan 4 MiB per request (lebih dari itu 422); `peers` wajib ada dan bukan null (`{}` atau `{\"peers\":null}` -> 422, array kosong -> 204). `last_seen_at` di masa depan dianggap sekarang. Autentikasi sama dengan `GET /internal/vpn/peers`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MikrotikVPNHubStatusRequest'}
+      responses:
+        '204':
+          description: "Disimpan"
+        '401':
+          description: "UNAUTHORIZED (token tidak ada atau salah)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
+        '422':
+          description: "VALIDATION_ERROR (body bukan JSON valid, lebih dari 4 MiB, `peers` hilang/null, atau lebih dari 20000 peer)"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MikrotikErrorResponse'}
   /api/v1/app/mikrotik/routers/{id}:
     get:
       summary: Get a Mikrotik router
@@ -19322,6 +20357,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    MikrotikVPNHubToken:
+      type: http
+      scheme: bearer
+      description: "Token bersama agent VPN hub (`MIKROTIK_VPN_HUB_TOKEN`), bukan JWT."
   schemas:
     StorageObjectClass:
       type: string
@@ -23149,6 +24188,103 @@ components:
           description: Computed display text; empty when the feature is hidden (boolean false without display_label)
         position:
           type: integer
+    CatalogPackageInput:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          maxLength: 60
+        description:
+          type: string
+          maxLength: 160
+        tax_percent:
+          type: string
+          example: '12'
+        monthly_price:
+          type: string
+          description: Before tax. Must be above 0 to publish.
+          example: '100000'
+        annual_price:
+          type: string
+          nullable: true
+          description: Before tax. Null means not sold yearly.
+        is_public:
+          type: boolean
+        features:
+          type: array
+          maxItems: 60
+          items:
+            type: object
+            required:
+            - feature_key
+            - value
+            properties:
+              feature_key:
+                type: string
+              value:
+                description: Boolean, number or string, following the feature registry
+        card_texts:
+          type: object
+          description: Text shown on the price card instead of the generated line, by feature key
+          additionalProperties:
+            type: string
+            maxLength: 80
+    CatalogPackage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        system:
+          type: string
+          enum:
+          - ''
+          - free
+          - base_tenant
+          - base_customer
+        synced:
+          type: integer
+          description: Workspaces updated; only when a base access set is saved
+        name:
+          type: string
+          maxLength: 60
+        description:
+          type: string
+          maxLength: 160
+        tax_percent:
+          type: string
+          example: '12'
+        monthly_price:
+          type: string
+          description: Before tax. Must be above 0 to publish.
+          example: '100000'
+        annual_price:
+          type: string
+          nullable: true
+          description: Before tax. Null means not sold yearly.
+        is_public:
+          type: boolean
+        features:
+          type: array
+          maxItems: 60
+          items:
+            type: object
+            required:
+            - feature_key
+            - value
+            properties:
+              feature_key:
+                type: string
+              value:
+                description: Boolean, number or string, following the feature registry
+        card_texts:
+          type: object
+          description: Text shown on the price card instead of the generated line, by feature key
+          additionalProperties:
+            type: string
+            maxLength: 80
     CatalogFeatureDef:
       type: object
       properties:
@@ -23239,7 +24375,7 @@ components:
           type: integer
         features:
           type: array
-          maxItems: 30
+          maxItems: 60
           description: 'Platform catalog is unrestricted by tenant caps. Non-platform organizations may send `features` only with permission `catalog_product.manage_entitlements` (otherwise 403 FORBIDDEN), limited to features marked `tenant_offerable` in the registry: boolean `true`/`false`, integer `1..tenant_max`; decimal/string features are rejected. Violations are 422 VALIDATION_ERROR (feature not offerable, value above `tenant_max`, invalid value).'
           items:
             $ref: '#/components/schemas/CatalogProductFeatureInput'
@@ -23285,7 +24421,7 @@ components:
           type: integer
         features:
           type: array
-          maxItems: 30
+          maxItems: 60
           nullable: true
           description: 'Omit/null leaves features unchanged (no extra permission needed); `[]` removes all. Non-platform organizations may send `features` only with permission `catalog_product.manage_entitlements` (otherwise 403 FORBIDDEN), limited to features marked `tenant_offerable` in the registry: boolean `true`/`false`, integer `1..tenant_max`; decimal/string features are rejected. Violations are 422 VALIDATION_ERROR (feature not offerable, value above `tenant_max`, invalid value).'
           items:
@@ -26658,6 +27794,17 @@ components:
         payment_terms_days: {type: integer}
         default_channels: {type: array, items: {type: string}}
         default_sender_user_id: {type: string, nullable: true}
+        platform_email_sender:
+          nullable: true
+          description: Terisi bila email invoice organisasi ini dikirim lewat pengirim Tagihan platform.
+          allOf:
+            - $ref: '#/components/schemas/ReceivablePlatformEmailSender'
+    ReceivablePlatformEmailSender:
+      type: object
+      properties:
+        from_email: {type: string}
+        from_name: {type: string}
+        reply_to_email: {type: string}
     ReceivableSettingsEnvelope:
       type: object
       required: [success, message, data]
@@ -26745,8 +27892,108 @@ components:
         last_check_at: {type: string, format: date-time, nullable: true}
         last_check_status: {type: string, enum: [ok, unreachable, auth_failed, tls_untrusted, host_not_allowed]}
         routeros_version: {type: string}
+        vpn:
+          type: object
+          nullable: true
+          description: "Tunnel router tanpa IP publik; null berarti router biasa. Tidak memuat nama peer atau kredensial."
+          properties:
+            protocol: {type: string, enum: [openvpn, wireguard]}
+            connected: {type: boolean, description: "Berdasarkan laporan agent hub paling lama 60 detik."}
+            last_seen_at: {type: string, format: date-time}
+            last_connected_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    MikrotikVPNStatusEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [enabled]
+          properties:
+            enabled: {type: boolean}
+    MikrotikCreateVPNRouterRequest:
+      type: object
+      required: [name, version]
+      properties:
+        name: {type: string, maxLength: 100}
+        version: {type: string, enum: [v6, v7]}
+        protocol: {type: string, enum: [openvpn, wireguard], description: "Kosong = wireguard (v7) atau openvpn (v6)."}
+        port: {type: integer, minimum: 1, maximum: 65535, description: "Port API router, default 8728."}
+    MikrotikRotateVPNScriptRequest:
+      type: object
+      required: [version]
+      properties:
+        version: {type: string, enum: [v6, v7]}
+        protocol: {type: string, enum: [openvpn, wireguard]}
+        port: {type: integer, minimum: 1, maximum: 65535, description: "Kosong/0 = pertahankan port saat ini."}
+    MikrotikVPNScriptEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [router, script]
+          properties:
+            router: {$ref: '#/components/schemas/MikrotikRouter'}
+            script: {type: string, description: "Script RouterOS dengan rahasia; hanya dikirim sekali."}
+    MikrotikVPNCleanupScriptEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [script]
+          properties:
+            script: {type: string}
+    MikrotikVPNHubPeersEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [openvpn, wireguard]
+          properties:
+            openvpn:
+              type: array
+              items:
+                type: object
+                required: [name, password_sha256, address]
+                properties:
+                  name: {type: string}
+                  password_sha256: {type: string}
+                  address: {type: string}
+            wireguard:
+              type: array
+              items:
+                type: object
+                required: [name, public_key, address]
+                properties:
+                  name: {type: string}
+                  public_key: {type: string}
+                  address: {type: string}
+    MikrotikVPNHubStatusRequest:
+      type: object
+      required: [peers]
+      properties:
+        peers:
+          type: array
+          maxItems: 20000
+          items:
+            type: object
+            required: [name, connected]
+            properties:
+              name: {type: string}
+              connected: {type: boolean}
+              last_seen_at: {type: string, format: date-time}
     MikrotikRouterEnvelope:
       type: object
       required: [success, message, data]
@@ -27399,3 +28646,187 @@ components:
         message: {type: string}
         data: {type: array, items: {$ref: '#/components/schemas/MikrotikActivityItem'}}
         meta: {$ref: '#/components/schemas/MikrotikActivityMeta'}
+    MailCategory:
+      type: string
+      enum: [account, billing, support, info]
+    MailTransportEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/MailTransport'}
+    MailTransportListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/MailTransport'}}
+    MailSenderEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/MailSender'}
+    MailSenderSlotListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/MailSenderSlot'}}
+    MailTestResultEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/MailTestResult'}
+    MailTransport:
+      type: object
+      description: SMTP transport. The password and its ciphertext are never returned.
+      required: [id, name, host, port, security, username, has_password, is_active, last_test_at, last_test_status, last_test_error, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        host: {type: string}
+        port: {type: integer, enum: [25, 465, 587, 2525]}
+        security: {type: string, enum: [ssl, starttls, none]}
+        username: {type: string}
+        has_password: {type: boolean}
+        is_active: {type: boolean}
+        last_test_at: {type: string, format: date-time, nullable: true}
+        last_test_status: {type: string}
+        last_test_error: {type: string}
+        updated_at: {type: string, format: date-time}
+    MailTransportRequest:
+      type: object
+      required: [name, host, port, security]
+      properties:
+        name: {type: string, maxLength: 100}
+        host: {type: string, description: "Hostname only, without scheme, spaces, or port."}
+        port: {type: integer, enum: [25, 465, 587, 2525]}
+        security: {type: string, enum: [ssl, starttls, none]}
+        username: {type: string}
+        password: {type: string, writeOnly: true, description: "Required on create; empty on update keeps the existing password."}
+        is_active: {type: boolean, nullable: true, description: "Default true on create; unchanged on update when omitted."}
+    MailSender:
+      type: object
+      required: [category, from_email, from_name, reply_to_email, reply_to_name, transport_id, is_active, updated_at]
+      properties:
+        category: {$ref: '#/components/schemas/MailCategory'}
+        from_email: {type: string, format: email}
+        from_name: {type: string}
+        reply_to_email: {type: string}
+        reply_to_name: {type: string}
+        transport_id: {type: string, format: uuid}
+        is_active: {type: boolean}
+        updated_at: {type: string, format: date-time}
+    MailSenderSlot:
+      type: object
+      required: [category, label, sender, template_count, effective_source]
+      properties:
+        category: {$ref: '#/components/schemas/MailCategory'}
+        label: {type: string}
+        sender: {allOf: [{$ref: '#/components/schemas/MailSender'}], nullable: true, description: "Null when no sender is configured for the category."}
+        template_count: {type: integer, description: "Number of active email notification templates (distinct code) in this category."}
+        effective_source: {type: string, enum: [db, env]}
+    MailSenderRequest:
+      type: object
+      required: [from_email]
+      properties:
+        from_email: {type: string, format: email}
+        from_name: {type: string}
+        reply_to_email: {type: string, format: email}
+        reply_to_name: {type: string}
+        is_active: {type: boolean, nullable: true}
+    MailTestRequest:
+      type: object
+      properties:
+        to: {type: string, format: email, description: "Defaults to the caller's email."}
+    MailTestResult:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [ok, failed]}
+        message_id: {type: string}
+        error: {type: string, description: "Truncated to 300 characters."}
+    NotificationTemplate:
+      type: object
+      required: [id, code, name, channel, locale, category, body_template, available_variables, sample_payload, status, is_system, is_active, version, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string}
+        name: {type: string}
+        description: {type: string}
+        channel: {type: string, enum: [email, whatsapp, in_app, discord]}
+        locale: {type: string}
+        category: {type: string, description: "Email category: account, billing, support, or info (may be empty for legacy rows)."}
+        subject_template: {type: string}
+        body_template: {type: string}
+        available_variables: {type: array, items: {type: object}}
+        sample_payload: {type: object}
+        status: {type: string}
+        is_system: {type: boolean}
+        is_active: {type: boolean}
+        version: {type: integer}
+        created_by: {type: string}
+        updated_by: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        deleted_at: {type: string, format: date-time, nullable: true}
+    NotificationTemplateRequest:
+      type: object
+      description: Create requires `code`, `name`, `channel`, `body_template`; update is partial and ignores `code`, `channel`, `is_system`, `version`.
+      properties:
+        code: {type: string, minLength: 3, maxLength: 150}
+        name: {type: string, minLength: 3, maxLength: 150}
+        description: {type: string, maxLength: 1000}
+        channel: {type: string, enum: [email, whatsapp, in_app, discord]}
+        locale: {type: string, maxLength: 20}
+        category: {$ref: '#/components/schemas/MailCategory'}
+        subject_template: {type: string}
+        body_template: {type: string}
+        available_variables: {type: array, items: {type: object}}
+        sample_payload: {type: object}
+        is_system: {type: boolean}
+        is_active: {type: boolean}
+        version: {type: integer, minimum: 1}
+    NotificationTemplateEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/NotificationTemplate'}
+    NotificationTemplatePreviewEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [body]
+          properties:
+            subject: {type: string}
+            body: {type: string}
+            html:
+              type: string
+              description: Hanya untuk channel email; layout yang sama dengan email terkirim. Kosong (dihilangkan) bila bukan email atau render HTML gagal.
+            payload: {type: object, additionalProperties: true}
+    NotificationTemplateListEnvelope:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: {type: boolean}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/NotificationTemplate'}}
+        meta:
+          type: object
+          properties:
+            limit: {type: integer}
+            offset: {type: integer}
+            count: {type: integer}

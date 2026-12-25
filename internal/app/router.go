@@ -28,7 +28,11 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		return nil, err
 	}
 	router.Use(
-		middleware.CORS(),
+		middleware.CORSWithOptions(middleware.CORSOptions{
+			PlatformPrimaryDomain: deps.Config.MultiTenant.PlatformPrimaryDomain,
+			FrontendURL:           deps.Config.App.FrontendURL,
+			AllowLocalhost:        deps.Config.App.Env != "production",
+		}),
 		middleware.RequestID(),
 		middleware.Recovery(deps.Logger),
 		middleware.AccessLogger(),
@@ -114,9 +118,22 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.DokuWebhookHandler != nil {
 		deps.DokuWebhookHandler.RegisterRoutes(api)
 	}
+	if deps.DomainRegistrarHandler != nil {
+		deps.DomainRegistrarHandler.RegisterWebhookRoutes(api)
+	}
 	// WAHA webhooks authenticate via X-Webhook-Hmac; same placement as DOKU.
 	if deps.WhatsAppWebhookHandler != nil {
 		deps.WhatsAppWebhookHandler.RegisterRoutes(api)
+	}
+
+	// The VPN hub agent authenticates with a shared token (not JWT/tenant host).
+	if deps.MikrotikVPNHubHandler != nil {
+		deps.MikrotikVPNHubHandler.RegisterRoutes(api)
+	}
+
+	// Internal Caddy On-Demand TLS ask endpoint (loopback-only + optional token).
+	if deps.OrganizationDomainTLSHandler != nil {
+		deps.OrganizationDomainTLSHandler.RegisterRoutes(api)
 	}
 
 	// Link penawaran publik: akses lewat token (bukan JWT/tenant host), dengan
@@ -150,6 +167,10 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	}
 	if deps.OrganizationDomainHandler != nil {
 		deps.OrganizationDomainHandler.RegisterRoutes(protected)
+	}
+	if deps.DomainRegistrarHandler != nil {
+		deps.DomainRegistrarHandler.RegisterTenantRoutes(protected)
+		deps.DomainRegistrarHandler.RegisterPlatformRoutes(protected)
 	}
 	if deps.OrganizationEntitlementHandler != nil {
 		deps.OrganizationEntitlementHandler.RegisterRoutes(protected)
@@ -298,6 +319,9 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.PlatformFinanceFixedAssetHandler != nil {
 		deps.PlatformFinanceFixedAssetHandler.RegisterRoutes(protected)
 	}
+	if deps.PlatformMailHandler != nil {
+		deps.PlatformMailHandler.RegisterRoutes(protected)
+	}
 	if deps.PlatformFinanceTaxHandler != nil {
 		deps.PlatformFinanceTaxHandler.RegisterRoutes(protected)
 	}
@@ -436,6 +460,9 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 		deps.CatalogProductHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
 		deps.CatalogCategoryHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
 		deps.CatalogFeatureHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
+		if deps.CatalogPackageHandler != nil {
+			deps.CatalogPackageHandler.RegisterRoutes(catalogGroup, deps.PermissionChecker)
+		}
 		if deps.CatalogPublicListingHandler != nil {
 			deps.CatalogPublicListingHandler.RegisterAppRoutes(catalogGroup, deps.PermissionChecker)
 		}

@@ -338,8 +338,7 @@ func NewMikrotikIsolationRunner(cfg config.Config, db *database.Pool, log *slog.
 	secretRepo := mikrotikrepo.NewSecretRepository(db)
 	taskRepo := mikrotikrepo.NewTaskRepository(db)
 	source := newMikrotikReceivableReader(db)
-	routers := mikrotikservice.NewRouterService(routerRepo, mikrotikservice.NewPlatformClientFactory(),
-		cfg.App.Secret, cfg.Mikrotik.AllowedPrivateCIDRs)
+	routers := newMikrotikRouterService(cfg, db, routerRepo)
 	controlRepo := mikrotikrepo.NewControlRepository(db)
 	eval := mikrotikservice.NewEvaluator(mikrotikservice.EvaluatorDeps{
 		Source: source, Policy: mikrotikrepo.NewPolicyRepository(db), Secrets: secretRepo, Tasks: taskRepo, Mode: mode,
@@ -351,6 +350,7 @@ func NewMikrotikIsolationRunner(cfg config.Config, db *database.Pool, log *slog.
 		Executor: mikrotikservice.NewExecutor(routers), Locker: mikrotikrepo.NewAdvisoryLocker(db),
 		Customer: &mikrotikCustomerNotifier{
 			settings: receivablerepo.NewSettingsRepository(db), accounts: module.Accounts, links: module.Invoices,
+			// Alur ISP tenant (bukan invoice platform): tetap mailbox pribadi, di luar spec 12.
 			email:    mailboxservice.NewInvoiceMailer(b.Mailboxes, b.Messages),
 			whatsapp: whatsappservice.NewInvoiceSender(b.WhatsApp, b.Entitlements),
 			issuer:   receivableIssuer{repo: crmrepo.NewQuotationIssuerRepository(db)},

@@ -53,6 +53,11 @@ func defaultVariables() map[string][]domain.NotificationVariable {
 			{Key: "reset_url", Description: "Password reset URL", Required: true, Example: "https://app.example.test/reset"},
 			{Key: "expired_at", Description: "Reset link expiration time", Required: true, Example: "2026-06-12 10:00 WIB"},
 		},
+		"auth.welcome": {
+			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
+			{Key: "user_name", Description: "Recipient user name", Required: true, Example: "Sari"},
+			{Key: "dashboard_url", Description: "Dashboard URL", Required: true, Example: "https://app.example.test/app"},
+		},
 		"auth.password_changed": {
 			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
 			{Key: "user_name", Description: "Recipient user name", Required: true, Example: "Admin"},
@@ -206,6 +211,33 @@ func defaultVariables() map[string][]domain.NotificationVariable {
 			{Key: "actor_name", Description: "User who changed the permission", Required: true, Example: "Super Admin"},
 			{Key: "permission_name", Description: "Permission name", Required: true, Example: "notification_template.update"},
 			{Key: "updated_at", Description: "Permission update timestamp", Required: true, Example: "2026-06-12 10:00 WIB"},
+		},
+		"auth.email_verification": {
+			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
+			{Key: "user_name", Description: "Recipient user name", Required: true, Example: "Admin"},
+			{Key: "verification_url", Description: "Email verification URL", Required: true, Example: "https://app.example.test/verify-email?token=abcdef"},
+			{Key: "expired_at", Description: "Link expiration time", Required: true, Example: "2026-06-12 10:00 WIB"},
+		},
+		"crm.sales_order_created": {
+			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
+			{Key: "user_name", Description: "Recipient user name", Required: true, Example: "Sari"},
+			{Key: "so_number", Description: "Sales order number", Required: true, Example: "SO-2026-0001"},
+			{Key: "quotation_number", Description: "Source quotation number", Required: true, Example: "QUO-2026-0001"},
+			{Key: "so_url", Description: "Sales order page URL", Required: true, Example: "https://app.example.test/app/sales/orders/1"},
+		},
+		"social.moderation_post_hidden": {
+			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
+			{Key: "post_excerpt", Description: "Short excerpt of the post body", Required: true, Example: "Promo judi online..."},
+			{Key: "report_count", Description: "Number of eligible reports", Required: true, Example: "3"},
+			{Key: "review_url", Description: "Moderation review link", Required: true, Example: "https://app.example.test/app/social/moderation"},
+		},
+		"social.media_storage_warning": {
+			{Key: "app_name", Description: "Application name", Required: true, Example: "Zyad Cloud"},
+			{Key: "percent", Description: "Usage percent of the cap", Required: true, Example: "80"},
+			{Key: "active_bytes", Description: "Bytes used by active media", Required: true, Example: "7000000000"},
+			{Key: "quarantine_bytes", Description: "Bytes used by quarantined media", Required: true, Example: "1000000000"},
+			{Key: "total_bytes", Description: "Total bytes used", Required: true, Example: "8000000000"},
+			{Key: "cap_bytes", Description: "Configured storage cap in bytes", Required: true, Example: "10000000000"},
 		},
 	}
 }

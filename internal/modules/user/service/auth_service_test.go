@@ -220,6 +220,35 @@ func TestGoogleAuthTakesOverUnverifiedPasswordAccount(t *testing.T) {
 	}
 }
 
+func TestGoogleAuthTakeOverUnverifiedQueuesWelcome(t *testing.T) {
+	repo := &fakeLoginRepository{
+		findGoogleSubjectErr: ErrGoogleIdentityNotFound,
+		googleUserByEmail: GoogleAuthUser{
+			ID:       "user-unverified",
+			Email:    "victim@example.com",
+			Username: "victim",
+			Status:   model.UserStatusActive,
+		},
+		sessionID: "session-1",
+	}
+	svc := newGoogleAutoLinkTestService(t, repo)
+	publisher := &fakeNotificationPublisher{}
+	svc.SetNotificationPublisher(publisher)
+
+	if _, err := svc.GoogleAuth(context.Background(), dto.GoogleAuthRequest{IDToken: "valid-google-token"}, LoginHistoryRecord{}); err != nil {
+		t.Fatalf("google auth: %v", err)
+	}
+	if !repo.googleTakeOverCalled {
+		t.Fatal("expected TakeOverUnverifiedForGoogle to be called")
+	}
+	if publisher.event.Type != "auth.welcome" || publisher.event.Recipient.UserID != "user-unverified" {
+		t.Fatalf("welcome not published after takeover: %+v", publisher.event)
+	}
+	if len(repo.welcomeClaims) != 1 {
+		t.Fatalf("welcome claims = %v, want exactly one", repo.welcomeClaims)
+	}
+}
+
 func TestGoogleAuthLinksVerifiedAccountAsBefore(t *testing.T) {
 	verifiedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	repo := &fakeLoginRepository{
@@ -1104,6 +1133,9 @@ func newTestAuthService(t *testing.T, repo LoginRepository) *AuthService {
 }
 
 type fakeLoginRepository struct {
+	welcomeClaimDenied              bool
+	welcomeClaimErr                 error
+	welcomeClaims                   []string
 	user                            LoginUser
 	findErr                         error
 	googleUserBySubject             GoogleAuthUser
@@ -1389,6 +1421,14 @@ func (r *fakeLoginRepository) CompleteEmailVerification(_ context.Context, token
 		return EmailVerificationUser{}, r.completeVerificationErr
 	}
 	return r.completedVerificationUser, nil
+}
+
+func (r *fakeLoginRepository) ClaimWelcomeEmail(_ context.Context, userID string, _ time.Time) (bool, error) {
+	r.welcomeClaims = append(r.welcomeClaims, userID)
+	if r.welcomeClaimErr != nil {
+		return false, r.welcomeClaimErr
+	}
+	return !r.welcomeClaimDenied, nil
 }
 
 func (r *fakeLoginRepository) FindEmailVerificationUserByEmail(_ context.Context, email string) (EmailVerificationTargetUser, error) {
@@ -1847,5 +1887,100 @@ func TestResetPasswordSetsFirstPasswordForGoogleUser(t *testing.T) {
 	}
 	if !coreauth.VerifyPassword("first-password-1", repo.completedPasswordHash) {
 		t.Fatal("repo did not receive a hash of the new password")
+	}
+}
+
+func newWelcomeVerifyService(t *testing.T, repo *fakeLoginRepository, publisher *fakeNotificationPublisher) *AuthService {
+	t.Helper()
+	repo.completedVerificationUser = EmailVerificationUser{ID: "user-1", Name: "Sari", Email: "sari@example.test"}
+	svc := newTestAuthService(t, repo)
+	svc.SetNotificationPublisher(publisher)
+	return svc
+}
+
+func TestVerifyEmailQueuesWelcomeOnce(t *testing.T) {
+	repo := &fakeLoginRepository{}
+	publisher := &fakeNotificationPublisher{}
+	svc := newWelcomeVerifyService(t, repo, publisher)
+
+	if err := svc.VerifyEmail(context.Background(), dto.VerifyEmailRequest{Token: "tok"}); err != nil {
+		t.Fatalf("VerifyEmail: %v", err)
+	}
+	if !publisher.called {
+		t.Fatal("expected auth.welcome to be published")
+	}
+	ev := publisher.event
+	if ev.Type != "auth.welcome" || ev.Recipient.UserID != "user-1" || ev.Recipient.Email != "sari@example.test" {
+		t.Fatalf("unexpected event: %+v", ev)
+	}
+	if got := ev.Payload["dashboard_url"]; got != "https://app.example.test/app" {
+		t.Fatalf("dashboard_url = %v", got)
+	}
+	if ev.Payload["user_name"] != "Sari" {
+		t.Fatalf("user_name = %v", ev.Payload["user_name"])
+	}
+
+	denied := &fakeLoginRepository{welcomeClaimDenied: true}
+	publisher2 := &fakeNotificationPublisher{}
+	svc2 := newWelcomeVerifyService(t, denied, publisher2)
+	if err := svc2.VerifyEmail(context.Background(), dto.VerifyEmailRequest{Token: "tok"}); err != nil {
+		t.Fatalf("VerifyEmail: %v", err)
+	}
+	if publisher2.called {
+		t.Fatal("welcome must not be published when the claim is denied")
+	}
+}
+
+func TestVerifyEmailWelcomeFailureDoesNotFailVerification(t *testing.T) {
+	cases := map[string]struct {
+		repo      *fakeLoginRepository
+		publisher *fakeNotificationPublisher
+	}{
+		"claim error":   {&fakeLoginRepository{welcomeClaimErr: errors.New("db down")}, &fakeNotificationPublisher{}},
+		"publish error": {&fakeLoginRepository{}, &fakeNotificationPublisher{err: errors.New("outbox down")}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc := newWelcomeVerifyService(t, tc.repo, tc.publisher)
+			if err := svc.VerifyEmail(context.Background(), dto.VerifyEmailRequest{Token: "tok"}); err != nil {
+				t.Fatalf("VerifyEmail: %v", err)
+			}
+		})
+	}
+}
+
+func TestGoogleAuthNewUserQueuesWelcome(t *testing.T) {
+	svc, _ := newGoogleIntentService(t)
+	publisher := &fakeNotificationPublisher{}
+	svc.SetNotificationPublisher(publisher)
+
+	if _, err := svc.GoogleAuth(context.Background(),
+		dto.GoogleAuthRequest{IDToken: "tok", Intent: dto.IntentSocial}, LoginHistoryRecord{}); err != nil {
+		t.Fatalf("google auth: %v", err)
+	}
+	if publisher.event.Type != "auth.welcome" || publisher.event.Recipient.UserID != "user-new" {
+		t.Fatalf("welcome not published: %+v", publisher.event)
+	}
+}
+
+func TestGoogleAuthExistingUserNoWelcome(t *testing.T) {
+	verifiedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	repo := &fakeLoginRepository{
+		findGoogleSubjectErr: ErrGoogleIdentityNotFound,
+		googleUserByEmail: GoogleAuthUser{
+			ID: "user-existing", Email: "victim@example.com", Username: "victim", Status: model.UserStatusActive,
+			EmailVerifiedAt: &verifiedAt,
+		},
+		sessionID: "session-1",
+	}
+	svc := newGoogleAutoLinkTestService(t, repo)
+	publisher := &fakeNotificationPublisher{}
+	svc.SetNotificationPublisher(publisher)
+
+	if _, err := svc.GoogleAuth(context.Background(), dto.GoogleAuthRequest{IDToken: "tok"}, LoginHistoryRecord{}); err != nil {
+		t.Fatalf("google auth: %v", err)
+	}
+	if len(repo.welcomeClaims) != 0 || publisher.event.Type == "auth.welcome" {
+		t.Fatalf("existing user must not get welcome: claims=%v event=%q", repo.welcomeClaims, publisher.event.Type)
 	}
 }

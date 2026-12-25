@@ -26,11 +26,13 @@ type CreateSubmissionParams struct {
 }
 
 // UpdateCRMSyncParams records the outcome of syncing a submission to a CRM
-// lead. LeadID/Error empty are stored as NULL.
+// lead. LeadID/Error empty are stored as NULL. When SubmissionStatus is set,
+// a submission still in "new" transitions to that status atomically.
 type UpdateCRMSyncParams struct {
-	LeadID string
-	Status domain.CRMSyncStatus
-	Error  string
+	LeadID           string
+	Status           domain.CRMSyncStatus
+	Error            string
+	SubmissionStatus *domain.SubmissionStatus
 }
 
 type UpdateSubmissionParams struct {
@@ -47,6 +49,8 @@ type SubmissionFilter struct {
 	LandingPageID string
 	FormID        string
 	Status        domain.SubmissionStatus
+	CRMSyncStatus domain.CRMSyncStatus
+	Search        string
 	Limit         int
 	Offset        int
 }
@@ -56,6 +60,7 @@ type SubmissionRepository interface {
 	Create(context.Context, coretenant.Scope, CreateSubmissionParams) (domain.LandingSubmission, error)
 	FindByID(context.Context, coretenant.Scope, string) (domain.LandingSubmission, error)
 	List(context.Context, coretenant.Scope, SubmissionFilter) ([]domain.LandingSubmission, error)
+	Count(context.Context, coretenant.Scope, SubmissionFilter) (int64, error)
 	// FindByIdempotencyKey returns pgx.ErrNoRows when no live submission has the key.
 	FindByIdempotencyKey(context.Context, coretenant.Scope, string) (domain.LandingSubmission, error)
 	Update(context.Context, coretenant.Scope, string, UpdateSubmissionParams) (domain.LandingSubmission, error)
@@ -64,4 +69,5 @@ type SubmissionRepository interface {
 
 	// Submission Note Operations
 	CreateNote(context.Context, coretenant.Scope, CreateSubmissionNoteParams) error
+	ListNotes(context.Context, coretenant.Scope, string) ([]domain.LandingSubmissionNote, error)
 }

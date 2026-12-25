@@ -6,11 +6,13 @@ import (
 	"zyad.cloud/internal/config"
 	"zyad.cloud/internal/core/middleware"
 	notificationhandler "zyad.cloud/internal/core/notification/handler"
+	"zyad.cloud/internal/core/notification/mailsender"
 	permissionhandler "zyad.cloud/internal/core/permission/handler"
 	permissionmiddleware "zyad.cloud/internal/core/permission/middleware"
 	assethandler "zyad.cloud/internal/modules/asset/handler"
 	cataloghandler "zyad.cloud/internal/modules/catalog/handler"
 	crmhandler "zyad.cloud/internal/modules/crm/handler"
+	domainregistrarhandler "zyad.cloud/internal/modules/domainregistrar/handler"
 	financehandler "zyad.cloud/internal/modules/finance/handler"
 	"zyad.cloud/internal/modules/inbox"
 	landinghandler "zyad.cloud/internal/modules/landing/handler"
@@ -42,7 +44,9 @@ type Dependencies struct {
 	PermissionHandler                *permissionhandler.Handler
 	PlatformProductHandler           *producthandler.PlatformProductHandler
 	DokuWebhookHandler               *receivablehandler.DokuWebhookHandler
+	DomainRegistrarHandler           *domainregistrarhandler.Handler
 	OrganizationDomainHandler        *organizationhandler.DomainHandler
+	OrganizationDomainTLSHandler     *organizationhandler.DomainTLSHandler
 	OrganizationEntitlementHandler   *organizationhandler.EntitlementHandler
 	OrganizationImpersonationHandler *organizationhandler.ImpersonationHandler
 	OrganizationOnboardingHandler    *organizationhandler.OnboardingHandler
@@ -78,6 +82,7 @@ type Dependencies struct {
 	CRMContactAttachmentHandler      *crmhandler.ContactAttachmentHandler
 	MailboxHandler                   *mailboxhandler.Handler
 	CatalogProductHandler            *cataloghandler.ProductHandler
+	CatalogPackageHandler            *cataloghandler.PackageHandler
 	CatalogCategoryHandler           *cataloghandler.CategoryHandler
 	CatalogFeatureHandler            *cataloghandler.FeatureHandler
 	CatalogPublicListingHandler      *cataloghandler.PublicListingHandler
@@ -100,15 +105,19 @@ type Dependencies struct {
 	ReceivablePayoutHandler          *receivablehandler.PayoutAccountHandler
 	ReceivableAccountHandler         *receivablehandler.AccountHandler
 	MikrotikRouterHandler            *mikrotikhandler.RouterHandler
-	MikrotikSetupHandler             *mikrotikhandler.SetupHandler
-	MikrotikSecretHandler            *mikrotikhandler.SecretHandler
-	MikrotikSecretOnboardingHandler  *mikrotikhandler.SecretOnboardingHandler
-	MikrotikPolicyHandler            *mikrotikhandler.PolicyHandler
-	MikrotikTaskHandler              *mikrotikhandler.TaskHandler
-	MikrotikOnboardingHandler        *mikrotikhandler.OnboardingHandler
-	MikrotikControlHandler           *mikrotikhandler.ControlHandler
-	MikrotikPreviewHandler           *mikrotikhandler.PreviewHandler
-	MikrotikActivityHandler          *mikrotikhandler.ActivityHandler
+	// MikrotikVPNHandler: tenant VPN onboarding; MikrotikVPNHubHandler: hub agent
+	// (nil when MIKROTIK_VPN_ENABLED is off, so its routes are not registered).
+	MikrotikVPNHandler              *mikrotikhandler.VPNHandler
+	MikrotikVPNHubHandler           *mikrotikhandler.VPNHubHandler
+	MikrotikSetupHandler            *mikrotikhandler.SetupHandler
+	MikrotikSecretHandler           *mikrotikhandler.SecretHandler
+	MikrotikSecretOnboardingHandler *mikrotikhandler.SecretOnboardingHandler
+	MikrotikPolicyHandler           *mikrotikhandler.PolicyHandler
+	MikrotikTaskHandler             *mikrotikhandler.TaskHandler
+	MikrotikOnboardingHandler       *mikrotikhandler.OnboardingHandler
+	MikrotikControlHandler          *mikrotikhandler.ControlHandler
+	MikrotikPreviewHandler          *mikrotikhandler.PreviewHandler
+	MikrotikActivityHandler         *mikrotikhandler.ActivityHandler
 	// MikrotikPublicHandler serves /public/isolir/*, mounted on the host-resolved public group.
 	MikrotikPublicHandler *mikrotikhandler.IsolirPublicHandler
 	// MikrotikRateCounter backs the per-organization limit on router-contacting
@@ -129,6 +138,7 @@ type Dependencies struct {
 	PlatformFinanceJournalHandler    *financehandler.PlatformJournalHandler
 	PlatformFinanceReportHandler     *financehandler.PlatformReportHandler
 	PlatformFinanceCashBankHandler   *financehandler.PlatformCashBankHandler
+	PlatformMailHandler              *mailsender.Handler
 	PlatformFinanceARAPHandler       *financehandler.PlatformARAPHandler
 	PlatformFinanceFixedAssetHandler *financehandler.PlatformFixedAssetHandler
 	PlatformFinanceTaxHandler        *financehandler.PlatformTaxHandler

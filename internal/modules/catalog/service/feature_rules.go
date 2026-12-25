@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	maxProductFeatures = 30
+	maxProductFeatures = 60
 	maxFeatureLabel    = 200
 	maxFeatureString   = 200
 )

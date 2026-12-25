@@ -34,6 +34,13 @@ type PublicListingService struct {
 	features     FeatureRegistry
 	scopes       PlatformScopeResolver
 	entitlements EntitlementChecker
+	base         BaseAccess
+}
+
+// WithBaseAccess membuat kartu paket platform memuat akses dasar yang selalu didapat pembeli.
+func (s *PublicListingService) WithBaseAccess(b BaseAccess) *PublicListingService {
+	s.base = b
+	return s
 }
 
 // WithEntitlements memasang checker untuk gerbang checkout listing tenant. Tanpa
@@ -65,7 +72,24 @@ func (s *PublicListingService) Listings(ctx context.Context) (dto.PublicCatalogR
 	if err := fillFeatureLabels(ctx, s.features, products); err != nil {
 		return empty, err
 	}
-	return buildPublicCatalog(products, func(p domain.Product) bool { return checkoutEnabled(p) })
+	benefits := visibleBenefits
+	if s.base != nil {
+		base, err := s.base.Features(ctx, domain.SKUBaseTenant)
+		if err != nil {
+			return empty, err
+		}
+		benefits = func(p domain.Product) []dto.PublicBenefit {
+			if !domain.IsPackageProduct(p) {
+				return visibleBenefits(p)
+			}
+			out := []dto.PublicBenefit{}
+			for _, line := range domain.PackageLines(p.Features, base, p.CardTexts) {
+				out = append(out, dto.PublicBenefit{Label: line})
+			}
+			return out
+		}
+	}
+	return buildPublicCatalog(products, checkoutEnabled, benefits)
 }
 
 // TenantListings menyusun produk publik satu org tenant (scope berasal dari host
@@ -83,7 +107,7 @@ func (s *PublicListingService) TenantListings(ctx context.Context, scope coreten
 		return empty, err
 	}
 	canCheckout := s.tenantCanCheckout(ctx, scope.OrganizationID())
-	return buildPublicCatalog(products, func(p domain.Product) bool { return canCheckout && tenantCheckoutEnabled(p) })
+	return buildPublicCatalog(products, func(p domain.Product) bool { return canCheckout && tenantCheckoutEnabled(p) }, visibleBenefits)
 }
 
 func (s *PublicListingService) tenantCanCheckout(ctx context.Context, organizationID string) bool {
@@ -99,7 +123,7 @@ func (s *PublicListingService) tenantCanCheckout(ctx context.Context, organizati
 }
 
 // buildPublicCatalog: kategori → kartu (listing_code) → varian (frekuensi).
-func buildPublicCatalog(products []domain.Product, checkout func(domain.Product) bool) (dto.PublicCatalogResponse, error) {
+func buildPublicCatalog(products []domain.Product, checkout func(domain.Product) bool, benefits func(domain.Product) []dto.PublicBenefit) (dto.PublicCatalogResponse, error) {
 	empty := dto.PublicCatalogResponse{Categories: []dto.PublicCategory{}}
 	sort.SliceStable(products, func(i, j int) bool {
 		a, b := products[i], products[j]
@@ -128,7 +152,7 @@ func buildPublicCatalog(products []domain.Product, checkout func(domain.Product)
 		if !ok {
 			// Varian pertama = frekuensi terkecil; ia yang menentukan wajah kartu.
 			card = &dto.PublicListing{Code: p.ListingCode, Name: p.Name, Description: p.Description, Order: p.ListingOrder,
-				Variants: []dto.PublicVariant{}, Benefits: visibleBenefits(p)}
+				Variants: []dto.PublicVariant{}, Benefits: benefits(p)}
 			cards[key] = card
 		}
 		priced, err := priceWithTax(p)

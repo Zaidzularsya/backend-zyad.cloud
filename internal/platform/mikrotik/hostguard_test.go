@@ -116,3 +116,28 @@ func TestDialControl(t *testing.T) {
 		})
 	}
 }
+
+func TestVPNRangeIsNeverPublic(t *testing.T) {
+	withoutLoopbackHook(t)
+	ctx := context.Background()
+	own := prefixes(t, "198.18.0.10/32")
+
+	for _, host := range []string{"198.18.0.10", "198.19.255.1"} {
+		if _, _, err := ValidateHost(ctx, host, nil); !errors.Is(err, ErrHostNotAllowed) {
+			t.Fatalf("%s without allow list: err = %v", host, err)
+		}
+	}
+	_, public, err := ValidateHost(ctx, "198.18.0.10", own)
+	if err != nil || public {
+		t.Fatalf("own address: public=%v err=%v", public, err)
+	}
+	if _, _, err := ValidateHost(ctx, "198.18.0.11", own); !errors.Is(err, ErrHostNotAllowed) {
+		t.Fatalf("neighbour address: err = %v", err)
+	}
+	if err := DialControl(own)("tcp", "198.18.0.11:8728", nil); !errors.Is(err, ErrHostNotAllowed) {
+		t.Fatalf("dial neighbour: err = %v", err)
+	}
+	if err := DialControl(own)("tcp", "198.18.0.10:8728", nil); err != nil {
+		t.Fatalf("dial own: %v", err)
+	}
+}

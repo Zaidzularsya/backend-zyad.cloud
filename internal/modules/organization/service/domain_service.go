@@ -72,7 +72,12 @@ type DomainService struct {
 	verifier              DomainVerifier
 	guard                 DomainBillingGuard
 	roomRequirer          DomainRoomRequirer
+	sslUpdater            DomainSSLUpdater
+	sslProbe              DomainSSLProbe
 	platformPrimaryDomain string
+	cnameTarget           string
+	aTarget               string
+	tlsEnabled            bool
 	now                   func() time.Time
 	generateToken         func(int) (string, error)
 }
@@ -221,6 +226,9 @@ func (s *DomainService) Create(
 		}
 	}
 	if domainType == model.DomainTypeCustom {
+		if err := s.validateCustomDomainHost(host); err != nil {
+			return dto.DomainChallengeResponse{}, err
+		}
 		if err := s.requireCustomDomainFeature(ctx, strings.TrimSpace(organizationID)); err != nil {
 			return dto.DomainChallengeResponse{}, err
 		}
@@ -336,13 +344,14 @@ const FeatureDomainMaxDomains = "domain.max_domains"
 
 const (
 	featureDomainEnabled          = "domain.enabled"
+	featureLandingCustomDomain    = "landing.custom_domain"
 	featureDomainMaxCustomDomains = "domain.max_custom_domains"
 )
 
-// requireCustomDomainFeature hanya mengecek entitlement domain.enabled.
-// Pengecekan quota (domain.max_custom_domains) dilakukan belakangan, di
-// dalam transaksi terkunci CreateCustomDomain, karena nilai "used"-nya harus
-// segar pada saat insert, bukan pada saat validasi awal ini.
+// requireCustomDomainFeature mengecek entitlement domain.enabled dan
+// landing.custom_domain sebelum membuat custom domain. Pengecekan quota
+// (domain.max_custom_domains) dilakukan belakangan di dalam transaksi terkunci
+// CreateCustomDomain agar nilai "used"-nya selalu segar.
 func (s *DomainService) requireCustomDomainFeature(
 	ctx context.Context,
 	organizationID string,
@@ -350,8 +359,40 @@ func (s *DomainService) requireCustomDomainFeature(
 	if s == nil || s.guard == nil {
 		return nil
 	}
-	_, err := s.guard.RequireFeature(ctx, organizationID, featureDomainEnabled)
-	return err
+	if _, err := s.guard.RequireFeature(ctx, organizationID, featureDomainEnabled); err != nil {
+		return err
+	}
+	if _, err := s.guard.RequireFeature(ctx, organizationID, featureLandingCustomDomain); err != nil {
+		return err
+	}
+	return nil
+}
+
+var forbiddenCustomDomainSuffixes = []string{
+	".localhost",
+	".local",
+	".internal",
+	".localdomain",
+	".arpa",
+}
+
+// validateCustomDomainHost mencegah tenant mendaftarkan domain milik platform
+// sendiri (termasuk subdomainnya) atau TLD non-publik/internal sebagai custom domain.
+func (s *DomainService) validateCustomDomainHost(host string) error {
+	if s.platformPrimaryDomain != "" {
+		if host == s.platformPrimaryDomain || strings.HasSuffix(host, "."+s.platformPrimaryDomain) {
+			return validationError("custom domain cannot use the platform domain")
+		}
+	}
+	if host == "localhost" {
+		return validationError("custom domain must be a public hostname")
+	}
+	for _, suffix := range forbiddenCustomDomainSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return validationError("custom domain must be a public hostname")
+		}
+	}
+	return nil
 }
 
 func (s *DomainService) Verify(

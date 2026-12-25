@@ -1,9 +1,9 @@
 {
   "slug": "asosiasi-foto",
-  "name": "Asosiasi & Komunitas Modern (Foto)",
-  "description": "Halaman asosiasi atau komunitas bergaya editorial dengan foto kegiatan warga di Indonesia: misi, kegiatan, manfaat anggota, alur keanggotaan, dan formulir calon anggota.",
+  "name": "Asosiasi & Komunitas",
+  "description": "Banner organisasi dengan 3 pilar misi, galeri kegiatan anggota, manfaat keanggotaan, dan formulir pendaftaran anggota 2 kolom.",
   "category": "komunitas",
-  "sort_order": 3,
+  "sort_order": 8,
   "platform_only": false,
-  "version": 2
+  "version": 4
 }

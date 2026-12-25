@@ -10,9 +10,11 @@ import (
 
 	"zyad.cloud/internal/config"
 	coreauth "zyad.cloud/internal/core/auth"
+	"zyad.cloud/internal/core/middleware"
 	notificationdispatcher "zyad.cloud/internal/core/notification/dispatcher"
 	"zyad.cloud/internal/core/notification/domain"
 	notificationhandler "zyad.cloud/internal/core/notification/handler"
+	"zyad.cloud/internal/core/notification/mailsender"
 	notificationpublisher "zyad.cloud/internal/core/notification/publisher"
 	notificationrepo "zyad.cloud/internal/core/notification/repository"
 	notificationservice "zyad.cloud/internal/core/notification/service"
@@ -127,19 +129,48 @@ func New(ctx context.Context) (*App, error) {
 	templateRegistry := notificationtemplate.NewVariableRegistry()
 	templateValidator := notificationtemplate.NewValidator(templateRegistry)
 	templateRenderer := notificationtemplate.NewRenderer(templateRegistry)
-	templateService := notificationservice.NewTemplateService(templateRepo, templateValidator, templateRenderer)
-	templateHandler := notificationhandler.NewTemplateHandler(templateService, permService)
 	variableHandler := notificationhandler.NewVariableHandler(templateRegistry, permService)
 	logRepo := notificationrepo.NewNotificationLogRepository(db)
 	preferenceRepo := notificationrepo.NewPreferenceRepository(db)
 	outboxRepo := notificationrepo.NewOutboxRepository(db)
 	preferenceService := notificationservice.NewPreferenceService(preferenceRepo)
+	mailsenderRepo := mailsender.NewRepository(db.Pool)
+	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+	// Resolver yang sama dipakai dispatcher dan service agar simpan pengaturan meng-invalidasi cache proses ini.
+	mailsenderService := mailsender.NewService(
+		mailsenderRepo,
+		mailsenderResolver,
+		cfg.App.Secret,
+		cfg.Mail.MailboxAllowPrivateHosts,
+		mailsender.WithDefaultFrom(cfg.Mail.From),
+	)
+	emailLayout, err := notificationtemplate.NewEmailLayout(EmailBrandFromConfig(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("build email layout: %w", err)
+	}
+	templateService := notificationservice.NewTemplateService(
+		templateRepo,
+		templateValidator,
+		templateRenderer,
+		notificationservice.WithTemplateEmailPreview(emailLayout, func(ctx context.Context, category string) string {
+			c := mailsender.Category(category)
+			if !c.Valid() {
+				c = mailsender.CategorySupport
+			}
+			return mailsenderResolver.Resolve(ctx, c).ReplyTo
+		}),
+	)
+	templateHandler := notificationhandler.NewTemplateHandler(templateService, permService)
 	notificationService := notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,
 		preferenceRepo,
 		templateRenderer,
-		notificationdispatcher.NewEmailDispatcher(mail.NewMailerFromConfig(cfg.Mail)),
+		notificationdispatcher.NewEmailDispatcher(
+			mail.NewMailerFromConfig(cfg.Mail),
+			notificationdispatcher.WithSenderResolver(mailsenderResolver),
+			notificationdispatcher.WithEmailLayout(emailLayout),
+		),
 		notificationdispatcher.NewWhatsAppDispatcher(NewWhatsAppNotificationClient(cfg, db, log)),
 		notificationdispatcher.NewNoopDispatcher(domain.ChannelInApp),
 		notificationdispatcher.NewNoopDispatcher(domain.ChannelDiscord),
@@ -188,6 +219,7 @@ func New(ctx context.Context) (*App, error) {
 	}
 	userService.SetNotificationPublisher(notificationpublisher.NewOutboxPublisher(outboxRepo, cfg.Notification.MaxAttempts))
 	userHandler := userhandler.NewUserHandler(userService, authService, permService)
+	userHandler.SetStaffGuard(userservice.NewPlatformStaffGuard(userRepo))
 	organizationResolverRepo := organizationrepo.NewAuthenticatedResolverRepository(db)
 	organizationResolver := organizationservice.NewAuthenticatedResolver(organizationResolverRepo)
 	publicHostResolverRepo := organizationrepo.NewPublicHostResolverRepository(db)
@@ -271,17 +303,32 @@ func New(ctx context.Context) (*App, error) {
 		organizationSelfService,
 		permService,
 	)
+	organizationDomainRepo := organizationrepo.NewDomainRepository(db)
 	organizationDomainService := organizationservice.NewDomainService(
-		organizationrepo.NewDomainRepository(db),
+		organizationDomainRepo,
 		organizationservice.NewDNSDomainVerifier(nil),
 		cfg.MultiTenant.PlatformPrimaryDomain,
 		organizationservice.WithDomainBillingGuard(entitlementGuard),
 		organizationservice.WithDomainQuotaEnforcer(newCRMQuotaEnforcer(entitlementGuard, db)),
+		organizationservice.WithDomainSSLUpdater(organizationDomainRepo),
+		organizationservice.WithDomainDNSTargets(
+			cfg.MultiTenant.CustomDomainCNAME,
+			cfg.MultiTenant.CustomDomainPublicIP,
+			cfg.MultiTenant.CustomDomainTLSEnabled,
+		),
 	)
 	organizationDomainHandler := organizationhandler.NewDomainHandler(
 		organizationDomainService,
 		permService,
 	)
+	var organizationDomainTLSHandler *organizationhandler.DomainTLSHandler
+	if cfg.MultiTenant.CustomDomainTLSEnabled {
+		organizationDomainTLSHandler = organizationhandler.NewDomainTLSHandler(
+			organizationDomainRepo,
+			cfg.MultiTenant.PlatformPrimaryDomain,
+			cfg.MultiTenant.CustomDomainAskToken,
+		)
+	}
 	organizationImpersonationHandler := organizationhandler.NewImpersonationHandler(
 		organizationservice.NewImpersonationService(
 			organizationrepo.NewImpersonationRepository(db),
@@ -326,6 +373,7 @@ func New(ctx context.Context) (*App, error) {
 		landingPageRepo,
 		landingSectionRepo,
 		landingservice.WithLandingPageQuotaGuard(entitlementGuard),
+		landingservice.WithLandingPageFeatureGate(entitlementGuard),
 		landingservice.WithLandingPageBrandingRepo(landingBrandingRepo),
 		landingservice.WithLandingPageActivationGuard(landingActivationRepo),
 	)
@@ -410,6 +458,11 @@ func New(ctx context.Context) (*App, error) {
 	platformFinanceCoAHandler := financehandler.NewPlatformCoAHandler(financeAccountSvc, financeFiscalSvc, permService)
 	platformFinanceJournalHandler := financehandler.NewPlatformJournalHandler(financeJournalSvc, permService)
 	platformFinanceReportHandler := financehandler.NewPlatformReportHandler(financeLedgerSvc, financeReportSvc, permService)
+	var mailsenderCounter middleware.RateCounter
+	if redisClient != nil {
+		mailsenderCounter = redisClient
+	}
+	platformMailHandler := mailsender.NewHandler(mailsenderService, permService, mailsenderCounter)
 	platformFinanceCashBankHandler := financehandler.NewPlatformCashBankHandler(financeCashBankSvc, permService)
 	platformFinanceARAPHandler := financehandler.NewPlatformARAPHandler(financeARAPSvc, permService)
 	platformFinanceFixedAssetHandler := financehandler.NewPlatformFixedAssetHandler(financeFixedAssetSvc, permService)
@@ -509,22 +562,30 @@ func New(ctx context.Context) (*App, error) {
 	catalogProductService := catalogservice.NewProductService(
 		catalogrepo.NewProductRepository(db),
 		catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
+		catalogservice.WithFreeSKU(cfg.SelfServe.FreeProductSKU),
 	)
 	// Paket gratis workspace = fitur produk FREE di katalog platform (R4-S3); tidak lagi customer_subscriptions.
 	defaultAccess := defaultAccessProvisioner{
 		scopes: newPlatformScopeResolver(organizationrepo.NewOrganizationRepository(db)), products: catalogProductService,
 		features: catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
 		writer:   organizationservice.NewContractEntitlementService(organizationrepo.NewEntitlementRepository(db)),
+		kinds:    organizationKinds{db: db},
 		sku:      cfg.SelfServe.FreeProductSKU,
 	}
 	organizationOnboardingService.SetDefaultAccessProvisioner(defaultAccess)
+	organizationLifecycleService.SetDefaultAccessProvisioner(defaultAccess)
 	catalogProductHandler := cataloghandler.NewProductHandler(catalogProductService)
 	catalogFeatureHandler := cataloghandler.NewFeatureHandler(catalogProductService)
+	catalogBase := catalogBaseAccess{baseAccessSyncer{store: dbBaseAccessStore{db: db}, provisioner: defaultAccess}}
+	catalogPackageHandler := cataloghandler.NewPackageHandler(catalogservice.NewPackageService(
+		catalogrepo.NewPackageRepository(db), catalogProductService,
+		catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)}, catalogBase, cfg.SelfServe.FreeProductSKU,
+	))
 	catalogPublicListingHandler := cataloghandler.NewPublicListingHandler(catalogservice.NewPublicListingService(
 		catalogrepo.NewProductRepository(db),
 		catalogFeatureRegistry{features: productrepo.NewFeatureRepository(db)},
 		newPlatformScopeResolver(organizationrepo.NewOrganizationRepository(db)),
-	).WithEntitlements(crmEntitlementChecker))
+	).WithEntitlements(crmEntitlementChecker).WithBaseAccess(catalogBase))
 	catalogCategoryHandler := cataloghandler.NewCategoryHandler(catalogservice.NewCategoryService(catalogrepo.NewCategoryRepository(db)))
 	mailboxRepo := mailboxrepo.NewMailboxRepository(db)
 	mailMessageRepo := mailboxrepo.NewMessageRepository(db)
@@ -584,6 +645,7 @@ func New(ctx context.Context) (*App, error) {
 		InvoiceQuota:       crmQuotaEnforcer,
 		ActivationInvoices: activationInvoiceChecker{activations: landingActivationRepo},
 		ManualCreation:     cfg.App.ReceivableManualCreation,
+		BillingSenders:     mailsenderResolver, Organizations: organizationrepo.NewOrganizationRepository(db),
 	})
 	// Aktivasi halaman (2C): reseller menagih klien lewat invoice receivable di organisasinya sendiri.
 	landingActivationHandler := landinghandler.NewActivationHandler(landingservice.NewActivationService(landingservice.ActivationServiceDeps{
@@ -607,6 +669,8 @@ func New(ctx context.Context) (*App, error) {
 	dokuWebhookHandler := receivablehandler.NewDokuWebhookHandler(
 		receivableModule.OnlinePayment, cfg.Doku.ClientID, cfg.Doku.SecretKey, log,
 	)
+	domainRegistrarSvc, domainRegistrarHandler := buildDomainRegistrarHandler(cfg, db, receivableModule, permService, log)
+	receivableModule.Listeners.Add(domainRegistrarReceivableListener{svc: domainRegistrarSvc, logger: log})
 
 	// Sales order (S4): dirakit setelah receivable (penagihan) dan sebelum quotation service karena hook
 	// approve menunjuk ke SalesOrderService.
@@ -717,7 +781,7 @@ func New(ctx context.Context) (*App, error) {
 		Locker:         crmrepo.NewAdvisoryLocker(db),
 	}), redisClient)
 
-	mikrotikModule := buildMikrotik(cfg, db, mikrotikBuild{
+	mikrotikModule, err := buildMikrotik(cfg, db, mikrotikBuild{
 		Accounts:    receivableModule.Accounts,
 		Contacts:    crmContactSvc,
 		Products:    catalogProductService,
@@ -732,7 +796,11 @@ func New(ctx context.Context) (*App, error) {
 			accounts: receivableModule.Accounts, contracts: receivableModule.Contracts,
 		},
 		OnboardPermissions: mikrotikOnboardingPermissions{checker: permService},
+		Quota:              crmQuotaEnforcer,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("build mikrotik: %w", err)
+	}
 
 	// Receivable must not import mikrotik: the public invoice page gets the
 	// recovery stage through this port.
@@ -751,7 +819,9 @@ func New(ctx context.Context) (*App, error) {
 		PermissionHandler:                permHandler,
 		PlatformProductHandler:           platformProductHandler,
 		DokuWebhookHandler:               dokuWebhookHandler,
+		DomainRegistrarHandler:           domainRegistrarHandler,
 		OrganizationDomainHandler:        organizationDomainHandler,
+		OrganizationDomainTLSHandler:     organizationDomainTLSHandler,
 		OrganizationEntitlementHandler:   organizationEntitlementHandler,
 		OrganizationImpersonationHandler: organizationImpersonationHandler,
 		OrganizationOnboardingHandler:    organizationOnboardingHandler,
@@ -790,6 +860,7 @@ func New(ctx context.Context) (*App, error) {
 		CatalogProductHandler:            catalogProductHandler,
 		CatalogCategoryHandler:           catalogCategoryHandler,
 		CatalogFeatureHandler:            catalogFeatureHandler,
+		CatalogPackageHandler:            catalogPackageHandler,
 		CatalogPublicListingHandler:      catalogPublicListingHandler,
 		CRMLeadDashboardHandler:          crmLeadDashboardHandler,
 		CRMSettingsHandler:               crmSettingsHandler,
@@ -810,6 +881,8 @@ func New(ctx context.Context) (*App, error) {
 		CRMTenantCheckoutHandler:         crmTenantCheckoutHandler,
 		ReceivableAccountHandler:         receivableModule.AccountHandler,
 		MikrotikRouterHandler:            mikrotikModule.Router,
+		MikrotikVPNHandler:               mikrotikModule.VPN,
+		MikrotikVPNHubHandler:            mikrotikModule.VPNHub,
 		MikrotikSetupHandler:             mikrotikModule.Setup,
 		MikrotikSecretHandler:            mikrotikModule.Secret,
 		MikrotikSecretOnboardingHandler:  mikrotikModule.SecretOnboarding,
@@ -836,6 +909,7 @@ func New(ctx context.Context) (*App, error) {
 		PlatformFinanceJournalHandler:    platformFinanceJournalHandler,
 		PlatformFinanceReportHandler:     platformFinanceReportHandler,
 		PlatformFinanceCashBankHandler:   platformFinanceCashBankHandler,
+		PlatformMailHandler:              platformMailHandler,
 		PlatformFinanceARAPHandler:       platformFinanceARAPHandler,
 		PlatformFinanceFixedAssetHandler: platformFinanceFixedAssetHandler,
 		PlatformFinanceTaxHandler:        platformFinanceTaxHandler,

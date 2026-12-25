@@ -477,8 +477,21 @@ func (r *Repository) AssignUserRole(ctx context.Context, userID string, roleID s
 		args = []any{userID, roleID, orgID, assignedByPtr}
 	}
 
-	_, err := r.db.Exec(ctx, query, args...)
-	return err
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, query, args...); err != nil {
+		return err
+	}
+	if orgID == nil {
+		if err := EnsurePlatformStaffMembership(ctx, tx, userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *Repository) AssignUserRoles(ctx context.Context, userID string, roleIDs []string) error {
@@ -497,6 +510,9 @@ func (r *Repository) AssignUserRoles(ctx context.Context, userID string, roleIDs
 		if err != nil {
 			return err
 		}
+	}
+	if err := EnsurePlatformStaffMembership(ctx, tx, userID); err != nil {
+		return err
 	}
 
 	return tx.Commit(ctx)

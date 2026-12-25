@@ -52,8 +52,8 @@ func TestArrearsSchema_PermissionGrants(t *testing.T) {
 		JOIN role_permissions rp ON rp.permission_id = p.id JOIN roles r ON r.id = rp.role_id
 		WHERE p.permission_name = $1 ORDER BY r.slug`
 	cases := map[string]string{
-		"invoice.record_arrears": "admin,organization_owner,super_admin",
-		"invoice.isolir_flag":    "organization_owner,super_admin",
+		"invoice.record_arrears": "admin,organization_owner,platform_finance,super_admin",
+		"invoice.isolir_flag":    "organization_owner,platform_finance,super_admin",
 	}
 	for perm, want := range cases {
 		rows, err := tx.Query(e.ctx, q, perm)

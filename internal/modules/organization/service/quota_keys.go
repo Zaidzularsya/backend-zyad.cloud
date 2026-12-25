@@ -11,6 +11,7 @@ var uncappedWhenAbsentQuotaKeys = []string{
 	"crm.max_leads", "crm.max_companies", "crm.max_deals", "crm.max_pipelines",
 	"crm.max_quotations_per_month", "crm.max_sales_orders_per_month",
 	"receivable.max_invoices_per_month", "domain.max_domains",
+	"mikrotik.max_routers",
 }
 
 // UncappedWhenAbsentQuotaKeys returns a copy of the quota keys that are

@@ -1,0 +1,55 @@
+# OpenVPN server for routers (RouterOS v6, and v7 as a fallback).
+# Generic template: replace every @NAME@. The lab renders it in run.sh; the real
+# hub is installed from this same file.
+#
+#   @PORT@          public TCP port, 1194
+#   @TUN_IF@        interface name, also used in hub.nft.tmpl
+#   @PKI_DIR@       ca.crt, server.crt, server.key (read as root before dropping)
+#   @RUN_DIR@       root only; holds the management socket
+#   @TMP_DIR@       tmpfs, 0700, owned by @USER@: login attempts pass through it
+#   @STATE_DIR@     VPN_STATE_DIR of vpnagent: root:@GROUP@ 2750
+#   @AGENT@         absolute path of the vpnagent binary
+#   @USER@ @GROUP@  unprivileged account
+#
+# Start vpnagent first: it creates @STATE_DIR@/ccd, without which OpenVPN stops.
+
+port @PORT@
+proto tcp4-server
+dev @TUN_IF@
+dev-type tun
+topology subnet
+# nopool: an address comes only from the ccd file of the router.
+server 198.18.0.0 255.255.192.0 nopool
+max-clients 4096
+keepalive 10 60
+persist-key
+persist-tun
+
+ca @PKI_DIR@/ca.crt
+cert @PKI_DIR@/server.crt
+key @PKI_DIR@/server.key
+dh none
+tls-version-min 1.2
+auth SHA1
+# RouterOS negotiates no ciphers; the fallback must equal the script's cipher.
+data-ciphers AES-256-GCM:AES-128-GCM:AES-256-CBC
+data-ciphers-fallback AES-256-CBC
+
+# Routers log in with a password only. No client-to-client: traffic between
+# routers must reach the kernel, where hub.nft.tmpl drops it.
+verify-client-cert none
+username-as-common-name
+client-config-dir @STATE_DIR@/ccd
+ccd-exclusive
+script-security 2
+setenv VPN_STATE_DIR @STATE_DIR@
+tmp-dir @TMP_DIR@
+auth-user-pass-verify "@AGENT@ auth" via-file
+
+management @RUN_DIR@/ovpn.sock unix
+management-client-user root
+
+user @USER@
+group @GROUP@
+# At verb 3 every status poll of vpnagent is logged.
+verb 2

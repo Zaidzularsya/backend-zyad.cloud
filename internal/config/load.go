@@ -176,18 +176,27 @@ func LoadHTTP() HTTPConfig {
 }
 
 func LoadMultiTenant() MultiTenantConfig {
+	primary := normalizeDomain(getEnv("PLATFORM_PRIMARY_DOMAIN", ""))
+	defaultCNAME := ""
+	if primary != "" {
+		defaultCNAME = "domains." + primary
+	}
 	return MultiTenantConfig{
 		PlatformOrganizationID:   getEnv("PLATFORM_ORGANIZATION_ID", getEnv("APP_ORGANIZATION_ID", "")),
 		PlatformOrganizationSlug: getEnv("PLATFORM_ORGANIZATION_SLUG", "zyad-cloud"),
 		PlatformOrganizationName: getEnv("PLATFORM_ORGANIZATION_NAME", "Zyad Cloud"),
-		PlatformPrimaryDomain:    normalizeDomain(getEnv("PLATFORM_PRIMARY_DOMAIN", "")),
+		PlatformPrimaryDomain:    primary,
 		ReservedSubdomains: normalizeList(getEnvList(
 			"PLATFORM_RESERVED_SUBDOMAINS",
 			[]string{"www", "api", "app", "admin"},
 		)),
-		TrustedProxyCIDRs:    getEnvList("TRUSTED_PROXY_CIDRS", nil),
-		TrustForwardedHost:   getEnvBool("TRUST_FORWARDED_HOST", false),
-		DefaultDataPlacement: strings.ToLower(getEnv("TENANT_DEFAULT_DATA_PLACEMENT", "shared")),
+		TrustedProxyCIDRs:      getEnvList("TRUSTED_PROXY_CIDRS", nil),
+		TrustForwardedHost:     getEnvBool("TRUST_FORWARDED_HOST", false),
+		DefaultDataPlacement:   strings.ToLower(getEnv("TENANT_DEFAULT_DATA_PLACEMENT", "shared")),
+		CustomDomainTLSEnabled: getEnvBool("CUSTOM_DOMAIN_TLS_ENABLED", false),
+		CustomDomainAskToken:   strings.TrimSpace(getEnv("CUSTOM_DOMAIN_ASK_TOKEN", "")),
+		CustomDomainCNAME:      normalizeDomain(getEnv("CUSTOM_DOMAIN_CNAME", defaultCNAME)),
+		CustomDomainPublicIP:   strings.TrimSpace(getEnv("CUSTOM_DOMAIN_PUBLIC_IP", "")),
 	}
 }
 
@@ -252,6 +261,15 @@ func LoadMikrotik() MikrotikConfig {
 		SetupPlatformHost: getEnv("MIKROTIK_SETUP_PLATFORM_HOST", getEnv("APP_URL", "")),
 		SetupPayHost:      getEnv("MIKROTIK_SETUP_PAY_HOST", getEnv("APP_FRONTEND_URL", "")),
 		SetupExtraHosts:   getEnvList("MIKROTIK_SETUP_EXTRA_HOSTS", nil),
+		VPN: MikrotikVPNConfig{
+			Enabled:         getEnvBool("MIKROTIK_VPN_ENABLED", false),
+			Endpoint:        getEnv("MIKROTIK_VPN_ENDPOINT", ""),
+			OpenVPNPort:     getEnvInt("MIKROTIK_VPN_OPENVPN_PORT", 1194),
+			OpenVPNCAFile:   getEnv("MIKROTIK_VPN_OPENVPN_CA_FILE", ""),
+			WireGuardPort:   getEnvInt("MIKROTIK_VPN_WIREGUARD_PORT", 51820),
+			WireGuardPubKey: getEnv("MIKROTIK_VPN_WIREGUARD_PUBLIC_KEY", ""),
+			HubToken:        getEnv("MIKROTIK_VPN_HUB_TOKEN", ""),
+		},
 	}
 }
 
@@ -267,6 +285,8 @@ var forbiddenAllowRanges = []netip.Prefix{
 	netip.MustParsePrefix("::/128"),
 	netip.MustParsePrefix("224.0.0.0/4"),
 	netip.MustParsePrefix("ff00::/8"),
+	// VPN hub range: reachable only per router through its own /32.
+	netip.MustParsePrefix("198.18.0.0/15"),
 }
 
 // parseAllowedPrivateCIDRs parses a comma-separated CIDR list. Invalid entries
@@ -307,6 +327,33 @@ func LoadDoku() DokuConfig {
 		// DOKU_SECRET_KEY is accepted as an explicit alias.
 		SecretKey: getEnv("DOKU_SECRET_KEY", getEnv("DOKU_ACTIVE_SECRET", "")),
 		APIKey:    getEnv("DOKU_API_KEY", ""),
+	}
+}
+
+func LoadDomainRegistrar(mt MultiTenantConfig) DomainRegistrarConfig {
+	driver := strings.ToLower(strings.TrimSpace(getEnv("DOMAIN_REGISTRAR_DRIVER", "mock")))
+	if driver != "idcloudhost" {
+		driver = "mock"
+	}
+	cfDriver := strings.ToLower(strings.TrimSpace(getEnv("CLOUDFLARE_DNS_DRIVER", "mock")))
+	if cfDriver != "cloudflare" {
+		cfDriver = "mock"
+	}
+	targetIP := strings.TrimSpace(getEnv("DOMAIN_AUTO_DNS_TARGET_IPV4", mt.CustomDomainPublicIP))
+	return DomainRegistrarConfig{
+		Driver:                   driver,
+		IDCloudHostBaseURL:       getEnv("IDCLOUDHOST_API_BASE_URL", "https://api.srs.idch.co.id/v1"),
+		IDCloudHostAPIKey:        strings.TrimSpace(getEnv("IDCLOUDHOST_API_KEY", "")),
+		IDCloudHostWebhookSecret: strings.TrimSpace(getEnv("IDCLOUDHOST_WEBHOOK_SECRET", "")),
+		MockInitialBalanceIDR:    int64(getEnvInt("DOMAIN_REGISTRAR_MOCK_BALANCE_IDR", 5000000)),
+		MinBalanceAlertIDR:       int64(getEnvInt("DOMAIN_REGISTRAR_MIN_BALANCE_ALERT_IDR", 1000000)),
+		CloudflareDNSDriver:      cfDriver,
+		CloudflareBaseURL:        getEnv("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4"),
+		CloudflareAPIToken:       strings.TrimSpace(getEnv("CLOUDFLARE_API_TOKEN", "")),
+		CloudflareAccountID:      strings.TrimSpace(getEnv("CLOUDFLARE_ACCOUNT_ID", "")),
+		AutoDNSTargetIPv4:        targetIP,
+		HTTPTimeoutSeconds:       getEnvInt("DOMAIN_REGISTRAR_HTTP_TIMEOUT_SECONDS", 30),
+		WorkerIntervalSeconds:    getEnvInt("DOMAIN_REGISTRAR_WORKER_INTERVAL_SECONDS", 30),
 	}
 }
 

@@ -176,3 +176,13 @@ Modul `billing`/`subscription` sudah dihapus; baca dokumen `billing-plan-*` hany
 - MikroTik/isolir: `docs/reference-mikrotik.md`, `docs/runbook-mikrotik-isolir-setup.md`,
   `docs/checklist-uji-lab-isolir-publik.md`. Router uji hanya router lab/dev; jangan menjalankan setup
   isolir ke router produksi tanpa izin eksplisit.
+
+### Domain Reseller (IDCloudHost SRS)
+- Index & catatan arsitektur integrasi: `docs/IDCloudHost/README.md`.
+- Referensi lengkap REST API v1 (auth `rsl_live_*`, idempotency, pricing/check/register/renew/transfer,
+  contacts WAPS, KYC upload `.id`, billing/ledger, webhooks, rate limits): `docs/IDCloudHost/API-Docs-Reseller.md`.
+- Portal Webhooks, verifikasi HMAC-SHA256 (`X-Signature` / `X-Webhook-Signature`), dan daftar 38 event:
+  `docs/IDCloudHost/Webhooks.md`.
+- DNS Terkelola (DNSCloud.ID) & strategi Auto-DNS untuk Caddy On-Demand TLS: `docs/IDCloudHost/Managed-DNS.md`.
+- Tidak ada endpoint sandbox terpisah di IDCloudHost SRS — gunakan mock/stub `RegistrarProvider` untuk
+  dev/CI dan jangan pernah memanggil registrasi domain nyata di unit/integration test.

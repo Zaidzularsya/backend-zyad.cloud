@@ -27,6 +27,7 @@ func TestNotificationTemplateSeedIntegration(t *testing.T) {
 	}{
 		{code: "auth.password_changed", channel: domain.ChannelEmail, locale: "id-ID"},
 		{code: "auth.password_reset", channel: domain.ChannelEmail, locale: "id-ID"},
+		{code: "auth.welcome", channel: domain.ChannelEmail, locale: "id-ID"},
 		{code: "user.invitation", channel: domain.ChannelEmail, locale: "id-ID"},
 		{code: "lead.created", channel: domain.ChannelWhatsApp, locale: "id-ID"},
 		{code: "payment.paid", channel: domain.ChannelEmail, locale: "id-ID"},

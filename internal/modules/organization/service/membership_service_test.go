@@ -221,3 +221,14 @@ func TestMembershipServiceInviteStopsWhenBillingGuardFails(t *testing.T) {
 		t.Fatalf("Invite() should not persist invite when guard fails: %#v", store.inviteParams)
 	}
 }
+
+func TestMapMembershipErrorRoleNotAssignable(t *testing.T) {
+	err := mapMembershipError("X", "x", repository.ErrRoleNotAssignable)
+	var appErr *coreerrors.AppError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("error = %T, want *AppError", err)
+	}
+	if appErr.Code != "MEMBERSHIP_ROLE_NOT_ASSIGNABLE" || appErr.Status != 422 {
+		t.Fatalf("code=%s status=%d", appErr.Code, appErr.Status)
+	}
+}

@@ -21,6 +21,7 @@ const templateSelectColumns = `
 	COALESCE(description, ''),
 	channel,
 	locale,
+	category,
 	COALESCE(subject_template, ''),
 	body_template,
 	available_variables,
@@ -44,6 +45,7 @@ type TemplateListFilter struct {
 	Code           string
 	Channel        domain.Channel
 	Locale         string
+	Category       string
 	Status         domain.TemplateStatus
 	IsActive       *bool
 	IncludeDeleted bool
@@ -68,6 +70,9 @@ func (r *TemplateRepository) Create(ctx context.Context, template *domain.Notifi
 	if template.Locale == "" {
 		template.Locale = "id-ID"
 	}
+	if template.Category == "" {
+		template.Category = "support"
+	}
 	if template.Status == "" {
 		template.Status = domain.TemplateStatusDraft
 	}
@@ -82,6 +87,7 @@ func (r *TemplateRepository) Create(ctx context.Context, template *domain.Notifi
 			description,
 			channel,
 			locale,
+			category,
 			subject_template,
 			body_template,
 			available_variables,
@@ -96,7 +102,7 @@ func (r *TemplateRepository) Create(ctx context.Context, template *domain.Notifi
 			updated_at
 		)
 		VALUES (
-			$1, $2, NULLIF($3, ''), $4, $5, NULLIF($6, ''), $7, $8::jsonb, $9::jsonb,
+			$1, $2, NULLIF($3, ''), $4, $5, $16, NULLIF($6, ''), $7, $8::jsonb, $9::jsonb,
 			$10, $11, $12, $13, NULLIF($14, '')::uuid, NULLIF($15, '')::uuid, now(), now()
 		)
 		RETURNING `+templateSelectColumns,
@@ -115,6 +121,7 @@ func (r *TemplateRepository) Create(ctx context.Context, template *domain.Notifi
 		template.Version,
 		template.CreatedBy,
 		template.UpdatedBy,
+		template.Category,
 	).Scan(templateScanDest(template)...)
 	if err != nil {
 		return err
@@ -134,6 +141,18 @@ func (r *TemplateRepository) FindByID(ctx context.Context, id string) (domain.No
 		return domain.NotificationTemplate{}, err
 	}
 	return template, nil
+}
+
+// CategoryByID mengembalikan kategori pengirim template; kosong bila kolom NULL.
+func (r *TemplateRepository) CategoryByID(ctx context.Context, templateID string) (string, error) {
+	var category *string
+	if err := r.db.QueryRow(ctx, `SELECT category FROM notification_templates WHERE id = $1`, templateID).Scan(&category); err != nil {
+		return "", err
+	}
+	if category == nil {
+		return "", nil
+	}
+	return *category, nil
 }
 
 func (r *TemplateRepository) FindActiveByCodeChannelLocale(ctx context.Context, code string, channel domain.Channel, locale string) (domain.NotificationTemplate, error) {
@@ -186,6 +205,10 @@ func (r *TemplateRepository) List(ctx context.Context, filter TemplateListFilter
 	if filter.Locale != "" {
 		query.WriteString(" AND locale = ")
 		query.WriteString(addArg(filter.Locale))
+	}
+	if filter.Category != "" {
+		query.WriteString(" AND category = ")
+		query.WriteString(addArg(filter.Category))
 	}
 	if filter.Status != "" {
 		query.WriteString(" AND status = ")
@@ -252,6 +275,7 @@ func (r *TemplateRepository) Update(ctx context.Context, template *domain.Notifi
 			available_variables = $7::jsonb,
 			sample_payload = $8::jsonb,
 			is_active = $9,
+			category = $11,
 			updated_by = NULLIF($10, '')::uuid,
 			updated_at = now()
 		WHERE id = $1
@@ -267,6 +291,7 @@ func (r *TemplateRepository) Update(ctx context.Context, template *domain.Notifi
 		string(samplePayload),
 		template.IsActive,
 		template.UpdatedBy,
+		template.Category,
 	).Scan(templateScanDest(template)...)
 	if err != nil {
 		return err
@@ -329,6 +354,7 @@ func templateScanDest(template *domain.NotificationTemplate) []any {
 		&template.Description,
 		(*channelScanner)(&template.Channel),
 		&template.Locale,
+		&template.Category,
 		&template.SubjectTemplate,
 		&template.BodyTemplate,
 		(*variablesScanner)(&template.AvailableVariables),

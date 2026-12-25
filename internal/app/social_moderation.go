@@ -62,6 +62,16 @@ func (n socialModerationNotifier) superAdmins(ctx context.Context) ([]socialSupe
 	return out, rows.Err()
 }
 
+// moderationExcerpt keeps the required post_excerpt variable non-empty for
+// photo-only posts, otherwise the template renderer rejects the email.
+func moderationExcerpt(excerpt string) string {
+	excerpt = strings.TrimSpace(excerpt)
+	if excerpt == "" {
+		return "(tanpa teks)"
+	}
+	return excerpt
+}
+
 func (n socialModerationNotifier) PostAutoHidden(ctx context.Context, postID, excerpt string, reportCount int) error {
 	if n.publisher == nil {
 		return errors.New("social: notification publisher is not configured")
@@ -83,7 +93,7 @@ func (n socialModerationNotifier) PostAutoHidden(ctx context.Context, postID, ex
 			Recipient: notificationdomain.NotificationRecipient{Type: "user", UserID: a.id, Name: a.name, Email: a.email},
 			Payload: map[string]any{
 				"app_name":     appName,
-				"post_excerpt": excerpt,
+				"post_excerpt": moderationExcerpt(excerpt),
 				"report_count": strconv.Itoa(reportCount),
 				"review_url":   reviewURL,
 			},

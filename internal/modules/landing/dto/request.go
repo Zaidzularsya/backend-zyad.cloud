@@ -45,7 +45,7 @@ type CreatePageRequest struct {
 	Title      string               `json:"title" binding:"required,min=1,max=255"`
 	Slug       string               `json:"slug" binding:"required,lowercase,alphanumhyphen"`
 	PageType   string               `json:"page_type" binding:"required"`
-	Builder    string               `json:"builder" binding:"omitempty,oneof=sections grapesjs"`
+	Builder    string               `json:"builder" binding:"omitempty,oneof=sections grapesjs pro_theme"`
 	Visibility string               `json:"visibility" binding:"required"`
 	Locale     string               `json:"locale"`
 	Timezone   string               `json:"timezone"`
@@ -246,6 +246,7 @@ type SubmissionListQuery struct {
 	LandingPageID string     `form:"landing_page_id"`
 	FormID        string     `form:"form_id"`
 	Status        string     `form:"status"`
+	CRMSyncStatus string     `form:"crm_sync_status"`
 	UTMSource     string     `form:"utm_source"`
 	UTMCampaign   string     `form:"utm_campaign"`
 	Search        string     `form:"search"`
@@ -258,7 +259,7 @@ type SubmissionListQuery struct {
 // UpdateSubmissionStatusRequest binds submission updates.
 type UpdateSubmissionStatusRequest struct {
 	Status string `json:"status" binding:"required"`
-	Reason string `json:"reason" binding:"required"`
+	Reason string `json:"reason"`
 }
 
 // CreateSubmissionNoteRequest binds note creations.

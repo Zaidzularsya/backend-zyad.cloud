@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -14,6 +15,7 @@ import (
 	"zyad.cloud/internal/config"
 	notificationconsumer "zyad.cloud/internal/core/notification/consumer"
 	notificationdispatcher "zyad.cloud/internal/core/notification/dispatcher"
+	"zyad.cloud/internal/core/notification/mailsender"
 	notificationrepo "zyad.cloud/internal/core/notification/repository"
 	notificationservice "zyad.cloud/internal/core/notification/service"
 	notificationtemplate "zyad.cloud/internal/core/notification/template"
@@ -48,8 +50,12 @@ func main() {
 	}
 	defer db.Close()
 
-	notificationService := buildNotificationService(db, cfg, log)
-	worker := buildNotificationWorker(db, notificationService)
+	notificationService, err := buildNotificationService(db, cfg, log)
+	if err != nil {
+		log.Error("failed to build notification service", "error", err)
+		os.Exit(1)
+	}
+	worker := buildNotificationWorker(db, notificationService, log)
 
 	batchSize := cfg.Notification.WorkerBatchSize
 	if batchSize <= 0 {
@@ -107,6 +113,7 @@ func main() {
 	// nil when SOCIAL_FEED_ENABLED=false: the notification inbox is off. With
 	// Redis the unread count reaches the API's WebSocket clients live.
 	billingReminders := app.NewBillingReminderRunner(cfg, db, redisClient, log)
+	domainRegistrar := app.NewDomainRegistrarWorkerRunner(cfg, db, log)
 	// Always registered (spec §6.13): keeps social_events partitions ahead.
 	socialPartitions := app.NewSocialPartitionMaintainer(db)
 
@@ -146,6 +153,13 @@ func main() {
 		}
 		if mikrotikIsolation != nil {
 			runMikrotikIsolation(ctx, log, mikrotikIsolation)
+		}
+		if domainRegistrar != nil {
+			if n, err := domainRegistrar.RunProvisioningBatch(ctx, 20); err != nil {
+				log.Warn("domain registrar provisioning batch failed", "error", err)
+			} else if n > 0 {
+				log.Info("domain registrar provisioning batch completed", "processed", n)
+			}
 		}
 		return
 	}
@@ -223,6 +237,28 @@ func main() {
 		go runEvery(ctx, billingRemindersInterval, func() { runBillingReminders(ctx, log, billingReminders) })
 	}
 
+	if domainRegistrar != nil {
+		drInterval := time.Duration(cfg.DomainRegistrar.WorkerIntervalSeconds) * time.Second
+		if drInterval <= 0 {
+			drInterval = 30 * time.Second
+		}
+		log.Info("starting domain registrar provisioning worker", "interval", drInterval.String(), "driver", cfg.DomainRegistrar.Driver)
+		go runEvery(ctx, drInterval, func() {
+			if n, err := domainRegistrar.RunProvisioningBatch(ctx, 20); err != nil {
+				log.Warn("domain registrar provisioning batch failed", "error", err)
+			} else if n > 0 {
+				log.Info("domain registrar provisioning batch completed", "processed", n)
+			}
+		})
+		go runEvery(ctx, 6*time.Hour, func() {
+			if n, err := domainRegistrar.PlatformSyncTLDCosts(ctx); err != nil {
+				log.Warn("domain registrar TLD catalog sync failed", "error", err)
+			} else {
+				log.Info("domain registrar TLD catalog synced", "synced_tlds", n)
+			}
+		})
+	}
+
 	interval := time.Duration(cfg.Notification.WorkerIntervalSeconds) * time.Second
 	if interval <= 0 {
 		interval = 10 * time.Second
@@ -246,9 +282,10 @@ func main() {
 	}
 }
 
-func buildNotificationWorker(db *database.Pool, notificationService *notificationservice.NotificationService) *notificationconsumer.OutboxWorker {
+func buildNotificationWorker(db *database.Pool, notificationService *notificationservice.NotificationService, log *slog.Logger) *notificationconsumer.OutboxWorker {
 	ruleService := notificationservice.NewNotificationRuleService()
 	eventConsumer := notificationconsumer.NewNotificationEventConsumer(ruleService, notificationService)
+	eventConsumer.SetLogger(log)
 	outboxRepo := notificationrepo.NewOutboxRepository(db)
 	worker := notificationconsumer.NewOutboxWorker(outboxRepo, eventConsumer)
 	worker.SetTenantResolver(
@@ -261,20 +298,31 @@ func buildNotificationWorker(db *database.Pool, notificationService *notificatio
 	return worker
 }
 
-func buildNotificationService(db *database.Pool, cfg config.Config, log *slog.Logger) *notificationservice.NotificationService {
+func buildNotificationService(db *database.Pool, cfg config.Config, log *slog.Logger) (*notificationservice.NotificationService, error) {
 	templateRepo := notificationrepo.NewTemplateRepository(db)
 	logRepo := notificationrepo.NewNotificationLogRepository(db)
 	preferenceRepo := notificationrepo.NewPreferenceRepository(db)
 	renderer := notificationtemplate.NewRenderer(notificationtemplate.NewVariableRegistry())
+	mailsenderRepo := mailsender.NewRepository(db.Pool)
+	mailsenderResolver := mailsender.NewResolver(mailsenderRepo, mail.NewMailerFromConfig(cfg.Mail), cfg.App.Secret, cfg.Mail.MailboxAllowPrivateHosts)
+
+	emailLayout, err := notificationtemplate.NewEmailLayout(app.EmailBrandFromConfig(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("build email layout: %w", err)
+	}
 
 	return notificationservice.NewNotificationService(
 		templateRepo,
 		logRepo,
 		preferenceRepo,
 		renderer,
-		notificationdispatcher.NewEmailDispatcher(mail.NewMailerFromConfig(cfg.Mail)),
+		notificationdispatcher.NewEmailDispatcher(
+			mail.NewMailerFromConfig(cfg.Mail),
+			notificationdispatcher.WithSenderResolver(mailsenderResolver),
+			notificationdispatcher.WithEmailLayout(emailLayout),
+		),
 		notificationdispatcher.NewWhatsAppDispatcher(app.NewWhatsAppNotificationClient(cfg, db, log)),
-	)
+	), nil
 }
 
 func runBatch(

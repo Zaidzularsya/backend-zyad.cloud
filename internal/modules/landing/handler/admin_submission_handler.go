@@ -2,7 +2,9 @@ package handler
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -15,6 +17,7 @@ import (
 	"zyad.cloud/internal/modules/landing/dto"
 	"zyad.cloud/internal/modules/landing/repository"
 	"zyad.cloud/internal/modules/landing/service"
+	"zyad.cloud/internal/shared/response"
 )
 
 type AdminSubmissionHandler struct {
@@ -34,6 +37,7 @@ func (h *AdminSubmissionHandler) RegisterRoutes(router *gin.RouterGroup, checker
 	group.GET("/export", permissionmiddleware.RequireOrganizationOrGlobal(checker, "landing.submission.export"), h.ExportSubmissions)
 	group.GET("/:id", permissionmiddleware.RequireOrganizationOrGlobal(checker, "landing.submission.read"), h.GetSubmission)
 	group.PATCH("/:id/status", permissionmiddleware.RequireOrganizationOrGlobal(checker, "landing.submission.update"), h.UpdateStatus)
+	group.GET("/:id/notes", permissionmiddleware.RequireOrganizationOrGlobal(checker, "landing.submission.read"), h.ListNotes)
 	group.POST("/:id/notes", permissionmiddleware.RequireOrganizationOrGlobal(checker, "landing.submission.update"), h.AddNote)
 	group.POST("/:id/crm-sync", permissionmiddleware.RequireOrganizationOrGlobal(checker, "landing.submission.update"), h.RetryCRMSync)
 	group.DELETE("/:id", permissionmiddleware.RequireOrganizationOrGlobal(checker, "landing.submission.delete"), h.DeleteSubmission)
@@ -52,21 +56,44 @@ func (h *AdminSubmissionHandler) ListSubmissions(c *gin.Context) {
 		return
 	}
 
+	page := query.Page
+	if page <= 0 {
+		page = 1
+	}
 	limit := query.PerPage
 	if limit <= 0 {
-		limit = 10
+		limit = 20
 	}
-	offset := (query.Page - 1) * limit
-	if offset < 0 {
-		offset = 0
+	if limit > 100 {
+		limit = 100
+	}
+	offset := (page - 1) * limit
+
+	status := domain.SubmissionStatus(strings.TrimSpace(query.Status))
+	if status != "" && !status.IsValid() {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "invalid status", http.StatusUnprocessableEntity))
+		return
+	}
+	crmSyncStatus := domain.CRMSyncStatus(strings.TrimSpace(query.CRMSyncStatus))
+	if crmSyncStatus != "" && !crmSyncStatus.IsValid() {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", "invalid crm_sync_status", http.StatusUnprocessableEntity))
+		return
 	}
 
 	filter := repository.SubmissionFilter{
-		LandingPageID: query.LandingPageID,
-		FormID:        query.FormID,
-		Status:        domain.SubmissionStatus(query.Status),
+		LandingPageID: strings.TrimSpace(query.LandingPageID),
+		FormID:        strings.TrimSpace(query.FormID),
+		Status:        status,
+		CRMSyncStatus: crmSyncStatus,
+		Search:        strings.TrimSpace(query.Search),
 		Limit:         limit,
 		Offset:        offset,
+	}
+
+	total, err := h.submissionSvc.CountSubmissions(c.Request.Context(), scope, filter)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
 	}
 
 	submissions, err := h.submissionSvc.ListSubmissions(c.Request.Context(), scope, filter)
@@ -74,10 +101,21 @@ func (h *AdminSubmissionHandler) ListSubmissions(c *gin.Context) {
 		corehttp.Fail(c, err)
 		return
 	}
+	if submissions == nil {
+		submissions = []domain.LandingSubmission{}
+	}
 
-	// Assuming submissionSvc.ListSubmissions returns list without total for now.
-	// We'll wrap in simple OK. Ideally, use Pagination helper if repository returns count.
-	corehttp.OK(c, "Submissions retrieved successfully", submissions)
+	totalPages := 0
+	if total > 0 {
+		totalPages = int(math.Ceil(float64(total) / float64(limit)))
+	}
+
+	response.JSON(c, http.StatusOK, "Submissions retrieved successfully", submissions, map[string]any{
+		"page":        page,
+		"per_page":    limit,
+		"total":       total,
+		"total_pages": totalPages,
+	})
 }
 
 func (h *AdminSubmissionHandler) GetSubmission(c *gin.Context) {
@@ -91,6 +129,10 @@ func (h *AdminSubmissionHandler) GetSubmission(c *gin.Context) {
 
 	submission, err := h.submissionSvc.GetSubmission(c.Request.Context(), scope, id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			corehttp.Fail(c, coreerrors.New("SUBMISSION_NOT_FOUND", "submission was not found", http.StatusNotFound))
+			return
+		}
 		corehttp.Fail(c, err)
 		return
 	}
@@ -121,16 +163,39 @@ func (h *AdminSubmissionHandler) UpdateStatus(c *gin.Context) {
 
 	submission, err := h.submissionSvc.UpdateSubmissionStatus(c.Request.Context(), scope, id, status)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			corehttp.Fail(c, coreerrors.New("SUBMISSION_NOT_FOUND", "submission was not found", http.StatusNotFound))
+			return
+		}
 		corehttp.Fail(c, err)
 		return
 	}
 
 	// If reason is provided, we can add a note as well
-	if req.Reason != "" {
-		_ = h.submissionSvc.AddSubmissionNote(c.Request.Context(), scope, id, req.Reason, permissionmiddleware.UserID(c))
+	if reason := strings.TrimSpace(req.Reason); reason != "" {
+		_ = h.submissionSvc.AddSubmissionNote(c.Request.Context(), scope, id, reason, permissionmiddleware.UserID(c))
 	}
 
 	corehttp.OK(c, "Submission status updated successfully", submission)
+}
+
+func (h *AdminSubmissionHandler) ListNotes(c *gin.Context) {
+	scope, err := coretenant.RequireScope(c.Request.Context())
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+
+	notes, err := h.submissionSvc.ListSubmissionNotes(c.Request.Context(), scope, c.Param("id"))
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	if notes == nil {
+		notes = []domain.LandingSubmissionNote{}
+	}
+
+	corehttp.OK(c, "Notes retrieved successfully", notes)
 }
 
 func (h *AdminSubmissionHandler) AddNote(c *gin.Context) {
@@ -195,6 +260,10 @@ func (h *AdminSubmissionHandler) DeleteSubmission(c *gin.Context) {
 	id := c.Param("id")
 
 	if err := h.submissionSvc.DeleteSubmission(c.Request.Context(), scope, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			corehttp.Fail(c, coreerrors.New("SUBMISSION_NOT_FOUND", "submission was not found", http.StatusNotFound))
+			return
+		}
 		corehttp.Fail(c, err)
 		return
 	}

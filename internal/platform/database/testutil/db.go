@@ -19,6 +19,19 @@ import (
 
 func OpenTestDatabase(t *testing.T) *database.Pool {
 	t.Helper()
+	return openTestDatabase(t, true)
+}
+
+// OpenTestDatabaseKeepNotificationData sama dengan OpenTestDatabase tetapi tidak
+// men-TRUNCATE tabel outbox/log/preference, agar tes di paket lain yang berjalan
+// paralel pada database yang sama tidak ikut terhapus datanya.
+func OpenTestDatabaseKeepNotificationData(t *testing.T) *database.Pool {
+	t.Helper()
+	return openTestDatabase(t, false)
+}
+
+func openTestDatabase(t *testing.T, truncateNotification bool) *database.Pool {
+	t.Helper()
 
 	cfg := config.LoadTestDatabase()
 	requireTestDatabase(t, cfg)
@@ -36,6 +49,9 @@ func OpenTestDatabase(t *testing.T) *database.Pool {
 		t.Fatalf("run test database migrations: %v", err)
 	}
 
+	if !truncateNotification {
+		return db
+	}
 	CleanupNotificationTables(t, ctx, db)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)

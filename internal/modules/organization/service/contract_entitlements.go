@@ -33,7 +33,7 @@ type FeatureGrant struct {
 }
 
 // ContractEntitlementService menulis dan meng-expire baris organization_entitlements dengan
-// source 'contract' dan 'default'. Semua operasinya idempoten: dipanggil ulang dengan masukan yang
+// source 'contract', 'tenant_contract', 'default', dan 'base'. Semua operasinya idempoten: dipanggil ulang dengan masukan yang
 // sama (mis. notifikasi DOKU ganda) tidak mengubah baris maupun menaikkan version.
 //
 // Operasi tidak dibungkus satu transaksi; urutannya dipilih supaya kegagalan di tengah aman
@@ -68,22 +68,55 @@ func (s *ContractEntitlementService) GrantContract(
 	return err
 }
 
-// RevokeContract mencabut semua fitur contract itu. remainingContract true bila workspace masih punya
-// fitur contract aktif lain (pemanggil tidak perlu mengembalikan paket default).
+// GrantTenantContract memberikan fitur dari contract milik tenant (penjualnya bukan platform). Paket
+// default tidak dicabut, dan contract platform tetap menang untuk fitur yang sama. Baris lama contract
+// ini yang masih bersumber 'contract' dicabut setelah penggantinya ditulis.
+func (s *ContractEntitlementService) GrantTenantContract(
+	ctx context.Context,
+	organizationID, contractID, contractNumber string,
+	grants []FeatureGrant,
+	actorUserID string,
+) error {
+	now := s.now().UTC()
+	reason := fmt.Sprintf("tenant contract %s active", contractNumber)
+	if err := s.sync(ctx, organizationID, model.EntitlementSourceTenantContract, contractID, grants, actorUserID, reason, now); err != nil {
+		return err
+	}
+	_, err := s.store.ExpireBySource(ctx, organizationID, model.EntitlementSourceContract, &contractID, now, actorUserID, reason)
+	return err
+}
+
+// GrantBase menyamakan akses dasar workspace dengan grants. Berlaku apa pun paketnya: sumber 'base'
+// berada di prioritas terbawah, jadi paket apa pun tetap menang.
+func (s *ContractEntitlementService) GrantBase(
+	ctx context.Context,
+	organizationID string,
+	grants []FeatureGrant,
+	actorUserID string,
+) error {
+	return s.sync(ctx, organizationID, model.EntitlementSourceBase, "", grants, actorUserID, "base access", s.now().UTC())
+}
+
+// RevokeContract mencabut semua fitur contract itu, baik milik platform maupun tenant.
+// remainingContract true bila workspace masih punya fitur contract platform aktif lain (pemanggil
+// tidak perlu mengembalikan paket default).
 func (s *ContractEntitlementService) RevokeContract(
 	ctx context.Context,
 	organizationID, contractID, contractNumber string,
 	actorUserID string,
 ) (bool, error) {
 	now := s.now().UTC()
-	if _, err := s.store.ExpireBySource(ctx, organizationID, model.EntitlementSourceContract, &contractID, now, actorUserID,
-		fmt.Sprintf("contract %s ended", contractNumber)); err != nil {
-		return false, err
+	reason := fmt.Sprintf("contract %s ended", contractNumber)
+	for _, source := range []model.EntitlementSource{model.EntitlementSourceContract, model.EntitlementSourceTenantContract} {
+		if _, err := s.store.ExpireBySource(ctx, organizationID, source, &contractID, now, actorUserID, reason); err != nil {
+			return false, err
+		}
 	}
 	return s.store.HasActiveSource(ctx, organizationID, model.EntitlementSourceContract, now)
 }
 
-// GrantDefault memberikan paket gratis. Tidak melakukan apa pun bila workspace sudah punya contract aktif.
+// GrantDefault memberikan paket gratis. Tidak melakukan apa pun bila workspace sudah punya contract
+// platform aktif; contract tenant tidak menghalangi.
 func (s *ContractEntitlementService) GrantDefault(
 	ctx context.Context,
 	organizationID string,

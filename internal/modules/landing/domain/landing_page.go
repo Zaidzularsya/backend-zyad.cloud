@@ -45,11 +45,14 @@ const (
 	PageBuilderSections PageBuilder = "sections"
 	// PageBuilderGrapesJS is the GrapesJS visual builder (landing_page_documents).
 	PageBuilderGrapesJS PageBuilder = "grapesjs"
+	// PageBuilderProTheme is a paid non-editor engineered Vue theme whose typed
+	// configuration lives in landing_page_documents.project.
+	PageBuilderProTheme PageBuilder = "pro_theme"
 )
 
 func (b PageBuilder) IsValid() bool {
 	switch b {
-	case PageBuilderSections, PageBuilderGrapesJS:
+	case PageBuilderSections, PageBuilderGrapesJS, PageBuilderProTheme:
 		return true
 	default:
 		return false

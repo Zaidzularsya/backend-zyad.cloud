@@ -53,7 +53,7 @@ func isUniqueViolation(err error, index string) bool {
 const productSelect = `
 	SELECT p.id, p.organization_id, p.category_id, COALESCE(c.name, ''), p.sku, p.name, p.description,
 		p.unit, p.base_price::text, p.tax_percent::text, p.currency, p.charge_type, p.billing_frequency, p.payment_timing, p.is_active,
-		p.is_public, COALESCE(p.listing_code, ''), p.listing_order, COALESCE(c.position, 0),
+		p.is_public, COALESCE(p.listing_code, ''), p.listing_order, p.card_texts, COALESCE(c.position, 0),
 		p.created_by, p.updated_by, p.created_at, p.updated_at, p.deleted_at
 	FROM catalog_products p
 	LEFT JOIN catalog_product_categories c
@@ -64,7 +64,7 @@ func scanProduct(row pgx.Row) (domain.Product, error) {
 	var sku, description, createdBy, updatedBy, frequency *string
 	err := row.Scan(&p.ID, &p.OrganizationID, &p.CategoryID, &p.CategoryName, &sku, &p.Name, &description,
 		&p.Unit, &p.BasePrice, &p.TaxPercent, &p.Currency, &p.Pricing.ChargeType, &frequency, &p.Pricing.PaymentTiming, &p.IsActive,
-		&p.IsPublic, &p.ListingCode, &p.ListingOrder, &p.CategoryPosition,
+		&p.IsPublic, &p.ListingCode, &p.ListingOrder, &p.CardTexts, &p.CategoryPosition,
 		&createdBy, &updatedBy, &p.CreatedAt, &p.UpdatedAt, &p.DeletedAt)
 	if frequency != nil {
 		p.Pricing.Frequency = pricing.Frequency(*frequency)
@@ -311,6 +311,13 @@ func (r *productRepository) List(ctx context.Context, scope coretenant.Scope, f 
 	if f.IsActive != nil {
 		args = append(args, *f.IsActive)
 		where = append(where, fmt.Sprintf("p.is_active = $%d", len(args)))
+	}
+	if f.ExcludePackages {
+		where = append(where, "NOT "+packageProductSQL)
+	}
+	if len(f.ExcludeSKUs) > 0 {
+		args = append(args, f.ExcludeSKUs)
+		where = append(where, fmt.Sprintf("(p.sku IS NULL OR NOT (p.sku = ANY($%d)))", len(args)))
 	}
 	cond := strings.Join(where, " AND ")
 	var list []domain.Product
