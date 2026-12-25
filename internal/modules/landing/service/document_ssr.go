@@ -248,17 +248,27 @@ func RenderGrapesDocument(resolved ResolvedPage) string {
 		title = page.Title
 	}
 	description := seoString(page.SEO, "meta_description")
-	ogImage := ""
+	canonicalURL := seoString(page.SEO, "canonical_url")
+	ogTitle := title
+	ogDescription := description
+	ogImage := seoString(page.SEO, "og_image_url")
 	if og, ok := page.SEO["open_graph"].(map[string]any); ok {
-		if v, ok := og["image_url"].(string); ok {
+		if v, ok := og["title"].(string); ok && strings.TrimSpace(v) != "" {
+			ogTitle = strings.TrimSpace(v)
+		}
+		if v, ok := og["description"].(string); ok && strings.TrimSpace(v) != "" {
+			ogDescription = strings.TrimSpace(v)
+		}
+		if v, ok := og["image_url"].(string); ok && strings.TrimSpace(v) != "" {
 			ogImage = strings.TrimSpace(v)
 		}
 	}
 
-	robots := "index, follow"
-	if page.Visibility != domain.PageVisibilityPublic {
-		robots = "noindex, nofollow"
+	if ogImage == "" {
+		ogImage = strings.TrimSpace(resolved.Branding.SocialImageURL)
 	}
+
+	robots := resolveSSRRobots(page)
 
 	body := fillGrapesSentinels(resolved.HTML, resolved.Menus, resolved.PricingPlans, resolved.Branding, page, resolved.OrganizationType)
 	css := strings.ReplaceAll(resolved.CSS, "</style", `<\/style`)
@@ -272,15 +282,35 @@ func RenderGrapesDocument(resolved ResolvedPage) string {
 		b.WriteString(`<meta name="description" content="` + html.EscapeString(description) + `">` + "\n")
 	}
 	b.WriteString(`<meta name="robots" content="` + robots + `">` + "\n")
-	b.WriteString(`<meta property="og:type" content="website">` + "\n")
-	if title != "" {
-		b.WriteString(`<meta property="og:title" content="` + html.EscapeString(title) + `">` + "\n")
+	if canonicalURL != "" && (strings.HasPrefix(canonicalURL, "https://") || strings.HasPrefix(canonicalURL, "http://")) {
+		b.WriteString(`<link rel="canonical" href="` + html.EscapeString(canonicalURL) + `">` + "\n")
 	}
-	if description != "" {
-		b.WriteString(`<meta property="og:description" content="` + html.EscapeString(description) + `">` + "\n")
+	b.WriteString(`<meta property="og:type" content="website">` + "\n")
+	b.WriteString(`<meta property="og:locale" content="id_ID">` + "\n")
+	if siteName := strings.TrimSpace(resolved.Branding.CompanyName); siteName != "" {
+		b.WriteString(`<meta property="og:site_name" content="` + html.EscapeString(siteName) + `">` + "\n")
+	}
+	if canonicalURL != "" && (strings.HasPrefix(canonicalURL, "https://") || strings.HasPrefix(canonicalURL, "http://")) {
+		b.WriteString(`<meta property="og:url" content="` + html.EscapeString(canonicalURL) + `">` + "\n")
+	}
+	if ogTitle != "" {
+		b.WriteString(`<meta property="og:title" content="` + html.EscapeString(ogTitle) + `">` + "\n")
+	}
+	if ogDescription != "" {
+		b.WriteString(`<meta property="og:description" content="` + html.EscapeString(ogDescription) + `">` + "\n")
 	}
 	if ogImage != "" && strings.HasPrefix(ogImage, "http") {
 		b.WriteString(`<meta property="og:image" content="` + html.EscapeString(ogImage) + `">` + "\n")
+		b.WriteString(`<meta name="twitter:card" content="summary_large_image">` + "\n")
+		b.WriteString(`<meta name="twitter:image" content="` + html.EscapeString(ogImage) + `">` + "\n")
+	} else {
+		b.WriteString(`<meta name="twitter:card" content="summary">` + "\n")
+	}
+	if ogTitle != "" {
+		b.WriteString(`<meta name="twitter:title" content="` + html.EscapeString(ogTitle) + `">` + "\n")
+	}
+	if ogDescription != "" {
+		b.WriteString(`<meta name="twitter:description" content="` + html.EscapeString(ogDescription) + `">` + "\n")
 	}
 	themeCSS := buildSSRThemeCSS(resolved.Branding)
 	b.WriteString("<style>\n" + ssrBaseCSS + "\n" + themeCSS + "\n" + ssrChromeCSS + "\n" + css + "\n</style>\n")
@@ -288,6 +318,29 @@ func RenderGrapesDocument(resolved ResolvedPage) string {
 	b.WriteString(body)
 	b.WriteString("\n</body>\n</html>\n")
 	return b.String()
+}
+
+func resolveSSRRobots(page domain.LandingPage) string {
+	if page.Visibility != domain.PageVisibilityPublic {
+		return "noindex, nofollow"
+	}
+	if page.SEO == nil {
+		return "index, follow"
+	}
+	if rMap, ok := page.SEO["robots"].(map[string]any); ok {
+		indexPart, followPart := "index", "follow"
+		if idx, ok := rMap["index"].(bool); ok && !idx {
+			indexPart = "noindex"
+		}
+		if flw, ok := rMap["follow"].(bool); ok && !flw {
+			followPart = "nofollow"
+		}
+		return indexPart + ", " + followPart
+	}
+	if rStr, ok := page.SEO["robots"].(string); ok && strings.TrimSpace(rStr) != "" {
+		return strings.TrimSpace(rStr)
+	}
+	return "index, follow"
 }
 
 func seoString(seo map[string]any, key string) string {

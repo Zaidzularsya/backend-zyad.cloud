@@ -66,6 +66,7 @@ type Dependencies struct {
 	LandingAdminFormHandler          *landinghandler.AdminFormHandler
 	LandingAdminSubmissionHandler    *landinghandler.AdminSubmissionHandler
 	PublicLandingHandler             *landinghandler.PublicLandingHandler
+	PublicSEOHandler                 *landinghandler.PublicSEOHandler
 	LandingAdminCTAHandler           *landinghandler.AdminCTAHandler
 	LandingAdminTemplateHandler      *landinghandler.AdminTemplateHandler
 	LandingAdminMediaHandler         *landinghandler.AdminMediaHandler

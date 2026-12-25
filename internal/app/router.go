@@ -514,6 +514,14 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.PublicLandingHandler != nil {
 		deps.PublicLandingHandler.RegisterRoutes(publicModules)
 	}
+	if deps.PublicSEOHandler != nil {
+		seoRoot := router.Group("")
+		seoRoot.Use(
+			publicTenantMiddleware,
+			middleware.RequireActiveTenant(),
+		)
+		deps.PublicSEOHandler.RegisterRoutes(seoRoot)
+	}
 	if deps.CatalogPublicListingHandler != nil {
 		// Listing produk tenant: tenant dari host (sama dengan /public/landing/*).
 		deps.CatalogPublicListingHandler.RegisterTenantRoutes(publicModules)

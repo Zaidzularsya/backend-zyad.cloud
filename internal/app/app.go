@@ -551,6 +551,7 @@ func New(ctx context.Context) (*App, error) {
 	)
 	landingAdminSubmissionHandler := landinghandler.NewAdminSubmissionHandler(landingSubmissionSvc)
 	publicLandingHandler := landinghandler.NewPublicLandingHandler(landingResolverSvc, landingVisibilitySvc, landingSubmissionSvc, landingAnalyticsSvc, redisClient)
+	publicSEOHandler := landinghandler.NewPublicSEOHandler(landingrepo.NewSitemapRepository(db))
 	crmQuotationRepo := crmrepo.NewQuotationRepository(db)
 	crmDocumentCounterRepo := crmrepo.NewDocumentCounterRepository(db)
 	crmIntegrationRepo := crmrepo.NewIntegrationRepository(db)
@@ -841,6 +842,7 @@ func New(ctx context.Context) (*App, error) {
 		LandingAdminFormHandler:          landingAdminFormHandler,
 		LandingAdminSubmissionHandler:    landingAdminSubmissionHandler,
 		PublicLandingHandler:             publicLandingHandler,
+		PublicSEOHandler:                 publicSEOHandler,
 		LandingAdminCTAHandler:           landingAdminCTAHandler,
 		LandingAdminTemplateHandler:      landingAdminTemplateHandler,
 		LandingAdminMediaHandler:         landingAdminMediaHandler,
