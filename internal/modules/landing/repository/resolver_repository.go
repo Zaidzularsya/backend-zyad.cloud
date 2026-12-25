@@ -390,6 +390,51 @@ func (r *resolverRepository) ResolveMenuItems(ctx context.Context, scope coreten
 	return items, err
 }
 
+// ListPublishedPublicPages returns published, public, active landing pages for
+// dynamic sitemap.xml generation (RLS scoped to the verified tenant).
+func (r *resolverRepository) ListPublishedPublicPages(ctx context.Context, scope coretenant.Scope) ([]domain.LandingPage, error) {
+	query := `
+		SELECT
+			id, organization_id, name, title, slug, page_type, status,
+			visibility, seo, is_homepage, is_template, created_at, updated_at, builder, active_until
+		FROM landing_pages
+		WHERE organization_id = $1
+			AND deleted_at IS NULL
+			AND is_template = false
+			AND status = 'published'
+			AND visibility = 'public'
+			AND (active_until IS NULL OR active_until > now())
+		ORDER BY is_homepage DESC, updated_at DESC
+		LIMIT 500
+	`
+	var pages []domain.LandingPage
+	err := r.within(ctx, scope, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query, scope.OrganizationID())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p domain.LandingPage
+			if err := rows.Scan(
+				&p.ID, &p.OrganizationID, &p.Name, &p.Title, &p.Slug,
+				&p.Type, &p.Status, &p.Visibility, &p.SEO, &p.IsHomepage, &p.IsTemplate,
+				&p.CreatedAt, &p.UpdatedAt, &p.Builder, &p.ActiveUntil,
+			); err != nil {
+				return err
+			}
+			pages = append(pages, p)
+		}
+		return rows.Err()
+	})
+	return pages, err
+}
+
+// NewSitemapRepository returns a repository implementing handler.SitemapPageLister.
+func NewSitemapRepository(db *database.Pool) *resolverRepository {
+	return &resolverRepository{db: db}
+}
+
 func (r *resolverRepository) within(
 	ctx context.Context,
 	scope coretenant.Scope,
