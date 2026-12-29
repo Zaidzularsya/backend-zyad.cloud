@@ -20280,6 +20280,113 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /public/talent/batches/active:
+    get:
+      tags: [Talent]
+      summary: Get active open bootcamp batch
+      responses:
+        "200":
+          description: Active open batch or null when closed
+  /talent/me/application:
+    get:
+      tags: [Talent]
+      summary: Get authenticated user's talent portal state and own application
+      security: [{BearerAuth: []}]
+      responses:
+        "200":
+          description: Active batch metadata and user's own application (without internal admin notes)
+    post:
+      tags: [Talent]
+      summary: Submit or idempotently update own talent onboarding application
+      security: [{BearerAuth: []}]
+      responses:
+        "201":
+          description: Application saved
+    patch:
+      tags: [Talent]
+      summary: Update own talent application profile, availability, or expected freelance rate
+      security: [{BearerAuth: []}]
+      responses:
+        "200":
+          description: Application updated
+  /talent/me/application/deletion-request:
+    post:
+      tags: [Talent]
+      summary: Record personal data deletion request in application and audit_logs
+      security: [{BearerAuth: []}]
+      responses:
+        "200":
+          description: Deletion request recorded
+  /platform/talent/batches:
+    get:
+      tags: [Talent Admin]
+      summary: List bootcamp batches with applicant status counts (Super Admin)
+      security: [{BearerAuth: []}]
+      responses:
+        "200":
+          description: Batch list
+    post:
+      tags: [Talent Admin]
+      summary: Create a new bootcamp batch (Super Admin)
+      security: [{BearerAuth: []}]
+      responses:
+        "201":
+          description: Batch created
+  /platform/talent/batches/{id}:
+    patch:
+      tags: [Talent Admin]
+      summary: Update a bootcamp batch (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Batch updated
+  /platform/talent/applications:
+    get:
+      tags: [Talent Admin]
+      summary: List and filter talent applications including expected freelance rates (Super Admin)
+      security: [{BearerAuth: []}]
+      responses:
+        "200":
+          description: Paginated application list and status summary
+  /platform/talent/applications/export.csv:
+    get:
+      tags: [Talent Admin]
+      summary: Export filtered talent applications as formula-safe CSV (audited, Super Admin)
+      security: [{BearerAuth: []}]
+      responses:
+        "200":
+          description: CSV file download
+  /platform/talent/applications/{id}:
+    get:
+      tags: [Talent Admin]
+      summary: Get talent application detail (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Application detail
+  /platform/talent/applications/{id}/status:
+    patch:
+      tags: [Talent Admin]
+      summary: Update applicant status and admin notes with optional email notification (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Status updated
 components:
   parameters:
     StorageObjectID:

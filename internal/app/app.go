@@ -672,6 +672,7 @@ func New(ctx context.Context) (*App, error) {
 	)
 	domainRegistrarSvc, domainRegistrarHandler := buildDomainRegistrarHandler(cfg, db, receivableModule, permService, log)
 	receivableModule.Listeners.Add(domainRegistrarReceivableListener{svc: domainRegistrarSvc, logger: log})
+	talentHandler := buildTalentHandler(cfg, db, mailsenderResolver, permService, mediaStorage)
 
 	// Sales order (S4): dirakit setelah receivable (penagihan) dan sebelum quotation service karena hook
 	// approve menunjuk ke SalesOrderService.
@@ -821,6 +822,7 @@ func New(ctx context.Context) (*App, error) {
 		PlatformProductHandler:           platformProductHandler,
 		DokuWebhookHandler:               dokuWebhookHandler,
 		DomainRegistrarHandler:           domainRegistrarHandler,
+		TalentHandler:                    talentHandler,
 		OrganizationDomainHandler:        organizationDomainHandler,
 		OrganizationDomainTLSHandler:     organizationDomainTLSHandler,
 		OrganizationEntitlementHandler:   organizationEntitlementHandler,

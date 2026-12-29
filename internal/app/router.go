@@ -112,6 +112,9 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.CatalogPublicListingHandler != nil {
 		deps.CatalogPublicListingHandler.RegisterRoutes(api)
 	}
+	if deps.TalentHandler != nil {
+		deps.TalentHandler.RegisterPublicRoutes(api)
+	}
 	// DOKU payment notifications authenticate via HMAC signature headers, so
 	// the route lives outside both the JWT-protected and tenant-resolved
 	// groups.
@@ -171,6 +174,10 @@ func newRouter(deps Dependencies) (*gin.Engine, error) {
 	if deps.DomainRegistrarHandler != nil {
 		deps.DomainRegistrarHandler.RegisterTenantRoutes(protected)
 		deps.DomainRegistrarHandler.RegisterPlatformRoutes(protected)
+	}
+	if deps.TalentHandler != nil {
+		deps.TalentHandler.RegisterMeRoutes(protected)
+		deps.TalentHandler.RegisterPlatformRoutes(protected)
 	}
 	if deps.OrganizationEntitlementHandler != nil {
 		deps.OrganizationEntitlementHandler.RegisterRoutes(protected)

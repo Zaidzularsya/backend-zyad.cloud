@@ -24,6 +24,7 @@ import (
 	receivablehandler "zyad.cloud/internal/modules/receivable/handler"
 	"zyad.cloud/internal/modules/region"
 	"zyad.cloud/internal/modules/social"
+	talenthandler "zyad.cloud/internal/modules/talent/handler"
 	userhandler "zyad.cloud/internal/modules/user/handler"
 	whatsapphandler "zyad.cloud/internal/modules/whatsapp/handler"
 	pgdatabase "zyad.cloud/internal/platform/database"
@@ -45,6 +46,7 @@ type Dependencies struct {
 	PlatformProductHandler           *producthandler.PlatformProductHandler
 	DokuWebhookHandler               *receivablehandler.DokuWebhookHandler
 	DomainRegistrarHandler           *domainregistrarhandler.Handler
+	TalentHandler                    *talenthandler.Handler
 	OrganizationDomainHandler        *organizationhandler.DomainHandler
 	OrganizationDomainTLSHandler     *organizationhandler.DomainTLSHandler
 	OrganizationEntitlementHandler   *organizationhandler.EntitlementHandler
