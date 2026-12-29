@@ -188,7 +188,7 @@ func LoadMultiTenant() MultiTenantConfig {
 		PlatformPrimaryDomain:    primary,
 		ReservedSubdomains: normalizeList(getEnvList(
 			"PLATFORM_RESERVED_SUBDOMAINS",
-			[]string{"www", "api", "app", "admin"},
+			[]string{"www", "api", "app", "admin", "talent", "bootcamp", "career", "academy"},
 		)),
 		TrustedProxyCIDRs:      getEnvList("TRUSTED_PROXY_CIDRS", nil),
 		TrustForwardedHost:     getEnvBool("TRUST_FORWARDED_HOST", false),

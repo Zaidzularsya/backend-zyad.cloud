@@ -1,0 +1,943 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	coreerrors "zyad.cloud/internal/core/errors"
+	"zyad.cloud/internal/modules/talent/domain"
+	"zyad.cloud/internal/modules/talent/dto"
+	"zyad.cloud/internal/modules/talent/repository"
+)
+
+const (
+	maxMaterialPDFBytes       int64 = 20 * 1024 * 1024 // 20 MB PDF
+	maxMaterialThumbnailBytes int64 = 3 * 1024 * 1024  // 3 MB thumbnail
+)
+
+var allowedThumbnailMIME = map[string]string{
+	"image/jpeg": ".jpg",
+	"image/png":  ".png",
+	"image/webp": ".webp",
+}
+
+type UpsertBatchMaterialInput struct {
+	WeekLabel          string
+	Title              string
+	Description        string
+	RoleScope          string
+	DurationLabel      string
+	VideoURL           string
+	SortOrder          int
+	IsPublished        bool
+	PDFFileName        string
+	PDFContent         []byte
+	ThumbnailFileName  string
+	ThumbnailContent   []byte
+	RemovePDF          bool
+	RemoveThumbnail    bool
+}
+
+func toMaterialResponse(m domain.BatchMaterial) dto.BatchMaterialResponse {
+	return dto.BatchMaterialResponse{
+		ID:            m.ID,
+		BatchID:       m.BatchID,
+		WeekLabel:     m.WeekLabel,
+		Title:         m.Title,
+		Description:   m.Description,
+		RoleScope:     string(m.RoleScope),
+		DurationLabel: m.DurationLabel,
+		VideoURL:      m.VideoURL,
+		HasPDF:        m.PDFObjectKey != "",
+		PDFFileName:   m.PDFFileName,
+		PDFFileSize:   m.PDFFileSize,
+		HasThumbnail:  m.ThumbnailObjectKey != "",
+		SortOrder:     m.SortOrder,
+		IsPublished:   m.IsPublished,
+		CreatedAt:     m.CreatedAt,
+		UpdatedAt:     m.UpdatedAt,
+	}
+}
+
+func toTaskResponse(t domain.BatchTask) dto.BatchTaskResponse {
+	qs := t.Questions
+	if qs == nil {
+		qs = make([]domain.QuestionnaireQuestion, 0)
+	}
+	return dto.BatchTaskResponse{
+		ID:            t.ID,
+		BatchID:       t.BatchID,
+		Kind:          string(t.Kind),
+		StageLabel:    t.StageLabel,
+		Title:         t.Title,
+		Description:   t.Description,
+		RoleScope:     string(t.RoleScope),
+		Deliverable:   t.Deliverable,
+		QACriteria:    t.QACriteria,
+		Questions:     qs,
+		WeightPercent: t.WeightPercent,
+		DueAt:         t.DueAt,
+		SortOrder:     t.SortOrder,
+		IsPublished:   t.IsPublished,
+		CreatedAt:     t.CreatedAt,
+		UpdatedAt:     t.UpdatedAt,
+	}
+}
+
+func toAnnouncementResponse(a domain.BatchAnnouncement) dto.BatchAnnouncementResponse {
+	return dto.BatchAnnouncementResponse{
+		ID:          a.ID,
+		BatchID:     a.BatchID,
+		Title:       a.Title,
+		Body:        a.Body,
+		IsPinned:    a.IsPinned,
+		IsPublished: a.IsPublished,
+		CreatedAt:   a.CreatedAt,
+		UpdatedAt:   a.UpdatedAt,
+	}
+}
+
+func toScheduleResponse(sc domain.BatchSchedule) dto.BatchScheduleResponse {
+	return dto.BatchScheduleResponse{
+		ID:          sc.ID,
+		BatchID:     sc.BatchID,
+		PhaseKind:   string(sc.PhaseKind),
+		CustomLabel: sc.CustomLabel,
+		Title:       sc.Title,
+		Description: sc.Description,
+		StartsAt:    sc.StartsAt,
+		EndsAt:      sc.EndsAt,
+		SortOrder:   sc.SortOrder,
+		IsPublished: sc.IsPublished,
+		CreatedAt:   sc.CreatedAt,
+		UpdatedAt:   sc.UpdatedAt,
+	}
+}
+
+func toTaskSubmissionResponse(s domain.TaskSubmission) dto.TaskSubmissionResponse {
+	answers := s.Answers
+	if answers == nil {
+		answers = make([]string, 0)
+	}
+	checks := s.QAChecks
+	if checks == nil {
+		checks = make([]bool, 0)
+	}
+	return dto.TaskSubmissionResponse{
+		ID:             s.ID,
+		TaskID:         s.TaskID,
+		BatchID:        s.BatchID,
+		Status:         string(s.Status),
+		SubmissionURL:  s.SubmissionURL,
+		DemoURL:        s.DemoURL,
+		Notes:          s.Notes,
+		Answers:        answers,
+		QAChecks:       checks,
+		Score:          s.Score,
+		MentorFeedback: s.MentorFeedback,
+		SubmittedAt:    s.SubmittedAt,
+		GradedAt:       s.GradedAt,
+		CreatedAt:      s.CreatedAt,
+		UpdatedAt:      s.UpdatedAt,
+	}
+}
+
+func normalizeOptionalHTTPURL(raw, fieldLabel string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", coreerrors.New("VALIDATION_ERROR", fieldLabel+" harus berupa URL https:// atau http:// yang valid", http.StatusUnprocessableEntity)
+	}
+	return v, nil
+}
+
+func randomHex16() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (s *Service) GetAdminBatchControl(ctx context.Context, batchID string) (dto.AdminBatchControlResponse, error) {
+	batches, err := s.repo.ListBatches(ctx)
+	if err != nil {
+		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+	var found *domain.Batch
+	for i := range batches {
+		if batches[i].ID == batchID {
+			found = &batches[i]
+			break
+		}
+	}
+	if found == nil {
+		return dto.AdminBatchControlResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	}
+
+	materials, err := s.repo.ListBatchMaterials(ctx, batchID, false)
+	if err != nil {
+		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_MATERIALS_FAILED", "gagal memuat materi batch", http.StatusInternalServerError, err)
+	}
+	tasks, err := s.repo.ListBatchTasks(ctx, batchID, false)
+	if err != nil {
+		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_TASKS_FAILED", "gagal memuat tugas batch", http.StatusInternalServerError, err)
+	}
+	announcements, err := s.repo.ListBatchAnnouncements(ctx, batchID, false)
+	if err != nil {
+		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_ANNOUNCEMENTS_FAILED", "gagal memuat pengumuman batch", http.StatusInternalServerError, err)
+	}
+	schedules, err := s.repo.ListBatchSchedules(ctx, batchID, false)
+	if err != nil {
+		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_SCHEDULES_FAILED", "gagal memuat jadwal batch", http.StatusInternalServerError, err)
+	}
+
+	res := dto.AdminBatchControlResponse{
+		Batch:         toAdminBatch(*found, s.now().UTC()),
+		Materials:     make([]dto.BatchMaterialResponse, 0, len(materials)),
+		Tasks:         make([]dto.BatchTaskResponse, 0, len(tasks)),
+		Announcements: make([]dto.BatchAnnouncementResponse, 0, len(announcements)),
+		Schedules:     make([]dto.BatchScheduleResponse, 0, len(schedules)),
+	}
+	for _, m := range materials {
+		res.Materials = append(res.Materials, toMaterialResponse(m))
+	}
+	for _, t := range tasks {
+		res.Tasks = append(res.Tasks, toTaskResponse(t))
+	}
+	for _, a := range announcements {
+		res.Announcements = append(res.Announcements, toAnnouncementResponse(a))
+	}
+	for _, sc := range schedules {
+		res.Schedules = append(res.Schedules, toScheduleResponse(sc))
+	}
+	return res, nil
+}
+
+func (s *Service) GetMyBatchContent(ctx context.Context, userID, batchID string) (dto.BatchContentBundleResponse, error) {
+	batch, err := s.repo.FindBatchByID(ctx, batchID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchContentBundleResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+
+	// Ensure user has enrolled in this batch (or allow read-only preview of published catalog for open batch).
+	_, appErr := s.repo.FindApplicationByUserAndBatch(ctx, userID, batchID)
+	if appErr != nil && !errors.Is(appErr, repository.ErrNotFound) {
+		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_APP_LOOKUP_FAILED", "gagal memeriksa keanggotaan batch", http.StatusInternalServerError, appErr)
+	}
+	if errors.Is(appErr, repository.ErrNotFound) && batch.Status != domain.BatchStatusOpen {
+		return dto.BatchContentBundleResponse{}, coreerrors.New("FORBIDDEN", "anda tidak terdaftar pada batch ini", http.StatusForbidden)
+	}
+
+	materials, err := s.repo.ListBatchMaterials(ctx, batchID, true)
+	if err != nil {
+		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_MATERIALS_FAILED", "gagal memuat materi", http.StatusInternalServerError, err)
+	}
+	tasks, err := s.repo.ListBatchTasks(ctx, batchID, true)
+	if err != nil {
+		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_TASKS_FAILED", "gagal memuat tugas", http.StatusInternalServerError, err)
+	}
+	announcements, err := s.repo.ListBatchAnnouncements(ctx, batchID, true)
+	if err != nil {
+		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_ANNOUNCEMENTS_FAILED", "gagal memuat pengumuman", http.StatusInternalServerError, err)
+	}
+	schedules, err := s.repo.ListBatchSchedules(ctx, batchID, true)
+	if err != nil {
+		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_SCHEDULES_FAILED", "gagal memuat jadwal", http.StatusInternalServerError, err)
+	}
+	submissions, err := s.repo.ListTaskSubmissionsByBatchAndUser(ctx, batchID, userID)
+	if err != nil {
+		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_SUBMISSIONS_FAILED", "gagal memuat status pengumpulan tugas", http.StatusInternalServerError, err)
+	}
+
+	res := dto.BatchContentBundleResponse{
+		Batch:         toPublicBatch(batch, s.now().UTC()),
+		Materials:     make([]dto.BatchMaterialResponse, 0, len(materials)),
+		Tasks:         make([]dto.BatchTaskResponse, 0, len(tasks)),
+		Announcements: make([]dto.BatchAnnouncementResponse, 0, len(announcements)),
+		Schedules:     make([]dto.BatchScheduleResponse, 0, len(schedules)),
+		Submissions:   make([]dto.TaskSubmissionResponse, 0, len(submissions)),
+	}
+	for _, m := range materials {
+		res.Materials = append(res.Materials, toMaterialResponse(m))
+	}
+	for _, t := range tasks {
+		res.Tasks = append(res.Tasks, toTaskResponse(t))
+	}
+	for _, a := range announcements {
+		res.Announcements = append(res.Announcements, toAnnouncementResponse(a))
+	}
+	for _, sc := range schedules {
+		res.Schedules = append(res.Schedules, toScheduleResponse(sc))
+	}
+	for _, sub := range submissions {
+		res.Submissions = append(res.Submissions, toTaskSubmissionResponse(sub))
+	}
+	return res, nil
+}
+
+func (s *Service) storeMaterialFiles(ctx context.Context, batchID string, in UpsertBatchMaterialInput, target *domain.BatchMaterial) ([]string, error) {
+	var uploadedKeys []string
+
+	if len(in.PDFContent) > 0 {
+		if s.docStorage == nil {
+			return nil, coreerrors.New("STORAGE_UNAVAILABLE", "penyimpanan file belum dikonfigurasi", http.StatusServiceUnavailable)
+		}
+		if int64(len(in.PDFContent)) > maxMaterialPDFBytes {
+			return nil, coreerrors.New("VALIDATION_ERROR", "ukuran file PDF materi maksimal 20 MB", http.StatusRequestEntityTooLarge)
+		}
+		mime := http.DetectContentType(in.PDFContent)
+		if !strings.HasPrefix(mime, "application/pdf") {
+			return nil, coreerrors.New("VALIDATION_ERROR", "file materi harus berformat PDF", http.StatusUnprocessableEntity)
+		}
+		key := fmt.Sprintf("private/talent-materials/%s/%s.pdf", batchID, randomHex16())
+		if err := s.docStorage.Put(ctx, key, bytes.NewReader(in.PDFContent), "application/pdf", int64(len(in.PDFContent))); err != nil {
+			return nil, coreerrors.Wrap("MATERIAL_PDF_UPLOAD_FAILED", "gagal mengunggah file PDF", http.StatusInternalServerError, err)
+		}
+		uploadedKeys = append(uploadedKeys, key)
+		cleanName := strings.TrimSpace(filepath.Base(in.PDFFileName))
+		if cleanName == "" || cleanName == "." || cleanName == "/" {
+			cleanName = "materi.pdf"
+		}
+		target.PDFFileName = cleanName
+		target.PDFObjectKey = key
+		target.PDFFileSize = int64(len(in.PDFContent))
+	} else if in.RemovePDF {
+		target.PDFFileName = ""
+		target.PDFObjectKey = ""
+		target.PDFFileSize = 0
+	}
+
+	if len(in.ThumbnailContent) > 0 {
+		if s.docStorage == nil {
+			return uploadedKeys, coreerrors.New("STORAGE_UNAVAILABLE", "penyimpanan file belum dikonfigurasi", http.StatusServiceUnavailable)
+		}
+		if int64(len(in.ThumbnailContent)) > maxMaterialThumbnailBytes {
+			return uploadedKeys, coreerrors.New("VALIDATION_ERROR", "ukuran thumbnail maksimal 3 MB", http.StatusRequestEntityTooLarge)
+		}
+		mime := http.DetectContentType(in.ThumbnailContent)
+		if idx := strings.Index(mime, ";"); idx >= 0 {
+			mime = strings.TrimSpace(mime[:idx])
+		}
+		ext, ok := allowedThumbnailMIME[mime]
+		if !ok {
+			return uploadedKeys, coreerrors.New("VALIDATION_ERROR", "thumbnail harus berformat JPG, PNG, atau WEBP", http.StatusUnprocessableEntity)
+		}
+		key := fmt.Sprintf("private/talent-materials/%s/thumb-%s%s", batchID, randomHex16(), ext)
+		if err := s.docStorage.Put(ctx, key, bytes.NewReader(in.ThumbnailContent), mime, int64(len(in.ThumbnailContent))); err != nil {
+			return uploadedKeys, coreerrors.Wrap("MATERIAL_THUMB_UPLOAD_FAILED", "gagal mengunggah thumbnail", http.StatusInternalServerError, err)
+		}
+		uploadedKeys = append(uploadedKeys, key)
+		target.ThumbnailObjectKey = key
+		target.ThumbnailContentType = mime
+	} else if in.RemoveThumbnail {
+		target.ThumbnailObjectKey = ""
+		target.ThumbnailContentType = ""
+	}
+
+	return uploadedKeys, nil
+}
+
+func (s *Service) CreateBatchMaterial(ctx context.Context, batchID, actorUserID string, in UpsertBatchMaterialInput) (dto.BatchMaterialResponse, error) {
+	if _, err := s.repo.FindBatchByID(ctx, batchID); errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchMaterialResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	} else if err != nil {
+		return dto.BatchMaterialResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return dto.BatchMaterialResponse{}, coreerrors.New("VALIDATION_ERROR", "judul materi wajib diisi", http.StatusUnprocessableEntity)
+	}
+	role := domain.BatchRoleScope(strings.TrimSpace(in.RoleScope))
+	if role == "" {
+		role = domain.RoleScopeAll
+	}
+	if !role.Valid() {
+		return dto.BatchMaterialResponse{}, coreerrors.New("VALIDATION_ERROR", "target peran materi tidak valid", http.StatusUnprocessableEntity)
+	}
+	videoURL, err := normalizeOptionalHTTPURL(in.VideoURL, "tautan video")
+	if err != nil {
+		return dto.BatchMaterialResponse{}, err
+	}
+
+	var createdBy *string
+	if actor := strings.TrimSpace(actorUserID); actor != "" {
+		createdBy = &actor
+	}
+	item := domain.BatchMaterial{
+		BatchID:       batchID,
+		WeekLabel:     strings.TrimSpace(in.WeekLabel),
+		Title:         title,
+		Description:   strings.TrimSpace(in.Description),
+		RoleScope:     role,
+		DurationLabel: strings.TrimSpace(in.DurationLabel),
+		VideoURL:      videoURL,
+		SortOrder:     in.SortOrder,
+		IsPublished:   in.IsPublished,
+		CreatedBy:     createdBy,
+	}
+
+	uploadedKeys, err := s.storeMaterialFiles(ctx, batchID, in, &item)
+	if err != nil {
+		for _, k := range uploadedKeys {
+			_ = s.docStorage.Delete(ctx, k)
+		}
+		return dto.BatchMaterialResponse{}, err
+	}
+
+	saved, err := s.repo.CreateBatchMaterial(ctx, item)
+	if err != nil {
+		for _, k := range uploadedKeys {
+			_ = s.docStorage.Delete(ctx, k)
+		}
+		return dto.BatchMaterialResponse{}, coreerrors.Wrap("MATERIAL_CREATE_FAILED", "gagal menyimpan materi", http.StatusInternalServerError, err)
+	}
+	return toMaterialResponse(saved), nil
+}
+
+func (s *Service) UpdateBatchMaterial(ctx context.Context, materialID string, in UpsertBatchMaterialInput) (dto.BatchMaterialResponse, error) {
+	current, err := s.repo.FindBatchMaterialByID(ctx, materialID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchMaterialResponse{}, coreerrors.New("NOT_FOUND", "materi tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.BatchMaterialResponse{}, coreerrors.Wrap("MATERIAL_LOOKUP_FAILED", "gagal memuat materi", http.StatusInternalServerError, err)
+	}
+
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return dto.BatchMaterialResponse{}, coreerrors.New("VALIDATION_ERROR", "judul materi wajib diisi", http.StatusUnprocessableEntity)
+	}
+	role := domain.BatchRoleScope(strings.TrimSpace(in.RoleScope))
+	if role == "" {
+		role = current.RoleScope
+	}
+	if !role.Valid() {
+		return dto.BatchMaterialResponse{}, coreerrors.New("VALIDATION_ERROR", "target peran materi tidak valid", http.StatusUnprocessableEntity)
+	}
+	videoURL, err := normalizeOptionalHTTPURL(in.VideoURL, "tautan video")
+	if err != nil {
+		return dto.BatchMaterialResponse{}, err
+	}
+
+	oldPDFKey := current.PDFObjectKey
+	oldThumbKey := current.ThumbnailObjectKey
+
+	current.WeekLabel = strings.TrimSpace(in.WeekLabel)
+	current.Title = title
+	current.Description = strings.TrimSpace(in.Description)
+	current.RoleScope = role
+	current.DurationLabel = strings.TrimSpace(in.DurationLabel)
+	current.VideoURL = videoURL
+	current.SortOrder = in.SortOrder
+	current.IsPublished = in.IsPublished
+
+	uploadedKeys, err := s.storeMaterialFiles(ctx, current.BatchID, in, &current)
+	if err != nil {
+		for _, k := range uploadedKeys {
+			_ = s.docStorage.Delete(ctx, k)
+		}
+		return dto.BatchMaterialResponse{}, err
+	}
+
+	saved, err := s.repo.UpdateBatchMaterial(ctx, current)
+	if err != nil {
+		for _, k := range uploadedKeys {
+			_ = s.docStorage.Delete(ctx, k)
+		}
+		return dto.BatchMaterialResponse{}, coreerrors.Wrap("MATERIAL_UPDATE_FAILED", "gagal memperbarui materi", http.StatusInternalServerError, err)
+	}
+
+	if s.docStorage != nil {
+		if oldPDFKey != "" && oldPDFKey != saved.PDFObjectKey {
+			_ = s.docStorage.Delete(ctx, oldPDFKey)
+		}
+		if oldThumbKey != "" && oldThumbKey != saved.ThumbnailObjectKey {
+			_ = s.docStorage.Delete(ctx, oldThumbKey)
+		}
+	}
+	return toMaterialResponse(saved), nil
+}
+
+func (s *Service) DeleteBatchMaterial(ctx context.Context, materialID string) error {
+	deleted, err := s.repo.DeleteBatchMaterial(ctx, materialID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return coreerrors.New("NOT_FOUND", "materi tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return coreerrors.Wrap("MATERIAL_DELETE_FAILED", "gagal menghapus materi", http.StatusInternalServerError, err)
+	}
+	if s.docStorage != nil {
+		if deleted.PDFObjectKey != "" {
+			_ = s.docStorage.Delete(ctx, deleted.PDFObjectKey)
+		}
+		if deleted.ThumbnailObjectKey != "" {
+			_ = s.docStorage.Delete(ctx, deleted.ThumbnailObjectKey)
+		}
+	}
+	return nil
+}
+
+func (s *Service) OpenMaterialPDF(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, string, error) {
+	if s.docStorage == nil {
+		return nil, "", "", coreerrors.New("STORAGE_UNAVAILABLE", "penyimpanan file belum dikonfigurasi", http.StatusServiceUnavailable)
+	}
+	m, err := s.repo.FindBatchMaterialByID(ctx, materialID)
+	if errors.Is(err, repository.ErrNotFound) || (requirePublished && !m.IsPublished) || m.PDFObjectKey == "" {
+		return nil, "", "", coreerrors.New("NOT_FOUND", "file PDF materi tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return nil, "", "", coreerrors.Wrap("MATERIAL_LOOKUP_FAILED", "gagal memuat materi", http.StatusInternalServerError, err)
+	}
+	rc, ct, err := s.docStorage.Open(ctx, m.PDFObjectKey)
+	if err != nil {
+		return nil, "", "", coreerrors.Wrap("MATERIAL_READ_FAILED", "gagal membaca file PDF", http.StatusInternalServerError, err)
+	}
+	if ct == "" {
+		ct = "application/pdf"
+	}
+	return rc, ct, m.PDFFileName, nil
+}
+
+func (s *Service) OpenMaterialThumbnail(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, error) {
+	if s.docStorage == nil {
+		return nil, "", coreerrors.New("STORAGE_UNAVAILABLE", "penyimpanan file belum dikonfigurasi", http.StatusServiceUnavailable)
+	}
+	m, err := s.repo.FindBatchMaterialByID(ctx, materialID)
+	if errors.Is(err, repository.ErrNotFound) || (requirePublished && !m.IsPublished) || m.ThumbnailObjectKey == "" {
+		return nil, "", coreerrors.New("NOT_FOUND", "thumbnail materi tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return nil, "", coreerrors.Wrap("MATERIAL_LOOKUP_FAILED", "gagal memuat materi", http.StatusInternalServerError, err)
+	}
+	rc, ct, err := s.docStorage.Open(ctx, m.ThumbnailObjectKey)
+	if err != nil {
+		return nil, "", coreerrors.Wrap("MATERIAL_THUMB_READ_FAILED", "gagal membaca thumbnail", http.StatusInternalServerError, err)
+	}
+	if ct == "" {
+		ct = m.ThumbnailContentType
+	}
+	return rc, ct, nil
+}
+
+// --- Batch Tasks ---
+
+func (s *Service) CreateBatchTask(ctx context.Context, batchID, actorUserID string, req dto.UpsertBatchTaskRequest) (dto.BatchTaskResponse, error) {
+	if _, err := s.repo.FindBatchByID(ctx, batchID); errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchTaskResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	} else if err != nil {
+		return dto.BatchTaskResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+
+	kind := domain.BatchTaskKind(strings.TrimSpace(req.Kind))
+	if !kind.Valid() {
+		return dto.BatchTaskResponse{}, coreerrors.New("VALIDATION_ERROR", "tipe harus assignment, questionnaire, atau project_requirement", http.StatusUnprocessableEntity)
+	}
+	role := domain.BatchRoleScope(strings.TrimSpace(req.RoleScope))
+	if role == "" {
+		role = domain.RoleScopeAll
+	}
+	if !role.Valid() {
+		return dto.BatchTaskResponse{}, coreerrors.New("VALIDATION_ERROR", "target peran tidak valid", http.StatusUnprocessableEntity)
+	}
+	isPub := true
+	if req.IsPublished != nil {
+		isPub = *req.IsPublished
+	}
+	var createdBy *string
+	if actor := strings.TrimSpace(actorUserID); actor != "" {
+		createdBy = &actor
+	}
+	saved, err := s.repo.CreateBatchTask(ctx, domain.BatchTask{
+		BatchID:       batchID,
+		Kind:          kind,
+		StageLabel:    strings.TrimSpace(req.StageLabel),
+		Title:         strings.TrimSpace(req.Title),
+		Description:   strings.TrimSpace(req.Description),
+		RoleScope:     role,
+		Deliverable:   strings.TrimSpace(req.Deliverable),
+		QACriteria:    strings.TrimSpace(req.QACriteria),
+		Questions:     req.Questions,
+		WeightPercent: req.WeightPercent,
+		DueAt:         req.DueAt,
+		SortOrder:     req.SortOrder,
+		IsPublished:   isPub,
+		CreatedBy:     createdBy,
+	})
+	if err != nil {
+		return dto.BatchTaskResponse{}, coreerrors.Wrap("TASK_CREATE_FAILED", "gagal membuat tugas/proyek", http.StatusInternalServerError, err)
+	}
+	return toTaskResponse(saved), nil
+}
+
+func (s *Service) UpdateBatchTask(ctx context.Context, taskID string, req dto.UpsertBatchTaskRequest) (dto.BatchTaskResponse, error) {
+	current, err := s.repo.FindBatchTaskByID(ctx, taskID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchTaskResponse{}, coreerrors.New("NOT_FOUND", "tugas/proyek tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.BatchTaskResponse{}, coreerrors.Wrap("TASK_LOOKUP_FAILED", "gagal memuat tugas/proyek", http.StatusInternalServerError, err)
+	}
+	kind := domain.BatchTaskKind(strings.TrimSpace(req.Kind))
+	if !kind.Valid() {
+		return dto.BatchTaskResponse{}, coreerrors.New("VALIDATION_ERROR", "tipe harus assignment, questionnaire, atau project_requirement", http.StatusUnprocessableEntity)
+	}
+	role := domain.BatchRoleScope(strings.TrimSpace(req.RoleScope))
+	if role == "" {
+		role = current.RoleScope
+	}
+	if !role.Valid() {
+		return dto.BatchTaskResponse{}, coreerrors.New("VALIDATION_ERROR", "target peran tidak valid", http.StatusUnprocessableEntity)
+	}
+	current.Kind = kind
+	current.StageLabel = strings.TrimSpace(req.StageLabel)
+	current.Title = strings.TrimSpace(req.Title)
+	current.Description = strings.TrimSpace(req.Description)
+	current.RoleScope = role
+	current.Deliverable = strings.TrimSpace(req.Deliverable)
+	current.QACriteria = strings.TrimSpace(req.QACriteria)
+	current.Questions = req.Questions
+	current.WeightPercent = req.WeightPercent
+	current.DueAt = req.DueAt
+	current.SortOrder = req.SortOrder
+	if req.IsPublished != nil {
+		current.IsPublished = *req.IsPublished
+	}
+	saved, err := s.repo.UpdateBatchTask(ctx, current)
+	if err != nil {
+		return dto.BatchTaskResponse{}, coreerrors.Wrap("TASK_UPDATE_FAILED", "gagal memperbarui tugas/proyek", http.StatusInternalServerError, err)
+	}
+	return toTaskResponse(saved), nil
+}
+
+func (s *Service) DeleteBatchTask(ctx context.Context, taskID string) error {
+	err := s.repo.DeleteBatchTask(ctx, taskID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return coreerrors.New("NOT_FOUND", "tugas/proyek tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return coreerrors.Wrap("TASK_DELETE_FAILED", "gagal menghapus tugas/proyek", http.StatusInternalServerError, err)
+	}
+	return nil
+}
+
+// --- Batch Announcements ---
+
+func (s *Service) CreateBatchAnnouncement(ctx context.Context, batchID, actorUserID string, req dto.UpsertBatchAnnouncementRequest) (dto.BatchAnnouncementResponse, error) {
+	if _, err := s.repo.FindBatchByID(ctx, batchID); errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	} else if err != nil {
+		return dto.BatchAnnouncementResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+	isPub := true
+	if req.IsPublished != nil {
+		isPub = *req.IsPublished
+	}
+	var createdBy *string
+	if actor := strings.TrimSpace(actorUserID); actor != "" {
+		createdBy = &actor
+	}
+	saved, err := s.repo.CreateBatchAnnouncement(ctx, domain.BatchAnnouncement{
+		BatchID:     batchID,
+		Title:       strings.TrimSpace(req.Title),
+		Body:        strings.TrimSpace(req.Body),
+		IsPinned:    req.IsPinned,
+		IsPublished: isPub,
+		CreatedBy:   createdBy,
+	})
+	if err != nil {
+		return dto.BatchAnnouncementResponse{}, coreerrors.Wrap("ANNOUNCEMENT_CREATE_FAILED", "gagal membuat pengumuman", http.StatusInternalServerError, err)
+	}
+	return toAnnouncementResponse(saved), nil
+}
+
+func (s *Service) UpdateBatchAnnouncement(ctx context.Context, id string, req dto.UpsertBatchAnnouncementRequest) (dto.BatchAnnouncementResponse, error) {
+	isPub := true
+	if req.IsPublished != nil {
+		isPub = *req.IsPublished
+	}
+	saved, err := s.repo.UpdateBatchAnnouncement(ctx, domain.BatchAnnouncement{
+		ID:          id,
+		Title:       strings.TrimSpace(req.Title),
+		Body:        strings.TrimSpace(req.Body),
+		IsPinned:    req.IsPinned,
+		IsPublished: isPub,
+	})
+	if errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("NOT_FOUND", "pengumuman tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.BatchAnnouncementResponse{}, coreerrors.Wrap("ANNOUNCEMENT_UPDATE_FAILED", "gagal memperbarui pengumuman", http.StatusInternalServerError, err)
+	}
+	return toAnnouncementResponse(saved), nil
+}
+
+func (s *Service) DeleteBatchAnnouncement(ctx context.Context, id string) error {
+	err := s.repo.DeleteBatchAnnouncement(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return coreerrors.New("NOT_FOUND", "pengumuman tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return coreerrors.Wrap("ANNOUNCEMENT_DELETE_FAILED", "gagal menghapus pengumuman", http.StatusInternalServerError, err)
+	}
+	return nil
+}
+
+// --- Batch Schedules (Timeline & Gantt) ---
+
+func (s *Service) syncBatchWindowFromSchedules(ctx context.Context, batchID string) error {
+	schedules, err := s.repo.ListBatchSchedules(ctx, batchID, true)
+	if err != nil {
+		return err
+	}
+	var regOpens, regCloses, progStarts, progEnds *time.Time
+	for i := range schedules {
+		sc := schedules[i]
+		start := sc.StartsAt.UTC()
+		end := sc.EndsAt.UTC()
+		if sc.PhaseKind == domain.SchedulePhaseRegistration {
+			if regOpens == nil || start.Before(*regOpens) {
+				t := start
+				regOpens = &t
+			}
+			if regCloses == nil || end.After(*regCloses) {
+				t := end
+				regCloses = &t
+			}
+		} else {
+			if progStarts == nil || start.Before(*progStarts) {
+				t := start
+				progStarts = &t
+			}
+			if progEnds == nil || end.After(*progEnds) {
+				t := end
+				progEnds = &t
+			}
+		}
+	}
+	return s.repo.SyncBatchWindowDates(ctx, batchID, regOpens, regCloses, progStarts, progEnds)
+}
+
+func validateScheduleRequest(req dto.UpsertBatchScheduleRequest) (domain.BatchSchedulePhaseKind, string, error) {
+	phase := domain.BatchSchedulePhaseKind(strings.TrimSpace(req.PhaseKind))
+	if !phase.Valid() {
+		return "", "", coreerrors.New("VALIDATION_ERROR", "jenis periode tidak valid", http.StatusUnprocessableEntity)
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return "", "", coreerrors.New("VALIDATION_ERROR", "judul periode wajib diisi", http.StatusUnprocessableEntity)
+	}
+	if req.EndsAt.Before(req.StartsAt) {
+		return "", "", coreerrors.New("VALIDATION_ERROR", "tanggal selesai tidak boleh mendahului tanggal mulai", http.StatusUnprocessableEntity)
+	}
+	return phase, title, nil
+}
+
+func (s *Service) CreateBatchSchedule(ctx context.Context, batchID, actorUserID string, req dto.UpsertBatchScheduleRequest) (dto.BatchScheduleResponse, error) {
+	if _, err := s.repo.FindBatchByID(ctx, batchID); errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchScheduleResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	} else if err != nil {
+		return dto.BatchScheduleResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+	phase, title, err := validateScheduleRequest(req)
+	if err != nil {
+		return dto.BatchScheduleResponse{}, err
+	}
+	isPub := true
+	if req.IsPublished != nil {
+		isPub = *req.IsPublished
+	}
+	var createdBy *string
+	if actor := strings.TrimSpace(actorUserID); actor != "" {
+		createdBy = &actor
+	}
+	customLabel := ""
+	if phase == domain.SchedulePhaseCustom {
+		customLabel = strings.TrimSpace(req.CustomLabel)
+	}
+	saved, err := s.repo.CreateBatchSchedule(ctx, domain.BatchSchedule{
+		BatchID:     batchID,
+		PhaseKind:   phase,
+		CustomLabel: customLabel,
+		Title:       title,
+		Description: strings.TrimSpace(req.Description),
+		StartsAt:    req.StartsAt.UTC(),
+		EndsAt:      req.EndsAt.UTC(),
+		SortOrder:   req.SortOrder,
+		IsPublished: isPub,
+		CreatedBy:   createdBy,
+	})
+	if err != nil {
+		return dto.BatchScheduleResponse{}, coreerrors.Wrap("SCHEDULE_CREATE_FAILED", "gagal membuat jadwal periode", http.StatusInternalServerError, err)
+	}
+	if serr := s.syncBatchWindowFromSchedules(ctx, batchID); serr != nil {
+		return dto.BatchScheduleResponse{}, coreerrors.Wrap("SCHEDULE_SYNC_FAILED", "jadwal tersimpan namun gagal menyinkronkan periode batch", http.StatusInternalServerError, serr)
+	}
+	return toScheduleResponse(saved), nil
+}
+
+func (s *Service) UpdateBatchSchedule(ctx context.Context, scheduleID string, req dto.UpsertBatchScheduleRequest) (dto.BatchScheduleResponse, error) {
+	current, err := s.repo.FindBatchScheduleByID(ctx, scheduleID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchScheduleResponse{}, coreerrors.New("NOT_FOUND", "jadwal periode tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.BatchScheduleResponse{}, coreerrors.Wrap("SCHEDULE_LOOKUP_FAILED", "gagal memuat jadwal periode", http.StatusInternalServerError, err)
+	}
+	phase, title, err := validateScheduleRequest(req)
+	if err != nil {
+		return dto.BatchScheduleResponse{}, err
+	}
+	current.PhaseKind = phase
+	if phase == domain.SchedulePhaseCustom {
+		current.CustomLabel = strings.TrimSpace(req.CustomLabel)
+	} else {
+		current.CustomLabel = ""
+	}
+	current.Title = title
+	current.Description = strings.TrimSpace(req.Description)
+	current.StartsAt = req.StartsAt.UTC()
+	current.EndsAt = req.EndsAt.UTC()
+	current.SortOrder = req.SortOrder
+	if req.IsPublished != nil {
+		current.IsPublished = *req.IsPublished
+	}
+	saved, err := s.repo.UpdateBatchSchedule(ctx, current)
+	if err != nil {
+		return dto.BatchScheduleResponse{}, coreerrors.Wrap("SCHEDULE_UPDATE_FAILED", "gagal memperbarui jadwal periode", http.StatusInternalServerError, err)
+	}
+	if serr := s.syncBatchWindowFromSchedules(ctx, saved.BatchID); serr != nil {
+		return dto.BatchScheduleResponse{}, coreerrors.Wrap("SCHEDULE_SYNC_FAILED", "jadwal diperbarui namun gagal menyinkronkan periode batch", http.StatusInternalServerError, serr)
+	}
+	return toScheduleResponse(saved), nil
+}
+
+func (s *Service) DeleteBatchSchedule(ctx context.Context, scheduleID string) error {
+	deleted, err := s.repo.DeleteBatchSchedule(ctx, scheduleID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return coreerrors.New("NOT_FOUND", "jadwal periode tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return coreerrors.Wrap("SCHEDULE_DELETE_FAILED", "gagal menghapus jadwal periode", http.StatusInternalServerError, err)
+	}
+	if serr := s.syncBatchWindowFromSchedules(ctx, deleted.BatchID); serr != nil {
+		return coreerrors.Wrap("SCHEDULE_SYNC_FAILED", "jadwal dihapus namun gagal menyinkronkan periode batch", http.StatusInternalServerError, serr)
+	}
+	return nil
+}
+
+// --- Talent Self-Service Task Submissions ---
+
+func (s *Service) UpsertMyTaskSubmission(ctx context.Context, userID, taskID string, req dto.UpsertMyTaskSubmissionRequest) (dto.TaskSubmissionResponse, error) {
+	status := domain.TaskSubmissionStatus(strings.TrimSpace(req.Status))
+	if !status.ValidSelfService() {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("VALIDATION_ERROR", "status pengumpulan harus draft atau submitted", http.StatusUnprocessableEntity)
+	}
+
+	task, err := s.repo.FindBatchTaskByID(ctx, taskID)
+	if errors.Is(err, repository.ErrNotFound) || !task.IsPublished {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("NOT_FOUND", "tugas tidak ditemukan atau belum ditayangkan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.TaskSubmissionResponse{}, coreerrors.Wrap("TASK_LOOKUP_FAILED", "gagal memuat tugas", http.StatusInternalServerError, err)
+	}
+
+	batch, err := s.repo.FindBatchByID(ctx, task.BatchID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.TaskSubmissionResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+	if batch.Status == domain.BatchStatusClosed || batch.Status == domain.BatchStatusArchived {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("TALENT_BATCH_CLOSED", "batch ini sudah ditutup sehingga pengumpulan tidak dapat diubah", http.StatusConflict)
+	}
+
+	app, appErr := s.repo.FindApplicationByUserAndBatch(ctx, userID, task.BatchID)
+	if errors.Is(appErr, repository.ErrNotFound) {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("FORBIDDEN", "daftar pada batch ini terlebih dahulu sebelum mengumpulkan tugas", http.StatusForbidden)
+	}
+	if appErr != nil {
+		return dto.TaskSubmissionResponse{}, coreerrors.Wrap("TALENT_APP_LOOKUP_FAILED", "gagal memeriksa keanggotaan batch", http.StatusInternalServerError, appErr)
+	}
+	if app.Status == domain.StatusRejected {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("FORBIDDEN", "periode batch ini berstatus arsip pada akun Anda", http.StatusForbidden)
+	}
+
+	existing, exErr := s.repo.FindTaskSubmissionByTaskAndUser(ctx, taskID, userID)
+	if exErr == nil && existing.Status == domain.SubmissionStatusGraded {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("TASK_ALREADY_GRADED", "pengumpulan ini sudah dinilai mentor dan tidak dapat diubah lagi", http.StatusConflict)
+	}
+	if exErr != nil && !errors.Is(exErr, repository.ErrNotFound) {
+		return dto.TaskSubmissionResponse{}, coreerrors.Wrap("SUBMISSION_LOOKUP_FAILED", "gagal memeriksa pengumpulan sebelumnya", http.StatusInternalServerError, exErr)
+	}
+
+	subURL, err := normalizeOptionalHTTPURL(req.SubmissionURL, "tautan hasil / repositori")
+	if err != nil {
+		return dto.TaskSubmissionResponse{}, err
+	}
+	demoURL, err := normalizeOptionalHTTPURL(req.DemoURL, "tautan video / demo")
+	if err != nil {
+		return dto.TaskSubmissionResponse{}, err
+	}
+
+	notes := strings.TrimSpace(req.Notes)
+	answers := req.Answers
+	if answers == nil {
+		answers = make([]string, 0)
+	}
+	checks := req.QAChecks
+	if checks == nil {
+		checks = make([]bool, 0)
+	}
+
+	if status == domain.SubmissionStatusSubmitted {
+		if task.Kind == domain.TaskKindQuestionnaire {
+			for i, q := range task.Questions {
+				if q.Required && (i >= len(answers) || strings.TrimSpace(answers[i]) == "") {
+					return dto.TaskSubmissionResponse{}, coreerrors.New("VALIDATION_ERROR", fmt.Sprintf("pertanyaan kuesioner nomor %d wajib diisi", i+1), http.StatusUnprocessableEntity)
+				}
+			}
+		} else if subURL == "" && demoURL == "" && notes == "" {
+			return dto.TaskSubmissionResponse{}, coreerrors.New("VALIDATION_ERROR", "isi minimal tautan repositori/dokumen, tautan demo/video, atau catatan hasil sebelum mengumpulkan", http.StatusUnprocessableEntity)
+		}
+	}
+
+	var submittedAt *time.Time
+	if status == domain.SubmissionStatusSubmitted {
+		now := s.now().UTC()
+		submittedAt = &now
+	}
+
+	saved, err := s.repo.UpsertTaskSubmission(ctx, domain.TaskSubmission{
+		TaskID:        taskID,
+		BatchID:       task.BatchID,
+		UserID:        userID,
+		Status:        status,
+		SubmissionURL: subURL,
+		DemoURL:       demoURL,
+		Notes:         notes,
+		Answers:       answers,
+		QAChecks:      checks,
+		SubmittedAt:   submittedAt,
+	})
+	if err != nil {
+		return dto.TaskSubmissionResponse{}, coreerrors.Wrap("SUBMISSION_SAVE_FAILED", "gagal menyimpan pengumpulan tugas", http.StatusInternalServerError, err)
+	}
+	return toTaskSubmissionResponse(saved), nil
+}
