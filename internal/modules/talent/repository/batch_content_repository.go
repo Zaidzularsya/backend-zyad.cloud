@@ -269,12 +269,29 @@ func (r *PostgresRepository) DeleteBatchTask(ctx context.Context, id string) err
 	return nil
 }
 
-// --- Batch Announcements ---
+// --- Batch Announcements & Social Forum ---
+
+func (r *PostgresRepository) FindUserDisplayName(ctx context.Context, userID string) (string, error) {
+	if userID == "" {
+		return "", nil
+	}
+	var name string
+	err := r.db.QueryRow(ctx, `SELECT COALESCE(NULLIF(BTRIM(name), ''), email, '') FROM users WHERE id = $1`, userID).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}
 
 func scanBatchAnnouncement(row pgx.Row) (domain.BatchAnnouncement, error) {
 	var a domain.BatchAnnouncement
+	var category string
+	var rawTags []byte
 	err := row.Scan(
-		&a.ID, &a.BatchID, &a.Title, &a.Body, &a.IsPinned, &a.IsPublished,
+		&a.ID, &a.BatchID, &category, &a.AuthorName, &a.AuthorRole, &a.IsMentor,
+		&a.Title, &a.Body, &a.CodeSnippet, &a.CodeLang, &rawTags,
+		&a.IsPinned, &a.IsPublished,
+		&a.LikesCount, &a.LikedByMe, &a.BookmarkedByMe,
 		&a.CreatedBy, &a.CreatedAt, &a.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -283,62 +300,187 @@ func scanBatchAnnouncement(row pgx.Row) (domain.BatchAnnouncement, error) {
 	if err != nil {
 		return domain.BatchAnnouncement{}, err
 	}
+	a.Category = domain.ForumPostCategory(category)
+	if len(rawTags) > 0 {
+		_ = json.Unmarshal(rawTags, &a.Tags)
+	}
+	if a.Tags == nil {
+		a.Tags = make([]string, 0)
+	}
+	a.Comments = make([]domain.BatchAnnouncementComment, 0)
 	return a, nil
 }
 
-func (r *PostgresRepository) ListBatchAnnouncements(ctx context.Context, batchID string, onlyPublished bool) ([]domain.BatchAnnouncement, error) {
-	q := `
-		SELECT id, batch_id, title, body, is_pinned, is_published, created_by, created_at, updated_at
-		FROM talent_batch_announcements
-		WHERE batch_id = $1`
-	if onlyPublished {
-		q += ` AND is_published = true`
+func scanBatchAnnouncementComment(row pgx.Row) (domain.BatchAnnouncementComment, error) {
+	var c domain.BatchAnnouncementComment
+	err := row.Scan(
+		&c.ID, &c.AnnouncementID, &c.BatchID, &c.UserID,
+		&c.AuthorName, &c.AuthorRole, &c.IsMentor, &c.Body,
+		&c.LikesCount, &c.LikedByMe,
+		&c.CreatedAt, &c.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.BatchAnnouncementComment{}, ErrNotFound
 	}
-	q += ` ORDER BY is_pinned DESC, created_at DESC`
+	if err != nil {
+		return domain.BatchAnnouncementComment{}, err
+	}
+	return c, nil
+}
 
-	rows, err := r.db.Query(ctx, q, batchID)
+func (r *PostgresRepository) ListBatchAnnouncements(ctx context.Context, batchID string, onlyPublished bool, viewerUserID string) ([]domain.BatchAnnouncement, error) {
+	q := `
+		SELECT a.id, a.batch_id, a.category, a.author_name, a.author_role, a.is_mentor,
+		       a.title, a.body, a.code_snippet, a.code_lang, a.tags,
+		       a.is_pinned, a.is_published,
+		       (SELECT COUNT(*)::int FROM talent_batch_announcement_likes l WHERE l.announcement_id = a.id) AS likes_count,
+		       CASE WHEN NULLIF($2, '') IS NULL THEN false
+		            ELSE EXISTS (SELECT 1 FROM talent_batch_announcement_likes l WHERE l.announcement_id = a.id AND l.user_id = $2::uuid)
+		       END AS liked_by_me,
+		       CASE WHEN NULLIF($2, '') IS NULL THEN false
+		            ELSE EXISTS (SELECT 1 FROM talent_batch_announcement_bookmarks b WHERE b.announcement_id = a.id AND b.user_id = $2::uuid)
+		       END AS bookmarked_by_me,
+		       a.created_by, a.created_at, a.updated_at
+		FROM talent_batch_announcements a
+		WHERE a.batch_id = $1`
+	if onlyPublished {
+		q += ` AND a.is_published = true`
+	}
+	q += ` ORDER BY a.is_pinned DESC, a.created_at DESC`
+
+	rows, err := r.db.Query(ctx, q, batchID, viewerUserID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	var items []domain.BatchAnnouncement
+	idxByID := make(map[string]int)
 	for rows.Next() {
 		a, err := scanBatchAnnouncement(rows)
 		if err != nil {
 			return nil, err
 		}
+		idxByID[a.ID] = len(items)
 		items = append(items, a)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+
+	const cq = `
+		SELECT c.id, c.announcement_id, c.batch_id, c.user_id,
+		       c.author_name, c.author_role, c.is_mentor, c.body,
+		       (SELECT COUNT(*)::int FROM talent_batch_comment_likes cl WHERE cl.comment_id = c.id) AS likes_count,
+		       CASE WHEN NULLIF($2, '') IS NULL THEN false
+		            ELSE EXISTS (SELECT 1 FROM talent_batch_comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = $2::uuid)
+		       END AS liked_by_me,
+		       c.created_at, c.updated_at
+		FROM talent_batch_announcement_comments c
+		WHERE c.batch_id = $1
+		ORDER BY c.created_at ASC`
+	cRows, err := r.db.Query(ctx, cq, batchID, viewerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer cRows.Close()
+
+	for cRows.Next() {
+		cm, err := scanBatchAnnouncementComment(cRows)
+		if err != nil {
+			return nil, err
+		}
+		if idx, ok := idxByID[cm.AnnouncementID]; ok {
+			items[idx].Comments = append(items[idx].Comments, cm)
+		}
+	}
+	return items, cRows.Err()
+}
+
+func (r *PostgresRepository) FindBatchAnnouncementByID(ctx context.Context, id, viewerUserID string) (domain.BatchAnnouncement, error) {
+	const q = `
+		SELECT a.id, a.batch_id, a.category, a.author_name, a.author_role, a.is_mentor,
+		       a.title, a.body, a.code_snippet, a.code_lang, a.tags,
+		       a.is_pinned, a.is_published,
+		       (SELECT COUNT(*)::int FROM talent_batch_announcement_likes l WHERE l.announcement_id = a.id) AS likes_count,
+		       CASE WHEN NULLIF($2, '') IS NULL THEN false
+		            ELSE EXISTS (SELECT 1 FROM talent_batch_announcement_likes l WHERE l.announcement_id = a.id AND l.user_id = $2::uuid)
+		       END AS liked_by_me,
+		       CASE WHEN NULLIF($2, '') IS NULL THEN false
+		            ELSE EXISTS (SELECT 1 FROM talent_batch_announcement_bookmarks b WHERE b.announcement_id = a.id AND b.user_id = $2::uuid)
+		       END AS bookmarked_by_me,
+		       a.created_by, a.created_at, a.updated_at
+		FROM talent_batch_announcements a
+		WHERE a.id = $1`
+	return scanBatchAnnouncement(r.db.QueryRow(ctx, q, id, viewerUserID))
 }
 
 func (r *PostgresRepository) CreateBatchAnnouncement(ctx context.Context, a domain.BatchAnnouncement) (domain.BatchAnnouncement, error) {
 	const q = `
-		INSERT INTO talent_batch_announcements (batch_id, title, body, is_pinned, is_published, created_by)
-		VALUES ($1, $2, $3, $4, $5, NULLIF($6, '')::uuid)
-		RETURNING id, batch_id, title, body, is_pinned, is_published, created_by, created_at, updated_at`
+		INSERT INTO talent_batch_announcements (
+			batch_id, category, author_name, author_role, is_mentor,
+			title, body, code_snippet, code_lang, tags,
+			is_pinned, is_published, created_by
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, NULLIF($13, '')::uuid)
+		RETURNING id, batch_id, category, author_name, author_role, is_mentor,
+		          title, body, code_snippet, code_lang, tags,
+		          is_pinned, is_published,
+		          0::int AS likes_count, false AS liked_by_me, false AS bookmarked_by_me,
+		          created_by, created_at, updated_at`
 	createdBy := ""
 	if a.CreatedBy != nil {
 		createdBy = *a.CreatedBy
 	}
+	tagsJSON, _ := json.Marshal(a.Tags)
+	if len(tagsJSON) == 0 || string(tagsJSON) == "null" {
+		tagsJSON = []byte("[]")
+	}
+	cat := string(a.Category)
+	if cat == "" {
+		cat = string(domain.ForumCategoryPengumuman)
+	}
 	return scanBatchAnnouncement(r.db.QueryRow(ctx, q,
-		a.BatchID, a.Title, a.Body, a.IsPinned, a.IsPublished, createdBy,
+		a.BatchID, cat, a.AuthorName, a.AuthorRole, a.IsMentor,
+		a.Title, a.Body, a.CodeSnippet, a.CodeLang, string(tagsJSON),
+		a.IsPinned, a.IsPublished, createdBy,
 	))
 }
 
 func (r *PostgresRepository) UpdateBatchAnnouncement(ctx context.Context, a domain.BatchAnnouncement) (domain.BatchAnnouncement, error) {
 	const q = `
 		UPDATE talent_batch_announcements
-		SET title = $2,
-		    body = $3,
-		    is_pinned = $4,
-		    is_published = $5,
+		SET category = $2,
+		    title = $3,
+		    body = $4,
+		    code_snippet = $5,
+		    code_lang = $6,
+		    tags = $7::jsonb,
+		    is_pinned = $8,
+		    is_published = $9,
 		    updated_at = now()
 		WHERE id = $1
-		RETURNING id, batch_id, title, body, is_pinned, is_published, created_by, created_at, updated_at`
+		RETURNING id, batch_id, category, author_name, author_role, is_mentor,
+		          title, body, code_snippet, code_lang, tags,
+		          is_pinned, is_published,
+		          (SELECT COUNT(*)::int FROM talent_batch_announcement_likes l WHERE l.announcement_id = talent_batch_announcements.id) AS likes_count,
+		          false AS liked_by_me,
+		          false AS bookmarked_by_me,
+		          created_by, created_at, updated_at`
+	tagsJSON, _ := json.Marshal(a.Tags)
+	if len(tagsJSON) == 0 || string(tagsJSON) == "null" {
+		tagsJSON = []byte("[]")
+	}
+	cat := string(a.Category)
+	if cat == "" {
+		cat = string(domain.ForumCategoryPengumuman)
+	}
 	return scanBatchAnnouncement(r.db.QueryRow(ctx, q,
-		a.ID, a.Title, a.Body, a.IsPinned, a.IsPublished,
+		a.ID, cat, a.Title, a.Body, a.CodeSnippet, a.CodeLang, string(tagsJSON),
+		a.IsPinned, a.IsPublished,
 	))
 }
 
@@ -351,6 +493,102 @@ func (r *PostgresRepository) DeleteBatchAnnouncement(ctx context.Context, id str
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (r *PostgresRepository) CreateBatchAnnouncementComment(ctx context.Context, c domain.BatchAnnouncementComment) (domain.BatchAnnouncementComment, error) {
+	const q = `
+		INSERT INTO talent_batch_announcement_comments (
+			announcement_id, batch_id, user_id, author_name, author_role, is_mentor, body
+		)
+		VALUES ($1, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7)
+		RETURNING id, announcement_id, batch_id, user_id,
+		          author_name, author_role, is_mentor, body,
+		          0::int AS likes_count, false AS liked_by_me,
+		          created_at, updated_at`
+	uid := ""
+	if c.UserID != nil {
+		uid = *c.UserID
+	}
+	return scanBatchAnnouncementComment(r.db.QueryRow(ctx, q,
+		c.AnnouncementID, c.BatchID, uid, c.AuthorName, c.AuthorRole, c.IsMentor, c.Body,
+	))
+}
+
+func (r *PostgresRepository) FindBatchAnnouncementCommentByID(ctx context.Context, id string) (domain.BatchAnnouncementComment, error) {
+	const q = `
+		SELECT id, announcement_id, batch_id, user_id,
+		       author_name, author_role, is_mentor, body,
+		       0::int AS likes_count, false AS liked_by_me,
+		       created_at, updated_at
+		FROM talent_batch_announcement_comments
+		WHERE id = $1`
+	return scanBatchAnnouncementComment(r.db.QueryRow(ctx, q, id))
+}
+
+func (r *PostgresRepository) DeleteBatchAnnouncementComment(ctx context.Context, id string) error {
+	cmd, err := r.db.Exec(ctx, `DELETE FROM talent_batch_announcement_comments WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *PostgresRepository) ToggleBatchAnnouncementLike(ctx context.Context, announcementID, userID string) (bool, int, error) {
+	cmd, err := r.db.Exec(ctx, `DELETE FROM talent_batch_announcement_likes WHERE announcement_id = $1 AND user_id = $2`, announcementID, userID)
+	if err != nil {
+		return false, 0, err
+	}
+	liked := false
+	if cmd.RowsAffected() == 0 {
+		_, err = r.db.Exec(ctx, `INSERT INTO talent_batch_announcement_likes (announcement_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, announcementID, userID)
+		if err != nil {
+			return false, 0, err
+		}
+		liked = true
+	}
+	var count int
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*)::int FROM talent_batch_announcement_likes WHERE announcement_id = $1`, announcementID).Scan(&count); err != nil {
+		return liked, 0, err
+	}
+	return liked, count, nil
+}
+
+func (r *PostgresRepository) ToggleBatchAnnouncementBookmark(ctx context.Context, announcementID, userID string) (bool, error) {
+	cmd, err := r.db.Exec(ctx, `DELETE FROM talent_batch_announcement_bookmarks WHERE announcement_id = $1 AND user_id = $2`, announcementID, userID)
+	if err != nil {
+		return false, err
+	}
+	if cmd.RowsAffected() == 0 {
+		_, err = r.db.Exec(ctx, `INSERT INTO talent_batch_announcement_bookmarks (announcement_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, announcementID, userID)
+		if err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (r *PostgresRepository) ToggleBatchCommentLike(ctx context.Context, commentID, userID string) (bool, int, error) {
+	cmd, err := r.db.Exec(ctx, `DELETE FROM talent_batch_comment_likes WHERE comment_id = $1 AND user_id = $2`, commentID, userID)
+	if err != nil {
+		return false, 0, err
+	}
+	liked := false
+	if cmd.RowsAffected() == 0 {
+		_, err = r.db.Exec(ctx, `INSERT INTO talent_batch_comment_likes (comment_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, commentID, userID)
+		if err != nil {
+			return false, 0, err
+		}
+		liked = true
+	}
+	var count int
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*)::int FROM talent_batch_comment_likes WHERE comment_id = $1`, commentID).Scan(&count); err != nil {
+		return liked, 0, err
+	}
+	return liked, count, nil
 }
 
 // --- Batch Schedules (Timeline & Gantt) ---

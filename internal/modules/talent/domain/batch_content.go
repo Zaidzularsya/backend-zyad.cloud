@@ -82,16 +82,67 @@ type BatchTask struct {
 	UpdatedAt     time.Time
 }
 
+type ForumPostCategory string
+
+const (
+	ForumCategoryPengumuman ForumPostCategory = "pengumuman"
+	ForumCategoryDiskusi    ForumPostCategory = "diskusi"
+	ForumCategoryTanyaQA    ForumPostCategory = "tanya_qa"
+	ForumCategoryShowcase   ForumPostCategory = "showcase"
+)
+
+func (c ForumPostCategory) Valid() bool {
+	switch c {
+	case ForumCategoryPengumuman, ForumCategoryDiskusi, ForumCategoryTanyaQA, ForumCategoryShowcase:
+		return true
+	}
+	return false
+}
+
+func (c ForumPostCategory) ValidForTalent() bool {
+	switch c {
+	case ForumCategoryDiskusi, ForumCategoryTanyaQA, ForumCategoryShowcase:
+		return true
+	}
+	return false
+}
+
+type BatchAnnouncementComment struct {
+	ID             string
+	AnnouncementID string
+	BatchID        string
+	UserID         *string
+	AuthorName     string
+	AuthorRole     string
+	IsMentor       bool
+	Body           string
+	LikesCount     int
+	LikedByMe      bool
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type BatchAnnouncement struct {
-	ID          string
-	BatchID     string
-	Title       string
-	Body        string
-	IsPinned    bool
-	IsPublished bool
-	CreatedBy   *string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID             string
+	BatchID        string
+	Category       ForumPostCategory
+	AuthorName     string
+	AuthorRole     string
+	IsMentor       bool
+	Title          string
+	Body           string
+	CodeSnippet    string
+	CodeLang       string
+	Tags           []string
+	IsPinned       bool
+	IsPublished    bool
+	LikesCount     int
+	LikedByMe      bool
+	BookmarkedByMe bool
+	Comments       []BatchAnnouncementComment
+	CreatedBy      *string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type BatchSchedulePhaseKind string
