@@ -58,10 +58,18 @@ type Repository interface {
 	UpdateBatchTask(ctx context.Context, t domain.BatchTask) (domain.BatchTask, error)
 	DeleteBatchTask(ctx context.Context, id string) error
 
-	ListBatchAnnouncements(ctx context.Context, batchID string, onlyPublished bool) ([]domain.BatchAnnouncement, error)
+	FindUserDisplayName(ctx context.Context, userID string) (string, error)
+	ListBatchAnnouncements(ctx context.Context, batchID string, onlyPublished bool, viewerUserID string) ([]domain.BatchAnnouncement, error)
+	FindBatchAnnouncementByID(ctx context.Context, id, viewerUserID string) (domain.BatchAnnouncement, error)
 	CreateBatchAnnouncement(ctx context.Context, a domain.BatchAnnouncement) (domain.BatchAnnouncement, error)
 	UpdateBatchAnnouncement(ctx context.Context, a domain.BatchAnnouncement) (domain.BatchAnnouncement, error)
 	DeleteBatchAnnouncement(ctx context.Context, id string) error
+	CreateBatchAnnouncementComment(ctx context.Context, c domain.BatchAnnouncementComment) (domain.BatchAnnouncementComment, error)
+	FindBatchAnnouncementCommentByID(ctx context.Context, id string) (domain.BatchAnnouncementComment, error)
+	DeleteBatchAnnouncementComment(ctx context.Context, id string) error
+	ToggleBatchAnnouncementLike(ctx context.Context, announcementID, userID string) (bool, int, error)
+	ToggleBatchAnnouncementBookmark(ctx context.Context, announcementID, userID string) (bool, error)
+	ToggleBatchCommentLike(ctx context.Context, commentID, userID string) (bool, int, error)
 
 	ListBatchSchedules(ctx context.Context, batchID string, onlyPublished bool) ([]domain.BatchSchedule, error)
 	FindBatchScheduleByID(ctx context.Context, id string) (domain.BatchSchedule, error)

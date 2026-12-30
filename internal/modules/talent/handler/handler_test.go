@@ -73,13 +73,34 @@ func (s *stubService) GetMyBatchContent(_ context.Context, _, _ string) (dto.Bat
 func (s *stubService) UpsertMyTaskSubmission(_ context.Context, _, _ string, _ dto.UpsertMyTaskSubmissionRequest) (dto.TaskSubmissionResponse, error) {
 	return dto.TaskSubmissionResponse{}, nil
 }
+func (s *stubService) CreateMyForumPost(_ context.Context, _, _ string, _ dto.CreateTalentForumPostRequest) (dto.BatchAnnouncementResponse, error) {
+	return dto.BatchAnnouncementResponse{}, nil
+}
+func (s *stubService) DeleteMyForumPost(_ context.Context, _, _ string) error {
+	return nil
+}
+func (s *stubService) CreateForumComment(_ context.Context, _, _ string, _ bool, _ dto.CreateForumCommentRequest) (dto.BatchAnnouncementCommentResponse, error) {
+	return dto.BatchAnnouncementCommentResponse{}, nil
+}
+func (s *stubService) DeleteForumComment(_ context.Context, _, _ string, _ bool) error {
+	return nil
+}
+func (s *stubService) ToggleAnnouncementLike(_ context.Context, _, _ string, _ bool) (dto.ForumToggleResponse, error) {
+	return dto.ForumToggleResponse{}, nil
+}
+func (s *stubService) ToggleAnnouncementBookmark(_ context.Context, _, _ string, _ bool) (dto.ForumToggleResponse, error) {
+	return dto.ForumToggleResponse{}, nil
+}
+func (s *stubService) ToggleCommentLike(_ context.Context, _, _ string) (dto.ForumToggleResponse, error) {
+	return dto.ForumToggleResponse{}, nil
+}
 func (s *stubService) OpenMaterialPDF(_ context.Context, _ string, _ bool) (io.ReadCloser, string, string, error) {
 	return io.NopCloser(strings.NewReader("")), "application/pdf", "materi.pdf", nil
 }
 func (s *stubService) OpenMaterialThumbnail(_ context.Context, _ string, _ bool) (io.ReadCloser, string, error) {
 	return io.NopCloser(strings.NewReader("")), "image/png", nil
 }
-func (s *stubService) GetAdminBatchControl(_ context.Context, _ string) (dto.AdminBatchControlResponse, error) {
+func (s *stubService) GetAdminBatchControl(_ context.Context, _, _ string) (dto.AdminBatchControlResponse, error) {
 	return dto.AdminBatchControlResponse{}, nil
 }
 func (s *stubService) CreateBatchMaterial(_ context.Context, _, _ string, _ service.UpsertBatchMaterialInput) (dto.BatchMaterialResponse, error) {

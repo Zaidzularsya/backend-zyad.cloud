@@ -44,15 +44,42 @@ type BatchTaskResponse struct {
 	UpdatedAt     time.Time                      `json:"updated_at"`
 }
 
+type BatchAnnouncementCommentResponse struct {
+	ID             string    `json:"id"`
+	AnnouncementID string    `json:"announcement_id"`
+	BatchID        string    `json:"batch_id"`
+	UserID         *string   `json:"user_id,omitempty"`
+	AuthorName     string    `json:"author_name"`
+	AuthorRole     string    `json:"author_role"`
+	IsMentor       bool      `json:"is_mentor"`
+	Body           string    `json:"body"`
+	LikesCount     int       `json:"likes_count"`
+	LikedByMe      bool      `json:"liked_by_me"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
 type BatchAnnouncementResponse struct {
-	ID          string    `json:"id"`
-	BatchID     string    `json:"batch_id"`
-	Title       string    `json:"title"`
-	Body        string    `json:"body"`
-	IsPinned    bool      `json:"is_pinned"`
-	IsPublished bool      `json:"is_published"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID             string                             `json:"id"`
+	BatchID        string                             `json:"batch_id"`
+	Category       string                             `json:"category"`
+	AuthorName     string                             `json:"author_name"`
+	AuthorRole     string                             `json:"author_role"`
+	IsMentor       bool                               `json:"is_mentor"`
+	Title          string                             `json:"title"`
+	Body           string                             `json:"body"`
+	CodeSnippet    string                             `json:"code_snippet"`
+	CodeLang       string                             `json:"code_lang"`
+	Tags           []string                           `json:"tags"`
+	IsPinned       bool                               `json:"is_pinned"`
+	IsPublished    bool                               `json:"is_published"`
+	LikesCount     int                                `json:"likes_count"`
+	LikedByMe      bool                               `json:"liked_by_me"`
+	BookmarkedByMe bool                               `json:"bookmarked_by_me"`
+	Comments       []BatchAnnouncementCommentResponse `json:"comments"`
+	CreatedBy      *string                            `json:"created_by,omitempty"`
+	CreatedAt      time.Time                          `json:"created_at"`
+	UpdatedAt      time.Time                          `json:"updated_at"`
 }
 
 type BatchContentBundleResponse struct {
@@ -88,10 +115,32 @@ type UpsertBatchTaskRequest struct {
 }
 
 type UpsertBatchAnnouncementRequest struct {
-	Title       string `json:"title" binding:"required,max=200"`
-	Body        string `json:"body" binding:"required,max=5000"`
-	IsPinned    bool   `json:"is_pinned"`
-	IsPublished *bool  `json:"is_published"`
+	Category    string   `json:"category"`
+	Title       string   `json:"title" binding:"max=200"`
+	Body        string   `json:"body" binding:"required,max=5000"`
+	CodeSnippet string   `json:"code_snippet" binding:"max=6000"`
+	CodeLang    string   `json:"code_lang" binding:"max=40"`
+	Tags        []string `json:"tags"`
+	IsPinned    bool     `json:"is_pinned"`
+	IsPublished *bool    `json:"is_published"`
+}
+
+type CreateTalentForumPostRequest struct {
+	Category    string   `json:"category" binding:"required"`
+	Title       string   `json:"title" binding:"max=200"`
+	Body        string   `json:"body" binding:"required,max=5000"`
+	CodeSnippet string   `json:"code_snippet" binding:"max=6000"`
+	CodeLang    string   `json:"code_lang" binding:"max=40"`
+	Tags        []string `json:"tags"`
+}
+
+type CreateForumCommentRequest struct {
+	Body string `json:"body" binding:"required,max=2000"`
+}
+
+type ForumToggleResponse struct {
+	Active bool `json:"active"`
+	Count  int  `json:"count,omitempty"`
 }
 
 type BatchScheduleResponse struct {

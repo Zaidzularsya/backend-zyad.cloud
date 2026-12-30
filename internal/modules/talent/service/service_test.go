@@ -19,6 +19,8 @@ type fakeRepo struct {
 	schedules      []domain.BatchSchedule
 	tasksByID      map[string]domain.BatchTask
 	submissions    map[string]domain.TaskSubmission
+	announcements  map[string]domain.BatchAnnouncement
+	comments       map[string]domain.BatchAnnouncementComment
 	appsByUser     map[string]domain.Application
 	appsByID       map[string]domain.Application
 	exportedAudits []domain.AuditContext
@@ -145,18 +147,98 @@ func (f *fakeRepo) UpdateBatchTask(_ context.Context, t domain.BatchTask) (domai
 func (f *fakeRepo) DeleteBatchTask(_ context.Context, _ string) error {
 	return nil
 }
-func (f *fakeRepo) ListBatchAnnouncements(_ context.Context, _ string, _ bool) ([]domain.BatchAnnouncement, error) {
-	return nil, nil
+func (f *fakeRepo) FindUserDisplayName(_ context.Context, userID string) (string, error) {
+	if userID == "admin-1" {
+		return "Yulianto Pratama", nil
+	}
+	return "", nil
+}
+func (f *fakeRepo) ListBatchAnnouncements(_ context.Context, batchID string, onlyPublished bool, _ string) ([]domain.BatchAnnouncement, error) {
+	var out []domain.BatchAnnouncement
+	for _, a := range f.announcements {
+		if a.BatchID != batchID {
+			continue
+		}
+		if onlyPublished && !a.IsPublished {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+func (f *fakeRepo) FindBatchAnnouncementByID(_ context.Context, id, _ string) (domain.BatchAnnouncement, error) {
+	if f.announcements != nil {
+		if a, ok := f.announcements[id]; ok {
+			return a, nil
+		}
+	}
+	return domain.BatchAnnouncement{}, repository.ErrNotFound
 }
 func (f *fakeRepo) CreateBatchAnnouncement(_ context.Context, a domain.BatchAnnouncement) (domain.BatchAnnouncement, error) {
-	a.ID = "ann-1"
+	if f.announcements == nil {
+		f.announcements = make(map[string]domain.BatchAnnouncement)
+	}
+	if a.ID == "" {
+		a.ID = "ann-" + string(a.Category)
+	}
+	f.announcements[a.ID] = a
 	return a, nil
 }
 func (f *fakeRepo) UpdateBatchAnnouncement(_ context.Context, a domain.BatchAnnouncement) (domain.BatchAnnouncement, error) {
-	return a, nil
+	if f.announcements == nil {
+		return domain.BatchAnnouncement{}, repository.ErrNotFound
+	}
+	cur, ok := f.announcements[a.ID]
+	if !ok {
+		return domain.BatchAnnouncement{}, repository.ErrNotFound
+	}
+	cur.Category = a.Category
+	cur.Title = a.Title
+	cur.Body = a.Body
+	cur.CodeSnippet = a.CodeSnippet
+	cur.CodeLang = a.CodeLang
+	cur.Tags = a.Tags
+	cur.IsPinned = a.IsPinned
+	cur.IsPublished = a.IsPublished
+	f.announcements[a.ID] = cur
+	return cur, nil
 }
-func (f *fakeRepo) DeleteBatchAnnouncement(_ context.Context, _ string) error {
+func (f *fakeRepo) DeleteBatchAnnouncement(_ context.Context, id string) error {
+	if f.announcements != nil {
+		delete(f.announcements, id)
+	}
 	return nil
+}
+func (f *fakeRepo) CreateBatchAnnouncementComment(_ context.Context, c domain.BatchAnnouncementComment) (domain.BatchAnnouncementComment, error) {
+	if f.comments == nil {
+		f.comments = make(map[string]domain.BatchAnnouncementComment)
+	}
+	c.ID = "cmt-1"
+	f.comments[c.ID] = c
+	return c, nil
+}
+func (f *fakeRepo) FindBatchAnnouncementCommentByID(_ context.Context, id string) (domain.BatchAnnouncementComment, error) {
+	if f.comments != nil {
+		if c, ok := f.comments[id]; ok {
+			return c, nil
+		}
+	}
+	return domain.BatchAnnouncementComment{}, repository.ErrNotFound
+}
+func (f *fakeRepo) DeleteBatchAnnouncementComment(_ context.Context, id string) error {
+	if f.comments != nil {
+		delete(f.comments, id)
+	}
+	return nil
+}
+func (f *fakeRepo) ToggleBatchAnnouncementLike(_ context.Context, _, _ string) (bool, int, error) {
+	return true, 1, nil
+}
+func (f *fakeRepo) ToggleBatchAnnouncementBookmark(_ context.Context, _, _ string) (bool, error) {
+	return true, nil
+}
+func (f *fakeRepo) ToggleBatchCommentLike(_ context.Context, _, _ string) (bool, int, error) {
+	return true, 1, nil
 }
 func (f *fakeRepo) ListBatchSchedules(_ context.Context, batchID string, onlyPublished bool) ([]domain.BatchSchedule, error) {
 	var out []domain.BatchSchedule
@@ -666,5 +748,68 @@ func TestUpsertMyTaskSubmissionDraftAndSubmit(t *testing.T) {
 	}
 	if sub.Status != "submitted" || sub.SubmittedAt == nil {
 		t.Fatalf("expected submitted status with timestamp, got %+v", sub)
+	}
+}
+
+func TestUnifiedForumAdminAndTalentWorkflow(t *testing.T) {
+	repo := newFakeRepo()
+	repo.appsByUser["talent-1:batch-1"] = domain.Application{
+		ID:           "app-1",
+		BatchID:      "batch-1",
+		UserID:       "talent-1",
+		FullName:     "Nadia Kusuma",
+		RoleInterest: domain.RoleSolutionEngineer,
+		Status:       domain.StatusRegistered,
+	}
+	svc := New(repo, nil, "https://talent.zyad.online")
+
+	// 1. Super Admin posts pinned announcement with tags & code snippet
+	ann, err := svc.CreateBatchAnnouncement(context.Background(), "batch-1", "admin-1", dto.UpsertBatchAnnouncementRequest{
+		Category:    "pengumuman",
+		Title:       "Kickoff Minggu 1 & Panduan SQL",
+		Body:        "Pastikan seluruh peserta menyelesaikan Modul 1 sebelum sesi live.",
+		CodeSnippet: "SELECT * FROM talent_batches;",
+		CodeLang:    "sql",
+		Tags:        []string{"#Pengumuman", "wajib-baca", "sql"},
+		IsPinned:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBatchAnnouncement failed: %v", err)
+	}
+	if !ann.IsMentor || ann.AuthorName != "Yulianto Pratama" || len(ann.Tags) != 3 {
+		t.Fatalf("unexpected announcement metadata: %+v", ann)
+	}
+
+	// 2. Talent cannot post as 'pengumuman'
+	if _, err := svc.CreateMyForumPost(context.Background(), "talent-1", "batch-1", dto.CreateTalentForumPostRequest{
+		Category: "pengumuman",
+		Body:     "Mencoba posting sebagai pengumuman resmi",
+	}); err == nil {
+		t.Fatal("expected talent post with category=pengumuman to be rejected")
+	}
+
+	// 3. Talent posts a valid 'tanya_qa' discussion
+	post, err := svc.CreateMyForumPost(context.Background(), "talent-1", "batch-1", dto.CreateTalentForumPostRequest{
+		Category: "tanya_qa",
+		Title:    "Edge case SLA 4 jam",
+		Body:     "Apakah perhitungan SLA berhenti di luar jam kerja operasional?",
+		Tags:     []string{"qa-checklist"},
+	})
+	if err != nil {
+		t.Fatalf("CreateMyForumPost failed: %v", err)
+	}
+	if post.IsMentor || post.AuthorName != "Nadia Kusuma" || post.AuthorRole != "Solution Engineer (SA & Builder)" {
+		t.Fatalf("unexpected talent post author: %+v", post)
+	}
+
+	// 4. Super Admin replies as verified Mentor to talent's post
+	cmt, err := svc.CreateForumComment(context.Background(), "admin-1", post.ID, true, dto.CreateForumCommentRequest{
+		Body: "Ya, pisahkan skenario jam operasional dan akhir pekan.",
+	})
+	if err != nil {
+		t.Fatalf("CreateForumComment mentor failed: %v", err)
+	}
+	if !cmt.IsMentor || cmt.AuthorName != "Yulianto Pratama" {
+		t.Fatalf("unexpected mentor reply metadata: %+v", cmt)
 	}
 }

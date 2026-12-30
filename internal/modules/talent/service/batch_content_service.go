@@ -94,17 +94,89 @@ func toTaskResponse(t domain.BatchTask) dto.BatchTaskResponse {
 	}
 }
 
-func toAnnouncementResponse(a domain.BatchAnnouncement) dto.BatchAnnouncementResponse {
-	return dto.BatchAnnouncementResponse{
-		ID:          a.ID,
-		BatchID:     a.BatchID,
-		Title:       a.Title,
-		Body:        a.Body,
-		IsPinned:    a.IsPinned,
-		IsPublished: a.IsPublished,
-		CreatedAt:   a.CreatedAt,
-		UpdatedAt:   a.UpdatedAt,
+func toAnnouncementCommentResponse(c domain.BatchAnnouncementComment) dto.BatchAnnouncementCommentResponse {
+	return dto.BatchAnnouncementCommentResponse{
+		ID:             c.ID,
+		AnnouncementID: c.AnnouncementID,
+		BatchID:        c.BatchID,
+		UserID:         c.UserID,
+		AuthorName:     c.AuthorName,
+		AuthorRole:     c.AuthorRole,
+		IsMentor:       c.IsMentor,
+		Body:           c.Body,
+		LikesCount:     c.LikesCount,
+		LikedByMe:      c.LikedByMe,
+		CreatedAt:      c.CreatedAt,
+		UpdatedAt:      c.UpdatedAt,
 	}
+}
+
+func toAnnouncementResponse(a domain.BatchAnnouncement) dto.BatchAnnouncementResponse {
+	tags := a.Tags
+	if tags == nil {
+		tags = make([]string, 0)
+	}
+	cat := string(a.Category)
+	if cat == "" {
+		cat = string(domain.ForumCategoryPengumuman)
+	}
+	authorName := strings.TrimSpace(a.AuthorName)
+	if authorName == "" {
+		authorName = "Tim Mentor Zyad Talent"
+	}
+	authorRole := strings.TrimSpace(a.AuthorRole)
+	if authorRole == "" && a.IsMentor {
+		authorRole = "Super Admin & Mentor"
+	}
+	comments := make([]dto.BatchAnnouncementCommentResponse, 0, len(a.Comments))
+	for _, cm := range a.Comments {
+		comments = append(comments, toAnnouncementCommentResponse(cm))
+	}
+	return dto.BatchAnnouncementResponse{
+		ID:             a.ID,
+		BatchID:        a.BatchID,
+		Category:       cat,
+		AuthorName:     authorName,
+		AuthorRole:     authorRole,
+		IsMentor:       a.IsMentor,
+		Title:          a.Title,
+		Body:           a.Body,
+		CodeSnippet:    a.CodeSnippet,
+		CodeLang:       a.CodeLang,
+		Tags:           tags,
+		IsPinned:       a.IsPinned,
+		IsPublished:    a.IsPublished,
+		LikesCount:     a.LikesCount,
+		LikedByMe:      a.LikedByMe,
+		BookmarkedByMe: a.BookmarkedByMe,
+		Comments:       comments,
+		CreatedBy:      a.CreatedBy,
+		CreatedAt:      a.CreatedAt,
+		UpdatedAt:      a.UpdatedAt,
+	}
+}
+
+func normalizeForumTags(raw []string, fallback string) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		t := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(item, "#")))
+		if len(t) < 2 || len(t) > 40 {
+			continue
+		}
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	if len(out) == 0 && fallback != "" {
+		out = append(out, fallback)
+	}
+	return out
 }
 
 func toScheduleResponse(sc domain.BatchSchedule) dto.BatchScheduleResponse {
@@ -170,7 +242,7 @@ func randomHex16() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (s *Service) GetAdminBatchControl(ctx context.Context, batchID string) (dto.AdminBatchControlResponse, error) {
+func (s *Service) GetAdminBatchControl(ctx context.Context, actorUserID, batchID string) (dto.AdminBatchControlResponse, error) {
 	batches, err := s.repo.ListBatches(ctx)
 	if err != nil {
 		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
@@ -194,7 +266,7 @@ func (s *Service) GetAdminBatchControl(ctx context.Context, batchID string) (dto
 	if err != nil {
 		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_TASKS_FAILED", "gagal memuat tugas batch", http.StatusInternalServerError, err)
 	}
-	announcements, err := s.repo.ListBatchAnnouncements(ctx, batchID, false)
+	announcements, err := s.repo.ListBatchAnnouncements(ctx, batchID, false, actorUserID)
 	if err != nil {
 		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_ANNOUNCEMENTS_FAILED", "gagal memuat pengumuman batch", http.StatusInternalServerError, err)
 	}
@@ -251,7 +323,7 @@ func (s *Service) GetMyBatchContent(ctx context.Context, userID, batchID string)
 	if err != nil {
 		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_TASKS_FAILED", "gagal memuat tugas", http.StatusInternalServerError, err)
 	}
-	announcements, err := s.repo.ListBatchAnnouncements(ctx, batchID, true)
+	announcements, err := s.repo.ListBatchAnnouncements(ctx, batchID, true, userID)
 	if err != nil {
 		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_ANNOUNCEMENTS_FAILED", "gagal memuat pengumuman", http.StatusInternalServerError, err)
 	}
@@ -636,13 +708,50 @@ func (s *Service) DeleteBatchTask(ctx context.Context, taskID string) error {
 	return nil
 }
 
-// --- Batch Announcements ---
+// --- Batch Announcements & Unified Social Feed ---
+
+func (s *Service) resolveActorAuthor(ctx context.Context, userID, batchID string, asMentor bool) (name string, role string) {
+	if asMentor {
+		if n, err := s.repo.FindUserDisplayName(ctx, userID); err == nil && strings.TrimSpace(n) != "" {
+			return strings.TrimSpace(n), "Super Admin & Mentor"
+		}
+		return "Tim Mentor Zyad Talent", "Super Admin & Mentor"
+	}
+	if app, err := s.repo.FindApplicationByUserAndBatch(ctx, userID, batchID); err == nil {
+		r := "Solution Engineer (SA & Builder)"
+		if app.RoleInterest == domain.RoleQA {
+			r = "QA (Quality Assurance)"
+		}
+		if strings.TrimSpace(app.FullName) != "" {
+			return strings.TrimSpace(app.FullName), r
+		}
+	}
+	if n, err := s.repo.FindUserDisplayName(ctx, userID); err == nil && strings.TrimSpace(n) != "" {
+		return strings.TrimSpace(n), "Peserta Bootcamp"
+	}
+	return "Peserta Bootcamp", "Peserta Bootcamp"
+}
 
 func (s *Service) CreateBatchAnnouncement(ctx context.Context, batchID, actorUserID string, req dto.UpsertBatchAnnouncementRequest) (dto.BatchAnnouncementResponse, error) {
 	if _, err := s.repo.FindBatchByID(ctx, batchID); errors.Is(err, repository.ErrNotFound) {
 		return dto.BatchAnnouncementResponse{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
 	} else if err != nil {
 		return dto.BatchAnnouncementResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+	cat := domain.ForumPostCategory(strings.TrimSpace(req.Category))
+	if cat == "" {
+		cat = domain.ForumCategoryPengumuman
+	}
+	if !cat.Valid() {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "kategori kiriman tidak valid", http.StatusUnprocessableEntity)
+	}
+	body := strings.TrimSpace(req.Body)
+	if body == "" {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "isi kiriman wajib diisi", http.StatusUnprocessableEntity)
+	}
+	title := strings.TrimSpace(req.Title)
+	if cat == domain.ForumCategoryPengumuman && title == "" {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "judul pengumuman wajib diisi", http.StatusUnprocessableEntity)
 	}
 	isPub := true
 	if req.IsPublished != nil {
@@ -652,10 +761,19 @@ func (s *Service) CreateBatchAnnouncement(ctx context.Context, batchID, actorUse
 	if actor := strings.TrimSpace(actorUserID); actor != "" {
 		createdBy = &actor
 	}
+	authorName, authorRole := s.resolveActorAuthor(ctx, actorUserID, batchID, true)
+	fallbackTag := strings.ReplaceAll(string(cat), "_", "-")
 	saved, err := s.repo.CreateBatchAnnouncement(ctx, domain.BatchAnnouncement{
 		BatchID:     batchID,
-		Title:       strings.TrimSpace(req.Title),
-		Body:        strings.TrimSpace(req.Body),
+		Category:    cat,
+		AuthorName:  authorName,
+		AuthorRole:  authorRole,
+		IsMentor:    true,
+		Title:       title,
+		Body:        body,
+		CodeSnippet: strings.TrimSpace(req.CodeSnippet),
+		CodeLang:    strings.TrimSpace(req.CodeLang),
+		Tags:        normalizeForumTags(req.Tags, fallbackTag),
 		IsPinned:    req.IsPinned,
 		IsPublished: isPub,
 		CreatedBy:   createdBy,
@@ -667,14 +785,47 @@ func (s *Service) CreateBatchAnnouncement(ctx context.Context, batchID, actorUse
 }
 
 func (s *Service) UpdateBatchAnnouncement(ctx context.Context, id string, req dto.UpsertBatchAnnouncementRequest) (dto.BatchAnnouncementResponse, error) {
-	isPub := true
+	current, err := s.repo.FindBatchAnnouncementByID(ctx, id, "")
+	if errors.Is(err, repository.ErrNotFound) {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("NOT_FOUND", "pengumuman tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.BatchAnnouncementResponse{}, coreerrors.Wrap("ANNOUNCEMENT_LOOKUP_FAILED", "gagal memuat pengumuman", http.StatusInternalServerError, err)
+	}
+	cat := domain.ForumPostCategory(strings.TrimSpace(req.Category))
+	if cat == "" {
+		cat = current.Category
+		if cat == "" {
+			cat = domain.ForumCategoryPengumuman
+		}
+	}
+	if !cat.Valid() {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "kategori kiriman tidak valid", http.StatusUnprocessableEntity)
+	}
+	body := strings.TrimSpace(req.Body)
+	if body == "" {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "isi kiriman wajib diisi", http.StatusUnprocessableEntity)
+	}
+	title := strings.TrimSpace(req.Title)
+	if cat == domain.ForumCategoryPengumuman && title == "" {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "judul pengumuman wajib diisi", http.StatusUnprocessableEntity)
+	}
+	isPub := current.IsPublished
 	if req.IsPublished != nil {
 		isPub = *req.IsPublished
 	}
+	tags := current.Tags
+	if req.Tags != nil {
+		tags = normalizeForumTags(req.Tags, strings.ReplaceAll(string(cat), "_", "-"))
+	}
 	saved, err := s.repo.UpdateBatchAnnouncement(ctx, domain.BatchAnnouncement{
 		ID:          id,
-		Title:       strings.TrimSpace(req.Title),
-		Body:        strings.TrimSpace(req.Body),
+		Category:    cat,
+		Title:       title,
+		Body:        body,
+		CodeSnippet: strings.TrimSpace(req.CodeSnippet),
+		CodeLang:    strings.TrimSpace(req.CodeLang),
+		Tags:        tags,
 		IsPinned:    req.IsPinned,
 		IsPublished: isPub,
 	})
@@ -696,6 +847,173 @@ func (s *Service) DeleteBatchAnnouncement(ctx context.Context, id string) error 
 		return coreerrors.Wrap("ANNOUNCEMENT_DELETE_FAILED", "gagal menghapus pengumuman", http.StatusInternalServerError, err)
 	}
 	return nil
+}
+
+func (s *Service) ensureTalentBatchWritable(ctx context.Context, userID, batchID string) (domain.Application, error) {
+	batch, err := s.repo.FindBatchByID(ctx, batchID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return domain.Application{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return domain.Application{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+	}
+	if batch.Status == domain.BatchStatusClosed || batch.Status == domain.BatchStatusArchived {
+		return domain.Application{}, coreerrors.New("TALENT_BATCH_CLOSED", "batch ini dalam mode arsip baca-saja", http.StatusConflict)
+	}
+	app, appErr := s.repo.FindApplicationByUserAndBatch(ctx, userID, batchID)
+	if errors.Is(appErr, repository.ErrNotFound) {
+		return domain.Application{}, coreerrors.New("FORBIDDEN", "daftar pada batch ini terlebih dahulu untuk berinteraksi di forum", http.StatusForbidden)
+	}
+	if appErr != nil {
+		return domain.Application{}, coreerrors.Wrap("TALENT_APP_LOOKUP_FAILED", "gagal memeriksa keanggotaan batch", http.StatusInternalServerError, appErr)
+	}
+	if app.Status == domain.StatusRejected {
+		return domain.Application{}, coreerrors.New("FORBIDDEN", "periode batch ini berstatus arsip baca-saja pada akun Anda", http.StatusForbidden)
+	}
+	return app, nil
+}
+
+func (s *Service) CreateMyForumPost(ctx context.Context, userID, batchID string, req dto.CreateTalentForumPostRequest) (dto.BatchAnnouncementResponse, error) {
+	if _, err := s.ensureTalentBatchWritable(ctx, userID, batchID); err != nil {
+		return dto.BatchAnnouncementResponse{}, err
+	}
+	cat := domain.ForumPostCategory(strings.TrimSpace(req.Category))
+	if !cat.ValidForTalent() {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "kategori peserta harus diskusi, tanya_qa, atau showcase", http.StatusUnprocessableEntity)
+	}
+	body := strings.TrimSpace(req.Body)
+	if len(body) < 10 {
+		return dto.BatchAnnouncementResponse{}, coreerrors.New("VALIDATION_ERROR", "tuliskan isi diskusi minimal 10 karakter", http.StatusUnprocessableEntity)
+	}
+	authorName, authorRole := s.resolveActorAuthor(ctx, userID, batchID, false)
+	uid := userID
+	saved, err := s.repo.CreateBatchAnnouncement(ctx, domain.BatchAnnouncement{
+		BatchID:     batchID,
+		Category:    cat,
+		AuthorName:  authorName,
+		AuthorRole:  authorRole,
+		IsMentor:    false,
+		Title:       strings.TrimSpace(req.Title),
+		Body:        body,
+		CodeSnippet: strings.TrimSpace(req.CodeSnippet),
+		CodeLang:    strings.TrimSpace(req.CodeLang),
+		Tags:        normalizeForumTags(req.Tags, strings.ReplaceAll(string(cat), "_", "-")),
+		IsPinned:    false,
+		IsPublished: true,
+		CreatedBy:   &uid,
+	})
+	if err != nil {
+		return dto.BatchAnnouncementResponse{}, coreerrors.Wrap("FORUM_POST_CREATE_FAILED", "gagal mempublikasikan kiriman", http.StatusInternalServerError, err)
+	}
+	return toAnnouncementResponse(saved), nil
+}
+
+func (s *Service) DeleteMyForumPost(ctx context.Context, userID, postID string) error {
+	post, err := s.repo.FindBatchAnnouncementByID(ctx, postID, userID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return coreerrors.New("NOT_FOUND", "kiriman tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return coreerrors.Wrap("FORUM_POST_LOOKUP_FAILED", "gagal memuat kiriman", http.StatusInternalServerError, err)
+	}
+	if post.CreatedBy == nil || *post.CreatedBy != userID || post.IsMentor {
+		return coreerrors.New("FORBIDDEN", "Anda hanya dapat menghapus kiriman milik sendiri", http.StatusForbidden)
+	}
+	return s.repo.DeleteBatchAnnouncement(ctx, postID)
+}
+
+func (s *Service) CreateForumComment(ctx context.Context, actorUserID, announcementID string, asMentor bool, req dto.CreateForumCommentRequest) (dto.BatchAnnouncementCommentResponse, error) {
+	post, err := s.repo.FindBatchAnnouncementByID(ctx, announcementID, actorUserID)
+	if errors.Is(err, repository.ErrNotFound) || (!asMentor && !post.IsPublished) {
+		return dto.BatchAnnouncementCommentResponse{}, coreerrors.New("NOT_FOUND", "kiriman tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.BatchAnnouncementCommentResponse{}, coreerrors.Wrap("FORUM_POST_LOOKUP_FAILED", "gagal memuat kiriman", http.StatusInternalServerError, err)
+	}
+	if !asMentor {
+		if _, err := s.ensureTalentBatchWritable(ctx, actorUserID, post.BatchID); err != nil {
+			return dto.BatchAnnouncementCommentResponse{}, err
+		}
+	}
+	body := strings.TrimSpace(req.Body)
+	if body == "" {
+		return dto.BatchAnnouncementCommentResponse{}, coreerrors.New("VALIDATION_ERROR", "isi komentar wajib diisi", http.StatusUnprocessableEntity)
+	}
+	authorName, authorRole := s.resolveActorAuthor(ctx, actorUserID, post.BatchID, asMentor)
+	var uid *string
+	if actor := strings.TrimSpace(actorUserID); actor != "" {
+		uid = &actor
+	}
+	saved, err := s.repo.CreateBatchAnnouncementComment(ctx, domain.BatchAnnouncementComment{
+		AnnouncementID: post.ID,
+		BatchID:        post.BatchID,
+		UserID:         uid,
+		AuthorName:     authorName,
+		AuthorRole:     authorRole,
+		IsMentor:       asMentor,
+		Body:           body,
+	})
+	if err != nil {
+		return dto.BatchAnnouncementCommentResponse{}, coreerrors.Wrap("FORUM_COMMENT_CREATE_FAILED", "gagal mengirim komentar", http.StatusInternalServerError, err)
+	}
+	return toAnnouncementCommentResponse(saved), nil
+}
+
+func (s *Service) DeleteForumComment(ctx context.Context, actorUserID, commentID string, asAdmin bool) error {
+	cm, err := s.repo.FindBatchAnnouncementCommentByID(ctx, commentID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return coreerrors.New("NOT_FOUND", "komentar tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return coreerrors.Wrap("FORUM_COMMENT_LOOKUP_FAILED", "gagal memuat komentar", http.StatusInternalServerError, err)
+	}
+	if !asAdmin && (cm.UserID == nil || *cm.UserID != actorUserID) {
+		return coreerrors.New("FORBIDDEN", "Anda hanya dapat menghapus komentar milik sendiri", http.StatusForbidden)
+	}
+	return s.repo.DeleteBatchAnnouncementComment(ctx, commentID)
+}
+
+func (s *Service) ToggleAnnouncementLike(ctx context.Context, userID, announcementID string, asAdmin bool) (dto.ForumToggleResponse, error) {
+	post, err := s.repo.FindBatchAnnouncementByID(ctx, announcementID, userID)
+	if errors.Is(err, repository.ErrNotFound) || (!asAdmin && !post.IsPublished) {
+		return dto.ForumToggleResponse{}, coreerrors.New("NOT_FOUND", "kiriman tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_POST_LOOKUP_FAILED", "gagal memuat kiriman", http.StatusInternalServerError, err)
+	}
+	active, count, err := s.repo.ToggleBatchAnnouncementLike(ctx, post.ID, userID)
+	if err != nil {
+		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_LIKE_FAILED", "gagal memperbarui status suka", http.StatusInternalServerError, err)
+	}
+	return dto.ForumToggleResponse{Active: active, Count: count}, nil
+}
+
+func (s *Service) ToggleAnnouncementBookmark(ctx context.Context, userID, announcementID string, asAdmin bool) (dto.ForumToggleResponse, error) {
+	post, err := s.repo.FindBatchAnnouncementByID(ctx, announcementID, userID)
+	if errors.Is(err, repository.ErrNotFound) || (!asAdmin && !post.IsPublished) {
+		return dto.ForumToggleResponse{}, coreerrors.New("NOT_FOUND", "kiriman tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_POST_LOOKUP_FAILED", "gagal memuat kiriman", http.StatusInternalServerError, err)
+	}
+	active, err := s.repo.ToggleBatchAnnouncementBookmark(ctx, post.ID, userID)
+	if err != nil {
+		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_BOOKMARK_FAILED", "gagal memperbarui simpanan", http.StatusInternalServerError, err)
+	}
+	return dto.ForumToggleResponse{Active: active}, nil
+}
+
+func (s *Service) ToggleCommentLike(ctx context.Context, userID, commentID string) (dto.ForumToggleResponse, error) {
+	if _, err := s.repo.FindBatchAnnouncementCommentByID(ctx, commentID); errors.Is(err, repository.ErrNotFound) {
+		return dto.ForumToggleResponse{}, coreerrors.New("NOT_FOUND", "komentar tidak ditemukan", http.StatusNotFound)
+	} else if err != nil {
+		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_COMMENT_LOOKUP_FAILED", "gagal memuat komentar", http.StatusInternalServerError, err)
+	}
+	active, count, err := s.repo.ToggleBatchCommentLike(ctx, commentID, userID)
+	if err != nil {
+		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_COMMENT_LIKE_FAILED", "gagal memperbarui suka komentar", http.StatusInternalServerError, err)
+	}
+	return dto.ForumToggleResponse{Active: active, Count: count}, nil
 }
 
 // --- Batch Schedules (Timeline & Gantt) ---

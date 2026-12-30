@@ -20317,6 +20317,162 @@ paths:
       responses:
         "200":
           description: Deletion request recorded
+  /talent/me/batches/{batchId}/forum/posts:
+    post:
+      tags: [Talent]
+      summary: Publish a community discussion, QA question, or showcase post in a batch social feed
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "201":
+          description: Post published
+  /talent/me/forum/posts/{postId}:
+    delete:
+      tags: [Talent]
+      summary: Delete own community forum post
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Post deleted
+  /talent/me/forum/posts/{postId}/comments:
+    post:
+      tags: [Talent]
+      summary: Add a reply comment to a batch announcement or community post
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "201":
+          description: Comment created
+  /talent/me/forum/comments/{commentId}:
+    delete:
+      tags: [Talent]
+      summary: Delete own forum comment
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: commentId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Comment deleted
+  /talent/me/forum/posts/{postId}/like:
+    post:
+      tags: [Talent]
+      summary: Toggle like on a batch announcement or community post
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Like state toggled
+  /talent/me/forum/posts/{postId}/bookmark:
+    post:
+      tags: [Talent]
+      summary: Toggle bookmark on a batch announcement or community post
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Bookmark state toggled
+  /talent/me/forum/comments/{commentId}/like:
+    post:
+      tags: [Talent]
+      summary: Toggle like on a forum comment
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: commentId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Comment like toggled
+  /platform/talent/announcements/{announcementId}/comments:
+    post:
+      tags: [Talent Admin]
+      summary: Post a verified mentor/admin reply on a batch announcement or talent discussion
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: announcementId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "201":
+          description: Mentor comment created
+  /platform/talent/comments/{commentId}:
+    delete:
+      tags: [Talent Admin]
+      summary: Moderate/delete a forum comment (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: commentId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Comment deleted
+  /platform/talent/announcements/{announcementId}/like:
+    post:
+      tags: [Talent Admin]
+      summary: Toggle like on a batch social feed post (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: announcementId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Like state toggled
+  /platform/talent/announcements/{announcementId}/bookmark:
+    post:
+      tags: [Talent Admin]
+      summary: Toggle bookmark on a batch social feed post (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: announcementId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Bookmark state toggled
+  /platform/talent/comments/{commentId}/like:
+    post:
+      tags: [Talent Admin]
+      summary: Toggle like on a forum comment (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: commentId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Comment like toggled
   /platform/talent/batches:
     get:
       tags: [Talent Admin]

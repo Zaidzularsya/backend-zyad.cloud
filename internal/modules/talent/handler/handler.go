@@ -38,11 +38,18 @@ type ServiceAPI interface {
 	DeleteMyDocument(ctx context.Context, userID, docID string) error
 	GetMyBatchContent(ctx context.Context, userID, batchID string) (dto.BatchContentBundleResponse, error)
 	UpsertMyTaskSubmission(ctx context.Context, userID, taskID string, req dto.UpsertMyTaskSubmissionRequest) (dto.TaskSubmissionResponse, error)
+	CreateMyForumPost(ctx context.Context, userID, batchID string, req dto.CreateTalentForumPostRequest) (dto.BatchAnnouncementResponse, error)
+	DeleteMyForumPost(ctx context.Context, userID, postID string) error
+	CreateForumComment(ctx context.Context, actorUserID, announcementID string, asMentor bool, req dto.CreateForumCommentRequest) (dto.BatchAnnouncementCommentResponse, error)
+	DeleteForumComment(ctx context.Context, actorUserID, commentID string, asAdmin bool) error
+	ToggleAnnouncementLike(ctx context.Context, userID, announcementID string, asAdmin bool) (dto.ForumToggleResponse, error)
+	ToggleAnnouncementBookmark(ctx context.Context, userID, announcementID string, asAdmin bool) (dto.ForumToggleResponse, error)
+	ToggleCommentLike(ctx context.Context, userID, commentID string) (dto.ForumToggleResponse, error)
 	OpenMaterialPDF(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, string, error)
 	OpenMaterialThumbnail(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, error)
 
 	ListBatches(ctx context.Context) ([]dto.AdminBatchResponse, error)
-	GetAdminBatchControl(ctx context.Context, batchID string) (dto.AdminBatchControlResponse, error)
+	GetAdminBatchControl(ctx context.Context, actorUserID, batchID string) (dto.AdminBatchControlResponse, error)
 	CreateBatch(ctx context.Context, actorUserID string, req dto.CreateBatchRequest) (dto.AdminBatchResponse, error)
 	UpdateBatch(ctx context.Context, id string, req dto.UpdateBatchRequest) (dto.AdminBatchResponse, error)
 	CreateBatchMaterial(ctx context.Context, batchID, actorUserID string, in service.UpsertBatchMaterialInput) (dto.BatchMaterialResponse, error)
@@ -91,6 +98,13 @@ func (h *Handler) RegisterMeRoutes(protected *gin.RouterGroup) {
 	group.DELETE("/documents/:id", h.DeleteMyDocument)
 	group.GET("/batches/:batchId/content", h.GetMyBatchContent)
 	group.PUT("/tasks/:taskId/submission", h.UpsertMyTaskSubmission)
+	group.POST("/batches/:batchId/forum/posts", h.CreateMyForumPost)
+	group.DELETE("/forum/posts/:postId", h.DeleteMyForumPost)
+	group.POST("/forum/posts/:postId/comments", h.CreateMyForumComment)
+	group.DELETE("/forum/comments/:commentId", h.DeleteMyForumComment)
+	group.POST("/forum/posts/:postId/like", h.ToggleMyForumPostLike)
+	group.POST("/forum/posts/:postId/bookmark", h.ToggleMyForumPostBookmark)
+	group.POST("/forum/comments/:commentId/like", h.ToggleMyForumCommentLike)
 	group.GET("/materials/:materialId/pdf", h.DownloadMyMaterialPDF)
 	group.GET("/materials/:materialId/thumbnail", h.GetMyMaterialThumbnail)
 }
@@ -120,6 +134,11 @@ func (h *Handler) RegisterPlatformRoutes(protected *gin.RouterGroup) {
 	group.POST("/batches/:id/announcements", permissionmiddleware.Require(h.checker, PermTalentManage), h.CreateAdminBatchAnnouncement)
 	group.PATCH("/announcements/:announcementId", permissionmiddleware.Require(h.checker, PermTalentManage), h.UpdateAdminBatchAnnouncement)
 	group.DELETE("/announcements/:announcementId", permissionmiddleware.Require(h.checker, PermTalentManage), h.DeleteAdminBatchAnnouncement)
+	group.POST("/announcements/:announcementId/comments", permissionmiddleware.Require(h.checker, PermTalentManage), h.CreateAdminForumComment)
+	group.DELETE("/comments/:commentId", permissionmiddleware.Require(h.checker, PermTalentManage), h.DeleteAdminForumComment)
+	group.POST("/announcements/:announcementId/like", permissionmiddleware.Require(h.checker, PermTalentRead), h.ToggleAdminAnnouncementLike)
+	group.POST("/announcements/:announcementId/bookmark", permissionmiddleware.Require(h.checker, PermTalentRead), h.ToggleAdminAnnouncementBookmark)
+	group.POST("/comments/:commentId/like", permissionmiddleware.Require(h.checker, PermTalentRead), h.ToggleAdminCommentLike)
 
 	group.POST("/batches/:id/schedules", permissionmiddleware.Require(h.checker, PermTalentManage), h.CreateAdminBatchSchedule)
 	group.PATCH("/schedules/:scheduleId", permissionmiddleware.Require(h.checker, PermTalentManage), h.UpdateAdminBatchSchedule)

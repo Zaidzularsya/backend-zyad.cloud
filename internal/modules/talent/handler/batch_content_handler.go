@@ -73,7 +73,8 @@ func parseMaterialMultipart(c *gin.Context) (service.UpsertBatchMaterialInput, e
 // --- Super Admin Batch Control Endpoints ---
 
 func (h *Handler) GetAdminBatchControl(c *gin.Context) {
-	res, err := h.svc.GetAdminBatchControl(c.Request.Context(), c.Param("id"))
+	user, _ := middleware.AuthenticatedUserFromContext(c)
+	res, err := h.svc.GetAdminBatchControl(c.Request.Context(), user.ID, c.Param("id"))
 	if err != nil {
 		corehttp.Fail(c, err)
 		return
@@ -221,6 +222,60 @@ func (h *Handler) DeleteAdminBatchAnnouncement(c *gin.Context) {
 	corehttp.OK(c, "pengumuman dihapus", gin.H{"deleted": true})
 }
 
+func (h *Handler) CreateAdminForumComment(c *gin.Context) {
+	user, _ := middleware.AuthenticatedUserFromContext(c)
+	var req dto.CreateForumCommentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", err.Error(), http.StatusUnprocessableEntity))
+		return
+	}
+	res, err := h.svc.CreateForumComment(c.Request.Context(), user.ID, c.Param("announcementId"), true, req)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.Created(c, "balasan mentor ditambahkan", res)
+}
+
+func (h *Handler) DeleteAdminForumComment(c *gin.Context) {
+	user, _ := middleware.AuthenticatedUserFromContext(c)
+	if err := h.svc.DeleteForumComment(c.Request.Context(), user.ID, c.Param("commentId"), true); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "komentar dihapus", gin.H{"deleted": true})
+}
+
+func (h *Handler) ToggleAdminAnnouncementLike(c *gin.Context) {
+	user, _ := middleware.AuthenticatedUserFromContext(c)
+	res, err := h.svc.ToggleAnnouncementLike(c.Request.Context(), user.ID, c.Param("announcementId"), true)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "status suka diperbarui", res)
+}
+
+func (h *Handler) ToggleAdminAnnouncementBookmark(c *gin.Context) {
+	user, _ := middleware.AuthenticatedUserFromContext(c)
+	res, err := h.svc.ToggleAnnouncementBookmark(c.Request.Context(), user.ID, c.Param("announcementId"), true)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "status simpanan diperbarui", res)
+}
+
+func (h *Handler) ToggleAdminCommentLike(c *gin.Context) {
+	user, _ := middleware.AuthenticatedUserFromContext(c)
+	res, err := h.svc.ToggleCommentLike(c.Request.Context(), user.ID, c.Param("commentId"))
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "status suka komentar diperbarui", res)
+}
+
 func (h *Handler) CreateAdminBatchSchedule(c *gin.Context) {
 	user, _ := middleware.AuthenticatedUserFromContext(c)
 	var req dto.UpsertBatchScheduleRequest
@@ -291,6 +346,112 @@ func (h *Handler) UpsertMyTaskSubmission(c *gin.Context) {
 		return
 	}
 	corehttp.OK(c, "pengumpulan tugas tersimpan", res)
+}
+
+func (h *Handler) CreateMyForumPost(c *gin.Context) {
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
+		return
+	}
+	var req dto.CreateTalentForumPostRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", err.Error(), http.StatusUnprocessableEntity))
+		return
+	}
+	res, err := h.svc.CreateMyForumPost(c.Request.Context(), user.ID, c.Param("batchId"), req)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.Created(c, "kiriman forum dipublikasikan", res)
+}
+
+func (h *Handler) DeleteMyForumPost(c *gin.Context) {
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
+		return
+	}
+	if err := h.svc.DeleteMyForumPost(c.Request.Context(), user.ID, c.Param("postId")); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "kiriman dihapus", gin.H{"deleted": true})
+}
+
+func (h *Handler) CreateMyForumComment(c *gin.Context) {
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
+		return
+	}
+	var req dto.CreateForumCommentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", err.Error(), http.StatusUnprocessableEntity))
+		return
+	}
+	res, err := h.svc.CreateForumComment(c.Request.Context(), user.ID, c.Param("postId"), false, req)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.Created(c, "komentar ditambahkan", res)
+}
+
+func (h *Handler) DeleteMyForumComment(c *gin.Context) {
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
+		return
+	}
+	if err := h.svc.DeleteForumComment(c.Request.Context(), user.ID, c.Param("commentId"), false); err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "komentar dihapus", gin.H{"deleted": true})
+}
+
+func (h *Handler) ToggleMyForumPostLike(c *gin.Context) {
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
+		return
+	}
+	res, err := h.svc.ToggleAnnouncementLike(c.Request.Context(), user.ID, c.Param("postId"), false)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "status suka diperbarui", res)
+}
+
+func (h *Handler) ToggleMyForumPostBookmark(c *gin.Context) {
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
+		return
+	}
+	res, err := h.svc.ToggleAnnouncementBookmark(c.Request.Context(), user.ID, c.Param("postId"), false)
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "status simpanan diperbarui", res)
+}
+
+func (h *Handler) ToggleMyForumCommentLike(c *gin.Context) {
+	user, ok := middleware.AuthenticatedUserFromContext(c)
+	if !ok || user.ID == "" {
+		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
+		return
+	}
+	res, err := h.svc.ToggleCommentLike(c.Request.Context(), user.ID, c.Param("commentId"))
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "status suka komentar diperbarui", res)
 }
 
 func (h *Handler) DownloadMyMaterialPDF(c *gin.Context) {
