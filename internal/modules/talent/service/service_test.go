@@ -26,6 +26,9 @@ type fakeRepo struct {
 	exportedAudits []domain.AuditContext
 	deletionAudits []domain.AuditContext
 	statusAudits   []domain.AuditContext
+	respondents    []domain.TaskRespondent
+	reviews        []domain.SubmissionReview
+	materialsByID  map[string]domain.BatchMaterial
 }
 
 func newFakeRepo() *fakeRepo {
@@ -113,7 +116,10 @@ func (f *fakeRepo) DeleteDocument(_ context.Context, _, _ string) (domain.Docume
 func (f *fakeRepo) ListBatchMaterials(_ context.Context, _ string, _ bool) ([]domain.BatchMaterial, error) {
 	return nil, nil
 }
-func (f *fakeRepo) FindBatchMaterialByID(_ context.Context, _ string) (domain.BatchMaterial, error) {
+func (f *fakeRepo) FindBatchMaterialByID(_ context.Context, id string) (domain.BatchMaterial, error) {
+	if m, ok := f.materialsByID[id]; ok {
+		return m, nil
+	}
 	return domain.BatchMaterial{}, repository.ErrNotFound
 }
 func (f *fakeRepo) CreateBatchMaterial(_ context.Context, m domain.BatchMaterial) (domain.BatchMaterial, error) {
@@ -364,20 +370,30 @@ func (f *fakeRepo) RequestDataDeletion(_ context.Context, applicationID, userID 
 	f.deletionAudits = append(f.deletionAudits, audit)
 	return a, nil
 }
-func (f *fakeRepo) UpdateApplicationStatus(_ context.Context, id string, status domain.ApplicationStatus, adminNotes, reviewerID string, reviewedAt time.Time, audit domain.AuditContext) (domain.Application, domain.ApplicationStatus, error) {
+func (f *fakeRepo) ChangeApplicationStatus(_ context.Context, id string, decide func(domain.Application) (domain.StatusDecision, error), reviewedAt time.Time, audit domain.AuditContext) (domain.Application, domain.StatusDecision, error) {
 	a, ok := f.appsByID[id]
 	if !ok {
-		return domain.Application{}, "", repository.ErrNotFound
+		return domain.Application{}, domain.StatusDecision{}, repository.ErrNotFound
 	}
-	prev := a.Status
-	a.Status = status
-	a.AdminNotes = adminNotes
-	a.ReviewedBy = &reviewerID
-	a.ReviewedAt = &reviewedAt
+	a.BatchCapacity, a.BatchSeatsTaken = f.batch.Capacity, 0
+	for _, other := range f.appsByID {
+		if other.BatchID == a.BatchID && other.Status.HoldsSeat() {
+			a.BatchSeatsTaken++
+		}
+	}
+	d, err := decide(a)
+	if err != nil {
+		return domain.Application{}, domain.StatusDecision{}, err
+	}
+	a.AdminNotes = d.AdminNotes
+	if d.Changed {
+		a.Status, a.Level, a.Previous = d.Status, d.Level, d.Previous
+		a.ReviewedBy, a.ReviewedAt = &audit.ActorUserID, &reviewedAt
+	}
 	f.appsByID[a.ID] = a
 	f.appsByUser[a.UserID+":"+a.BatchID] = a
 	f.statusAudits = append(f.statusAudits, audit)
-	return a, prev, nil
+	return a, d, nil
 }
 func (f *fakeRepo) ListApplications(_ context.Context, _ repository.ListApplicationsFilter) ([]domain.Application, int, domain.ApplicationSummary, error) {
 	items := make([]domain.Application, 0, len(f.appsByID))
@@ -711,12 +727,13 @@ func TestUpsertMyTaskSubmissionDraftAndSubmit(t *testing.T) {
 		ID:      "app-1",
 		BatchID: "batch-1",
 		UserID:  "u1",
-		Status:  domain.StatusRegistered,
+		Status:  domain.StatusAccepted,
 	}
 	repo.tasksByID = map[string]domain.BatchTask{
 		"task-1": {
 			ID:          "task-1",
 			BatchID:     "batch-1",
+			Phase:       domain.PhaseClass,
 			Kind:        domain.TaskKindAssignment,
 			Title:       "Halaman Web Profil Responsif",
 			IsPublished: true,
@@ -759,7 +776,7 @@ func TestUnifiedForumAdminAndTalentWorkflow(t *testing.T) {
 		UserID:       "talent-1",
 		FullName:     "Nadia Kusuma",
 		RoleInterest: domain.RoleSolutionEngineer,
-		Status:       domain.StatusRegistered,
+		Status:       domain.StatusAccepted,
 	}
 	svc := New(repo, nil, "https://talent.zyad.online")
 
@@ -812,4 +829,35 @@ func TestUnifiedForumAdminAndTalentWorkflow(t *testing.T) {
 	if !cmt.IsMentor || cmt.AuthorName != "Yulianto Pratama" {
 		t.Fatalf("unexpected mentor reply metadata: %+v", cmt)
 	}
+}
+
+func (f *fakeRepo) FindTaskSubmissionByID(_ context.Context, id string) (domain.TaskSubmission, error) {
+	for _, s := range f.submissions {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return domain.TaskSubmission{}, repository.ErrNotFound
+}
+func (f *fakeRepo) TaskHasFinalSubmissions(_ context.Context, taskID string) (bool, error) {
+	for _, s := range f.submissions {
+		if s.TaskID == taskID && s.Status != domain.SubmissionStatusDraft {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (f *fakeRepo) ListTaskProgress(_ context.Context, _ string) ([]domain.TaskProgress, error) {
+	return nil, nil
+}
+func (f *fakeRepo) ListTaskRespondents(_ context.Context, _ string) ([]domain.TaskRespondent, error) {
+	return f.respondents, nil
+}
+func (f *fakeRepo) ReviewTaskSubmission(_ context.Context, in domain.SubmissionReview, _ domain.AuditContext) (domain.TaskSubmission, error) {
+	f.reviews = append(f.reviews, in)
+	return domain.TaskSubmission{ID: in.SubmissionID, Status: in.Status, Score: in.Score, QuestionScores: in.QuestionScores}, nil
+}
+func (f *fakeRepo) LogTaskResponsesExport(_ context.Context, _ string, _ int, a domain.AuditContext) error {
+	f.exportedAudits = append(f.exportedAudits, a)
+	return nil
 }

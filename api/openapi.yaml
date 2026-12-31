@@ -20476,7 +20476,7 @@ paths:
   /platform/talent/batches:
     get:
       tags: [Talent Admin]
-      summary: List bootcamp batches with applicant status counts (Super Admin)
+      summary: List bootcamp batches with applicant status counts and seats taken (Super Admin)
       security: [{BearerAuth: []}]
       responses:
         "200":
@@ -20501,14 +20501,239 @@ paths:
       responses:
         "200":
           description: Batch updated
+  /talent/me/batches/{batchId}/content:
+    get:
+      tags: [Talent]
+      summary: Get published content of a batch the caller applied to, with own submissions
+      description: >-
+        The content depends on the caller's participant status. Schedules and official announcements are
+        always included. `invited` adds selection materials and tasks; `accepted` and `listener` add all
+        materials, class tasks, and the forum; `project` adds team project tasks; `graduated` and `alumni`
+        read everything. Tasks the caller already handed in always stay readable.
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Materials, tasks, announcements, schedules, and own submissions
+        "403":
+          description: Caller never applied to the batch (`TALENT_NOT_ENROLLED`)
+        "404":
+          description: Batch not found
+  /talent/me/materials/{materialId}/pdf:
+    get:
+      tags: [Talent]
+      summary: Download a published material PDF
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: materialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: File content
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        "403":
+          description: Caller never applied to the batch (`TALENT_NOT_ENROLLED`)
+        "404":
+          description: Material not found, unpublished, or has no file
+  /talent/me/materials/{materialId}/thumbnail:
+    get:
+      tags: [Talent]
+      summary: Get a published material thumbnail
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: materialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: File content
+          content:
+            image/*:
+              schema: {type: string, format: binary}
+        "403":
+          description: Caller never applied to the batch (`TALENT_NOT_ENROLLED`)
+        "404":
+          description: Material not found, unpublished, or has no file
+  /talent/me/tasks/{taskId}/submission:
+    put:
+      tags: [Talent]
+      summary: Save a draft or submit own task or questionnaire
+      description: >-
+        Questionnaire answers are sent in `answer_map` keyed by question id (values are always arrays).
+        Auto-scored questionnaires are graded immediately and can no longer be changed.
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [draft, submitted]}
+                submission_url: {type: string, maxLength: 500}
+                demo_url: {type: string, maxLength: 500}
+                notes: {type: string, maxLength: 4000}
+                answer_map:
+                  type: object
+                  additionalProperties:
+                    type: array
+                    items: {type: string}
+                qa_checks:
+                  type: array
+                  items: {type: boolean}
+      responses:
+        "200":
+          description: Submission saved
+        "403":
+          description: Not enrolled in the batch, or the task is not open for the caller's status (`TALENT_STATUS_NO_ACCESS`)
+        "409":
+          description: Batch or questionnaire closed, or submission already graded
+        "422":
+          description: Invalid or missing answers
+  /platform/talent/tasks/{taskId}/responses:
+    get:
+      tags: [Talent Admin]
+      summary: List expected respondents of a task with their submissions (Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Task with answer key, and respondents. `submission` is null when not started; draft content is withheld.
+        "404":
+          description: Task not found
+  /platform/talent/tasks/{taskId}/responses/export.csv:
+    get:
+      tags: [Talent Admin]
+      summary: Export task responses as formula-safe CSV (audited, Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: CSV file download
+        "404":
+          description: Task not found
+  /platform/talent/submissions/{submissionId}/review:
+    patch:
+      tags: [Talent Admin]
+      summary: Grade a submission or request a revision (audited, Super Admin)
+      security: [{BearerAuth: []}]
+      parameters:
+        - name: submissionId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, updated_at]
+              properties:
+                status: {type: string, enum: [graded, revision_requested]}
+                score:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  description: Required when grading, unless question_scores is sent.
+                question_scores:
+                  type: object
+                  additionalProperties: {type: integer}
+                  description: Points per question id. The final score is derived from it.
+                mentor_feedback: {type: string, maxLength: 4000, description: Required for revision_requested.}
+                updated_at: {type: string, format: date-time, description: Version of the submission that was read.}
+      responses:
+        "200":
+          description: Review saved
+        "404":
+          description: Submission not found
+        "409":
+          description: Submission is a draft or changed since it was read
+        "422":
+          description: Missing score or feedback
   /platform/talent/applications:
     get:
       tags: [Talent Admin]
       summary: List and filter talent applications including expected freelance rates (Super Admin)
       security: [{BearerAuth: []}]
+      parameters:
+        - name: batch_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: status
+          in: query
+          description: One participant status, or several separated by commas
+          schema: {type: string}
       responses:
         "200":
-          description: Paginated application list and status summary
+          description: Paginated application list and a count per status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: {$ref: "#/components/schemas/TalentApplicationStatusView"}
+  /platform/talent/applications/bulk-status:
+    post:
+      tags: [Talent Admin]
+      summary: Move up to 20 applicants to the same next status (Super Admin)
+      description: Each person is checked and saved separately, so one refusal does not block the others.
+      security: [{BearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, status]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [id, expected_status]
+                    properties:
+                      id: {type: string, format: uuid}
+                      expected_status: {$ref: "#/components/schemas/TalentParticipantStatus"}
+                status: {$ref: "#/components/schemas/TalentParticipantStatus"}
+                level_result: {type: string, enum: ["", L1, L2]}
+                over_capacity: {type: boolean, default: false}
+                notify_email: {type: boolean, default: false}
+      responses:
+        "200":
+          description: Number updated and failed, with a result per person
+        "422":
+          description: Invalid request
   /platform/talent/applications/export.csv:
     get:
       tags: [Talent Admin]
@@ -20533,16 +20758,39 @@ paths:
   /platform/talent/applications/{id}/status:
     patch:
       tags: [Talent Admin]
-      summary: Update applicant status and admin notes with optional email notification (Super Admin)
+      summary: Change a participant's status, correct a misclick, or save admin notes (Super Admin)
+      description: >-
+        `status` and `level_result` must be one of the application's `next_options`, or one of its
+        `correction_options` when `correction` is true. Leave `status` empty to save only the notes;
+        that never sends an email.
       security: [{BearerAuth: []}]
       parameters:
         - name: id
           in: path
           required: true
           schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: {$ref: "#/components/schemas/TalentParticipantStatus"}
+                level_result: {type: string, enum: ["", L1, L2]}
+                expected_status: {$ref: "#/components/schemas/TalentParticipantStatus"}
+                correction: {type: boolean, default: false}
+                reason: {type: string, maxLength: 500, description: Required for a correction}
+                over_capacity: {type: boolean, default: false, description: Confirms accepting beyond the batch capacity}
+                admin_notes: {type: string, maxLength: 4000}
+                notify_email: {type: boolean, description: Defaults to true for a next step and false for a correction}
       responses:
         "200":
-          description: Status updated
+          description: Status or notes saved
+        "409":
+          description: Status already changed by somebody else (`TALENT_STATUS_CHANGED`) or no seat left (`TALENT_SEATS_FULL`)
+        "422":
+          description: Not one of the offered options (`TALENT_STATUS_NOT_ALLOWED`) or the correction reason is missing
 components:
   parameters:
     StorageObjectID:
@@ -20625,6 +20873,33 @@ components:
       scheme: bearer
       description: "Token bersama agent VPN hub (`MIKROTIK_VPN_HUB_TOKEN`), bukan JWT."
   schemas:
+    TalentParticipantStatus:
+      type: string
+      enum: [registered, invited, waitlisted, accepted, project, listener, graduated, alumni, rejected, withdrawn]
+    TalentStatusOption:
+      type: object
+      properties:
+        status: {$ref: "#/components/schemas/TalentParticipantStatus"}
+        level_result: {type: string, enum: ["", L1, L2]}
+        label: {type: string}
+        takes_seat: {type: boolean}
+        seats_full: {type: boolean}
+    TalentApplicationStatusView:
+      type: object
+      description: Status fields of an application. Other profile fields are omitted here.
+      properties:
+        id: {type: string, format: uuid}
+        status: {$ref: "#/components/schemas/TalentParticipantStatus"}
+        status_label: {type: string}
+        level_result: {type: string, enum: ["", L1, L2]}
+        seats_taken: {type: integer}
+        batch_capacity: {type: integer}
+        next_options:
+          type: array
+          items: {$ref: "#/components/schemas/TalentStatusOption"}
+        correction_options:
+          type: array
+          items: {$ref: "#/components/schemas/TalentStatusOption"}
     StorageObjectClass:
       type: string
       enum: [public, private]

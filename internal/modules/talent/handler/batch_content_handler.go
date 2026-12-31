@@ -28,6 +28,7 @@ func parseMaterialMultipart(c *gin.Context) (service.UpsertBatchMaterialInput, e
 
 	in := service.UpsertBatchMaterialInput{
 		WeekLabel:       c.PostForm("week_label"),
+		Phase:           c.PostForm("phase"),
 		Title:           c.PostForm("title"),
 		Description:     c.PostForm("description"),
 		RoleScope:       c.PostForm("role_scope"),
@@ -120,7 +121,7 @@ func (h *Handler) DeleteAdminBatchMaterial(c *gin.Context) {
 }
 
 func (h *Handler) DownloadAdminMaterialPDF(c *gin.Context) {
-	rc, ct, fileName, err := h.svc.OpenMaterialPDF(c.Request.Context(), c.Param("materialId"), false)
+	rc, ct, fileName, err := h.svc.OpenMaterialPDF(c.Request.Context(), c.Param("materialId"))
 	if err != nil {
 		corehttp.Fail(c, err)
 		return
@@ -135,7 +136,7 @@ func (h *Handler) DownloadAdminMaterialPDF(c *gin.Context) {
 }
 
 func (h *Handler) GetAdminMaterialThumbnail(c *gin.Context) {
-	rc, ct, err := h.svc.OpenMaterialThumbnail(c.Request.Context(), c.Param("materialId"), false)
+	rc, ct, err := h.svc.OpenMaterialThumbnail(c.Request.Context(), c.Param("materialId"))
 	if err != nil {
 		corehttp.Fail(c, err)
 		return
@@ -268,7 +269,7 @@ func (h *Handler) ToggleAdminAnnouncementBookmark(c *gin.Context) {
 
 func (h *Handler) ToggleAdminCommentLike(c *gin.Context) {
 	user, _ := middleware.AuthenticatedUserFromContext(c)
-	res, err := h.svc.ToggleCommentLike(c.Request.Context(), user.ID, c.Param("commentId"))
+	res, err := h.svc.ToggleCommentLike(c.Request.Context(), user.ID, c.Param("commentId"), true)
 	if err != nil {
 		corehttp.Fail(c, err)
 		return
@@ -446,7 +447,7 @@ func (h *Handler) ToggleMyForumCommentLike(c *gin.Context) {
 		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
 		return
 	}
-	res, err := h.svc.ToggleCommentLike(c.Request.Context(), user.ID, c.Param("commentId"))
+	res, err := h.svc.ToggleCommentLike(c.Request.Context(), user.ID, c.Param("commentId"), false)
 	if err != nil {
 		corehttp.Fail(c, err)
 		return
@@ -460,7 +461,7 @@ func (h *Handler) DownloadMyMaterialPDF(c *gin.Context) {
 		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
 		return
 	}
-	rc, ct, fileName, err := h.svc.OpenMaterialPDF(c.Request.Context(), c.Param("materialId"), true)
+	rc, ct, fileName, err := h.svc.OpenMyMaterialPDF(c.Request.Context(), user.ID, c.Param("materialId"))
 	if err != nil {
 		corehttp.Fail(c, err)
 		return
@@ -480,7 +481,7 @@ func (h *Handler) GetMyMaterialThumbnail(c *gin.Context) {
 		corehttp.Fail(c, coreerrors.New("UNAUTHORIZED", "authentication required", http.StatusUnauthorized))
 		return
 	}
-	rc, ct, err := h.svc.OpenMaterialThumbnail(c.Request.Context(), c.Param("materialId"), true)
+	rc, ct, err := h.svc.OpenMyMaterialThumbnail(c.Request.Context(), user.ID, c.Param("materialId"))
 	if err != nil {
 		corehttp.Fail(c, err)
 		return

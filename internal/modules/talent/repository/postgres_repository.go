@@ -18,6 +18,11 @@ import (
 var (
 	ErrNotFound     = errors.New("talent record not found")
 	ErrSlugConflict = errors.New("talent batch slug already exists")
+
+	ErrTaskHasSubmissions = errors.New("talent task already has submissions")
+	ErrAlreadyGraded      = errors.New("talent submission already graded")
+	ErrSubmissionDraft    = errors.New("talent submission is still a draft")
+	ErrSubmissionStale    = errors.New("talent submission changed since it was read")
 )
 
 type ListApplicationsFilter struct {
@@ -94,11 +99,10 @@ func (r *PostgresRepository) ListBatches(ctx context.Context) ([]domain.Batch, e
 		       b.registration_opens_at, b.registration_closes_at, b.starts_at, b.ends_at,
 		       b.created_by, b.created_at, b.updated_at,
 		       COUNT(a.id)::int AS app_count,
-		       COUNT(a.id) FILTER (WHERE a.status = 'registered')::int AS registered_count,
-		       COUNT(a.id) FILTER (WHERE a.status = 'invited')::int AS invited_count,
-		       COUNT(a.id) FILTER (WHERE a.status = 'accepted')::int AS accepted_count,
-		       COUNT(a.id) FILTER (WHERE a.status = 'waitlisted')::int AS waitlisted_count,
-		       COUNT(a.id) FILTER (WHERE a.status = 'rejected')::int AS rejected_count,
+		       COALESCE((
+		           SELECT jsonb_object_agg(c.status, c.n)
+		           FROM (SELECT status, COUNT(*)::int AS n FROM talent_applications WHERE batch_id = b.id GROUP BY status) c
+		       ), '{}'::jsonb) AS status_counts,
 		       (SELECT COUNT(*)::int FROM talent_batch_materials m WHERE m.batch_id = b.id) AS material_count,
 		       (SELECT COUNT(*)::int FROM talent_batch_tasks t WHERE t.batch_id = b.id) AS task_count,
 		       (SELECT COUNT(*)::int FROM talent_batch_announcements n WHERE n.batch_id = b.id) AS announcement_count,
@@ -117,24 +121,16 @@ func (r *PostgresRepository) ListBatches(ctx context.Context) ([]domain.Batch, e
 	for rows.Next() {
 		var b domain.Batch
 		var status string
-		var reg, inv, acc, wl, rej int
 		if err := rows.Scan(
 			&b.ID, &b.Slug, &b.Title, &b.Description, &status, &b.Capacity,
 			&b.RegistrationOpensAt, &b.RegistrationClosesAt, &b.StartsAt, &b.EndsAt,
 			&b.CreatedBy, &b.CreatedAt, &b.UpdatedAt,
-			&b.ApplicationCount, &reg, &inv, &acc, &wl, &rej,
+			&b.ApplicationCount, &b.StatusCounts,
 			&b.MaterialCount, &b.TaskCount, &b.AnnouncementCount, &b.ScheduleCount,
 		); err != nil {
 			return nil, err
 		}
 		b.Status = domain.BatchStatus(status)
-		b.StatusCounts = map[domain.ApplicationStatus]int{
-			domain.StatusRegistered: reg,
-			domain.StatusInvited:    inv,
-			domain.StatusAccepted:   acc,
-			domain.StatusWaitlisted: wl,
-			domain.StatusRejected:   rej,
-		}
 		items = append(items, b)
 	}
 	return items, rows.Err()
@@ -211,7 +207,14 @@ func (r *PostgresRepository) UpdateBatch(ctx context.Context, b domain.Batch) (d
 	return out, nil
 }
 
-const applicationSelectCols = `
+var seatStatusList = sqlList(domain.SeatStatuses())
+
+// sqlList quotes trusted domain constants for an IN (...) clause.
+func sqlList(values []string) string {
+	return "'" + strings.Join(values, "', '") + "'"
+}
+
+var applicationSelectCols = `
 	a.id, a.batch_id, b.slug, b.title, a.user_id,
 	a.full_name, a.email, a.whatsapp, a.city,
 	a.background, a.experience_summary, a.role_interest,
@@ -219,7 +222,10 @@ const applicationSelectCols = `
 	a.expected_rate_amount, a.expected_rate_unit, a.rate_notes,
 	a.is_age_18_plus, a.consent_selection_data, a.consent_selection_at,
 	a.consent_client_sharing, a.consent_client_sharing_at,
-	a.status, a.admin_notes, a.reviewed_by, a.reviewed_at,
+	a.status, a.previous_status, a.level_result, b.capacity,
+	(SELECT COUNT(*)::int FROM talent_applications seat
+	  WHERE seat.batch_id = a.batch_id AND seat.status IN (` + seatStatusList + `)),
+	a.admin_notes, a.reviewed_by, a.reviewed_at,
 	a.data_deletion_requested_at, a.created_at, a.updated_at`
 
 func scanApplication(row pgx.Row) (domain.Application, error) {
@@ -233,7 +239,8 @@ func scanApplication(row pgx.Row) (domain.Application, error) {
 		&a.ExpectedRateAmount, &unit, &a.RateNotes,
 		&a.IsAge18Plus, &a.ConsentSelectionData, &a.ConsentSelectionAt,
 		&a.ConsentClientSharing, &a.ConsentClientSharingAt,
-		&status, &a.AdminNotes, &a.ReviewedBy, &a.ReviewedAt,
+		&status, &a.Previous, &a.Level, &a.BatchCapacity, &a.BatchSeatsTaken,
+		&a.AdminNotes, &a.ReviewedBy, &a.ReviewedAt,
 		&a.DataDeletionRequestedAt, &a.CreatedAt, &a.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -302,7 +309,7 @@ func (r *PostgresRepository) FindApplicationByID(ctx context.Context, id string)
 // registration for the same (batch_id, user_id), guaranteeing duplicate submits
 // never create two rows in the same batch.
 func (r *PostgresRepository) UpsertApplication(ctx context.Context, a domain.Application) (domain.Application, error) {
-	const q = `
+	q := `
 		WITH upserted AS (
 			INSERT INTO talent_applications (
 				batch_id, user_id, full_name, email, whatsapp, city,
@@ -360,7 +367,7 @@ func (r *PostgresRepository) UpsertApplication(ctx context.Context, a domain.App
 }
 
 func (r *PostgresRepository) UpdateMyApplication(ctx context.Context, a domain.Application) (domain.Application, error) {
-	const q = `
+	q := `
 		WITH updated AS (
 			UPDATE talent_applications
 			SET full_name = $3,
@@ -402,7 +409,7 @@ func (r *PostgresRepository) RequestDataDeletion(ctx context.Context, applicatio
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	const q = `
+	q := `
 		WITH updated AS (
 			UPDATE talent_applications
 			SET data_deletion_requested_at = COALESCE(data_deletion_requested_at, $3),
@@ -429,63 +436,83 @@ func (r *PostgresRepository) RequestDataDeletion(ctx context.Context, applicatio
 	return app, nil
 }
 
-func (r *PostgresRepository) UpdateApplicationStatus(
+// ChangeApplicationStatus locks the batch, then the application, and lets decide check the
+// change against those locked values. Two admins therefore cannot take the last seat twice.
+func (r *PostgresRepository) ChangeApplicationStatus(
 	ctx context.Context,
 	id string,
-	status domain.ApplicationStatus,
-	adminNotes string,
-	reviewerID string,
+	decide func(current domain.Application) (domain.StatusDecision, error),
 	reviewedAt time.Time,
 	audit domain.AuditContext,
-) (domain.Application, domain.ApplicationStatus, error) {
+) (domain.Application, domain.StatusDecision, error) {
+	fail := func(err error) (domain.Application, domain.StatusDecision, error) {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = ErrNotFound
+		}
+		return domain.Application{}, domain.StatusDecision{}, err
+	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
-		return domain.Application{}, "", err
+		return fail(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	var prevStatus string
-	var targetUserID string
-	if err := tx.QueryRow(ctx, `SELECT status, user_id FROM talent_applications WHERE id = $1 FOR UPDATE`, id).
-		Scan(&prevStatus, &targetUserID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Application{}, "", ErrNotFound
-		}
-		return domain.Application{}, "", err
+	var locked string
+	if err := tx.QueryRow(ctx, `
+		SELECT b.id FROM talent_batches b
+		WHERE b.id = (SELECT batch_id FROM talent_applications WHERE id = $1)
+		FOR UPDATE`, id).Scan(&locked); err != nil {
+		return fail(err)
 	}
-
-	const q = `
-		WITH updated AS (
-			UPDATE talent_applications
-			SET status = $2,
-			    admin_notes = $3,
-			    reviewed_by = NULLIF($4, '')::uuid,
-			    reviewed_at = $5,
-			    updated_at = now()
-			WHERE id = $1
-			RETURNING *
-		)
-		SELECT ` + applicationSelectCols + `
-		FROM updated a
-		JOIN talent_batches b ON b.id = a.batch_id`
-	app, err := scanApplication(tx.QueryRow(ctx, q, id, string(status), adminNotes, reviewerID, reviewedAt.UTC()))
+	if err := tx.QueryRow(ctx, `SELECT id FROM talent_applications WHERE id = $1 FOR UPDATE`, id).Scan(&locked); err != nil {
+		return fail(err)
+	}
+	find := `SELECT ` + applicationSelectCols + `
+		FROM talent_applications a
+		JOIN talent_batches b ON b.id = a.batch_id
+		WHERE a.id = $1`
+	current, err := scanApplication(tx.QueryRow(ctx, find, id))
 	if err != nil {
-		return domain.Application{}, "", err
+		return fail(err)
+	}
+	d, err := decide(current)
+	if err != nil {
+		return fail(err)
 	}
 
-	if err := insertAuditTx(ctx, tx, "talent_status_updated", targetUserID, "talent_application", app.ID, map[string]any{
-		"batch_id":      app.BatchID,
-		"before_status": prevStatus,
-		"after_status":  string(status),
-		"has_notes":     strings.TrimSpace(adminNotes) != "",
-	}, audit); err != nil {
-		return domain.Application{}, "", err
+	event := "talent_notes_updated"
+	meta := map[string]any{"batch_id": current.BatchID, "has_notes": strings.TrimSpace(d.AdminNotes) != ""}
+	if d.Changed {
+		event = "talent_status_updated"
+		meta["before_status"], meta["after_status"] = string(current.Status), string(d.Status)
+		meta["before_level"], meta["after_level"] = string(current.Level), string(d.Level)
+		meta["correction"], meta["over_capacity"] = d.Correction, d.OverCapacity
+		if d.Reason != "" {
+			meta["reason"] = d.Reason
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE talent_applications
+			SET status = $2, level_result = $3, previous_status = $4, admin_notes = $5,
+			    reviewed_by = NULLIF($6, '')::uuid, reviewed_at = $7, updated_at = now()
+			WHERE id = $1`,
+			id, string(d.Status), string(d.Level), string(d.Previous), d.AdminNotes, audit.ActorUserID, reviewedAt.UTC())
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE talent_applications SET admin_notes = $2, updated_at = now() WHERE id = $1`, id, d.AdminNotes)
 	}
-
+	if err != nil {
+		return fail(err)
+	}
+	if err := insertAuditTx(ctx, tx, event, current.UserID, "talent_application", id, meta, audit); err != nil {
+		return fail(err)
+	}
+	updated, err := scanApplication(tx.QueryRow(ctx, find, id))
+	if err != nil {
+		return fail(err)
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return domain.Application{}, "", err
+		return fail(err)
 	}
-	return app, domain.ApplicationStatus(prevStatus), nil
+	return updated, d, nil
 }
 
 func buildApplicationWhere(f ListApplicationsFilter) (string, []any) {
@@ -499,7 +526,8 @@ func buildApplicationWhere(f ListApplicationsFilter) (string, []any) {
 		add("a.batch_id = $%d::uuid", strings.TrimSpace(f.BatchID))
 	}
 	if strings.TrimSpace(f.Status) != "" {
-		add("a.status = $%d", strings.TrimSpace(f.Status))
+		// Accepts one status or a comma-separated group.
+		add("a.status = ANY(string_to_array($%d, ','))", strings.ReplaceAll(f.Status, " ", ""))
 	}
 	if strings.TrimSpace(f.Background) != "" {
 		add("a.background = $%d", strings.TrimSpace(f.Background))
@@ -536,17 +564,9 @@ func (r *PostgresRepository) ListApplications(ctx context.Context, f ListApplica
 		summaryArgs = append(summaryArgs, strings.TrimSpace(f.BatchID))
 	}
 	const summarySQL = `
-		SELECT
-			COUNT(*)::int,
-			COUNT(*) FILTER (WHERE status = 'registered')::int,
-			COUNT(*) FILTER (WHERE status = 'invited')::int,
-			COUNT(*) FILTER (WHERE status = 'accepted')::int,
-			COUNT(*) FILTER (WHERE status = 'waitlisted')::int,
-			COUNT(*) FILTER (WHERE status = 'rejected')::int
-		FROM talent_applications`
-	if err := r.db.QueryRow(ctx, summarySQL+summaryWhere, summaryArgs...).Scan(
-		&summary.Total, &summary.Registered, &summary.Invited, &summary.Accepted, &summary.Waitlisted, &summary.Rejected,
-	); err != nil {
+		SELECT COALESCE(SUM(c.n), 0)::int, COALESCE(jsonb_object_agg(c.status, c.n), '{}'::jsonb)
+		FROM (SELECT status, COUNT(*)::int AS n FROM talent_applications%s GROUP BY status) c`
+	if err := r.db.QueryRow(ctx, fmt.Sprintf(summarySQL, summaryWhere), summaryArgs...).Scan(&summary.Total, &summary.Counts); err != nil {
 		return nil, 0, domain.ApplicationSummary{}, err
 	}
 

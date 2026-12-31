@@ -91,13 +91,19 @@ func (s *stubService) ToggleAnnouncementLike(_ context.Context, _, _ string, _ b
 func (s *stubService) ToggleAnnouncementBookmark(_ context.Context, _, _ string, _ bool) (dto.ForumToggleResponse, error) {
 	return dto.ForumToggleResponse{}, nil
 }
-func (s *stubService) ToggleCommentLike(_ context.Context, _, _ string) (dto.ForumToggleResponse, error) {
+func (s *stubService) ToggleCommentLike(_ context.Context, _, _ string, _ bool) (dto.ForumToggleResponse, error) {
 	return dto.ForumToggleResponse{}, nil
 }
-func (s *stubService) OpenMaterialPDF(_ context.Context, _ string, _ bool) (io.ReadCloser, string, string, error) {
+func (s *stubService) OpenMaterialPDF(_ context.Context, _ string) (io.ReadCloser, string, string, error) {
 	return io.NopCloser(strings.NewReader("")), "application/pdf", "materi.pdf", nil
 }
-func (s *stubService) OpenMaterialThumbnail(_ context.Context, _ string, _ bool) (io.ReadCloser, string, error) {
+func (s *stubService) OpenMyMaterialPDF(_ context.Context, _, _ string) (io.ReadCloser, string, string, error) {
+	return io.NopCloser(strings.NewReader("")), "application/pdf", "materi.pdf", nil
+}
+func (s *stubService) OpenMaterialThumbnail(_ context.Context, _ string) (io.ReadCloser, string, error) {
+	return io.NopCloser(strings.NewReader("")), "image/png", nil
+}
+func (s *stubService) OpenMyMaterialThumbnail(_ context.Context, _, _ string) (io.ReadCloser, string, error) {
 	return io.NopCloser(strings.NewReader("")), "image/png", nil
 }
 func (s *stubService) GetAdminBatchControl(_ context.Context, _, _ string) (dto.AdminBatchControlResponse, error) {
@@ -156,6 +162,9 @@ func (s *stubService) GetApplication(_ context.Context, _ string) (dto.AdminAppl
 }
 func (s *stubService) UpdateApplicationStatus(_ context.Context, _ string, _ dto.UpdateApplicationStatusRequest, _ domain.AuditContext) (dto.UpdateApplicationStatusResponse, error) {
 	return dto.UpdateApplicationStatusResponse{}, nil
+}
+func (s *stubService) BulkUpdateApplicationStatus(_ context.Context, _ dto.BulkApplicationStatusRequest, _ domain.AuditContext) (dto.BulkApplicationStatusResponse, error) {
+	return dto.BulkApplicationStatusResponse{}, nil
 }
 func (s *stubService) ExportApplicationsCSV(_ context.Context, _ repository.ListApplicationsFilter, _ domain.AuditContext) ([]byte, error) {
 	return s.csvBytes, nil
@@ -220,4 +229,14 @@ func TestMyApplicationResponseNeverExposesAdminNotes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("invalid json: %v", err)
 	}
+}
+
+func (s *stubService) GetTaskResponses(_ context.Context, _ string) (dto.TaskResponsesResponse, error) {
+	return dto.TaskResponsesResponse{}, nil
+}
+func (s *stubService) ExportTaskResponsesCSV(_ context.Context, _ string, _ domain.AuditContext) ([]byte, error) {
+	return []byte("a"), nil
+}
+func (s *stubService) ReviewTaskSubmission(_ context.Context, _ string, _ dto.ReviewSubmissionRequest, _ domain.AuditContext) (dto.TaskSubmissionResponse, error) {
+	return dto.TaskSubmissionResponse{}, nil
 }

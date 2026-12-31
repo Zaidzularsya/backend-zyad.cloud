@@ -32,20 +32,21 @@ var allowedThumbnailMIME = map[string]string{
 }
 
 type UpsertBatchMaterialInput struct {
-	WeekLabel          string
-	Title              string
-	Description        string
-	RoleScope          string
-	DurationLabel      string
-	VideoURL           string
-	SortOrder          int
-	IsPublished        bool
-	PDFFileName        string
-	PDFContent         []byte
-	ThumbnailFileName  string
-	ThumbnailContent   []byte
-	RemovePDF          bool
-	RemoveThumbnail    bool
+	WeekLabel         string
+	Phase             string
+	Title             string
+	Description       string
+	RoleScope         string
+	DurationLabel     string
+	VideoURL          string
+	SortOrder         int
+	IsPublished       bool
+	PDFFileName       string
+	PDFContent        []byte
+	ThumbnailFileName string
+	ThumbnailContent  []byte
+	RemovePDF         bool
+	RemoveThumbnail   bool
 }
 
 func toMaterialResponse(m domain.BatchMaterial) dto.BatchMaterialResponse {
@@ -53,6 +54,7 @@ func toMaterialResponse(m domain.BatchMaterial) dto.BatchMaterialResponse {
 		ID:            m.ID,
 		BatchID:       m.BatchID,
 		WeekLabel:     m.WeekLabel,
+		Phase:         string(m.Phase),
 		Title:         m.Title,
 		Description:   m.Description,
 		RoleScope:     string(m.RoleScope),
@@ -79,12 +81,14 @@ func toTaskResponse(t domain.BatchTask) dto.BatchTaskResponse {
 		BatchID:       t.BatchID,
 		Kind:          string(t.Kind),
 		StageLabel:    t.StageLabel,
+		Phase:         string(t.Phase),
 		Title:         t.Title,
 		Description:   t.Description,
 		RoleScope:     string(t.RoleScope),
 		Deliverable:   t.Deliverable,
 		QACriteria:    t.QACriteria,
 		Questions:     qs,
+		Config:        t.Config,
 		WeightPercent: t.WeightPercent,
 		DueAt:         t.DueAt,
 		SortOrder:     t.SortOrder,
@@ -214,6 +218,8 @@ func toTaskSubmissionResponse(s domain.TaskSubmission) dto.TaskSubmissionRespons
 		DemoURL:        s.DemoURL,
 		Notes:          s.Notes,
 		Answers:        answers,
+		AnswerMap:      s.AnswerMap,
+		QuestionScores: s.QuestionScores,
 		QAChecks:       checks,
 		Score:          s.Score,
 		MentorFeedback: s.MentorFeedback,
@@ -285,6 +291,17 @@ func (s *Service) GetAdminBatchControl(ctx context.Context, actorUserID, batchID
 	for _, m := range materials {
 		res.Materials = append(res.Materials, toMaterialResponse(m))
 	}
+	progress, err := s.repo.ListTaskProgress(ctx, batchID)
+	if err != nil {
+		return dto.AdminBatchControlResponse{}, coreerrors.Wrap("TALENT_TASK_PROGRESS_FAILED", "gagal memuat progres pengumpulan", http.StatusInternalServerError, err)
+	}
+	res.TaskProgress = make([]dto.TaskProgressResponse, 0, len(progress))
+	for _, p := range progress {
+		res.TaskProgress = append(res.TaskProgress, dto.TaskProgressResponse{
+			TaskID: p.TaskID, Target: p.Target, Draft: p.Draft,
+			Submitted: p.Submitted, RevisionRequested: p.Revision, Graded: p.Graded,
+		})
+	}
 	for _, t := range tasks {
 		res.Tasks = append(res.Tasks, toTaskResponse(t))
 	}
@@ -297,6 +314,30 @@ func (s *Service) GetAdminBatchControl(ctx context.Context, actorUserID, batchID
 	return res, nil
 }
 
+// participantAccess returns what the participant's status opens in this batch.
+func (s *Service) participantAccess(ctx context.Context, userID, batchID string) (domain.ParticipantAccess, error) {
+	app, err := s.repo.FindApplicationByUserAndBatch(ctx, userID, batchID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return domain.ParticipantAccess{}, coreerrors.New("TALENT_NOT_ENROLLED", "daftar pada batch ini terlebih dahulu untuk membuka isinya", http.StatusForbidden)
+	}
+	if err != nil {
+		return domain.ParticipantAccess{}, coreerrors.Wrap("TALENT_APP_LOOKUP_FAILED", "gagal memeriksa keanggotaan batch", http.StatusInternalServerError, err)
+	}
+	return app.Status.Access(), nil
+}
+
+// parseProgramPhase falls back when an older client does not send the phase.
+func parseProgramPhase(raw string, fallback domain.ProgramPhase) (domain.ProgramPhase, error) {
+	p := domain.ProgramPhase(strings.TrimSpace(raw))
+	if p == "" {
+		return fallback, nil
+	}
+	if !p.Valid() {
+		return "", coreerrors.New("VALIDATION_ERROR", "bagian program harus selection, class, atau project", http.StatusUnprocessableEntity)
+	}
+	return p, nil
+}
+
 func (s *Service) GetMyBatchContent(ctx context.Context, userID, batchID string) (dto.BatchContentBundleResponse, error) {
 	batch, err := s.repo.FindBatchByID(ctx, batchID)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -306,13 +347,9 @@ func (s *Service) GetMyBatchContent(ctx context.Context, userID, batchID string)
 		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
 	}
 
-	// Ensure user has enrolled in this batch (or allow read-only preview of published catalog for open batch).
-	_, appErr := s.repo.FindApplicationByUserAndBatch(ctx, userID, batchID)
-	if appErr != nil && !errors.Is(appErr, repository.ErrNotFound) {
-		return dto.BatchContentBundleResponse{}, coreerrors.Wrap("TALENT_APP_LOOKUP_FAILED", "gagal memeriksa keanggotaan batch", http.StatusInternalServerError, appErr)
-	}
-	if errors.Is(appErr, repository.ErrNotFound) && batch.Status != domain.BatchStatusOpen {
-		return dto.BatchContentBundleResponse{}, coreerrors.New("FORBIDDEN", "anda tidak terdaftar pada batch ini", http.StatusForbidden)
+	access, err := s.participantAccess(ctx, userID, batchID)
+	if err != nil {
+		return dto.BatchContentBundleResponse{}, err
 	}
 
 	materials, err := s.repo.ListBatchMaterials(ctx, batchID, true)
@@ -344,20 +381,35 @@ func (s *Service) GetMyBatchContent(ctx context.Context, userID, batchID string)
 		Schedules:     make([]dto.BatchScheduleResponse, 0, len(schedules)),
 		Submissions:   make([]dto.TaskSubmissionResponse, 0, len(submissions)),
 	}
+	// Work somebody already handed in stays readable, whatever their status is now.
+	submitted := make(map[string]bool, len(submissions))
+	for _, sub := range submissions {
+		submitted[sub.TaskID] = true
+	}
 	for _, m := range materials {
-		res.Materials = append(res.Materials, toMaterialResponse(m))
+		if access.CanOpenMaterial(m.Phase) {
+			res.Materials = append(res.Materials, toMaterialResponse(m))
+		}
 	}
 	for _, t := range tasks {
-		res.Tasks = append(res.Tasks, toTaskResponse(t))
+		if access.CanOpenTask(t.Phase) || submitted[t.ID] {
+			res.Tasks = append(res.Tasks, toTalentTaskResponse(t))
+		}
 	}
 	for _, a := range announcements {
+		if access.Forum == domain.ForumOfficialOnly {
+			if a.Category != domain.ForumCategoryPengumuman {
+				continue
+			}
+			a.Comments = nil
+		}
 		res.Announcements = append(res.Announcements, toAnnouncementResponse(a))
 	}
 	for _, sc := range schedules {
 		res.Schedules = append(res.Schedules, toScheduleResponse(sc))
 	}
 	for _, sub := range submissions {
-		res.Submissions = append(res.Submissions, toTaskSubmissionResponse(sub))
+		res.Submissions = append(res.Submissions, toTalentSubmissionResponse(sub))
 	}
 	return res, nil
 }
@@ -446,6 +498,10 @@ func (s *Service) CreateBatchMaterial(ctx context.Context, batchID, actorUserID 
 	if err != nil {
 		return dto.BatchMaterialResponse{}, err
 	}
+	phase, err := parseProgramPhase(in.Phase, domain.PhaseClass)
+	if err != nil {
+		return dto.BatchMaterialResponse{}, err
+	}
 
 	var createdBy *string
 	if actor := strings.TrimSpace(actorUserID); actor != "" {
@@ -454,6 +510,7 @@ func (s *Service) CreateBatchMaterial(ctx context.Context, batchID, actorUserID 
 	item := domain.BatchMaterial{
 		BatchID:       batchID,
 		WeekLabel:     strings.TrimSpace(in.WeekLabel),
+		Phase:         phase,
 		Title:         title,
 		Description:   strings.TrimSpace(in.Description),
 		RoleScope:     role,
@@ -506,11 +563,16 @@ func (s *Service) UpdateBatchMaterial(ctx context.Context, materialID string, in
 	if err != nil {
 		return dto.BatchMaterialResponse{}, err
 	}
+	phase, err := parseProgramPhase(in.Phase, current.Phase)
+	if err != nil {
+		return dto.BatchMaterialResponse{}, err
+	}
 
 	oldPDFKey := current.PDFObjectKey
 	oldThumbKey := current.ThumbnailObjectKey
 
 	current.WeekLabel = strings.TrimSpace(in.WeekLabel)
+	current.Phase = phase
 	current.Title = title
 	current.Description = strings.TrimSpace(in.Description)
 	current.RoleScope = role
@@ -565,16 +627,59 @@ func (s *Service) DeleteBatchMaterial(ctx context.Context, materialID string) er
 	return nil
 }
 
-func (s *Service) OpenMaterialPDF(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, string, error) {
+func (s *Service) findMaterial(ctx context.Context, materialID string) (domain.BatchMaterial, error) {
+	m, err := s.repo.FindBatchMaterialByID(ctx, materialID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return domain.BatchMaterial{}, coreerrors.New("NOT_FOUND", "materi tidak ditemukan", http.StatusNotFound)
+	}
+	if err != nil {
+		return domain.BatchMaterial{}, coreerrors.Wrap("MATERIAL_LOOKUP_FAILED", "gagal memuat materi", http.StatusInternalServerError, err)
+	}
+	return m, nil
+}
+
+func (s *Service) findMyMaterial(ctx context.Context, userID, materialID string) (domain.BatchMaterial, error) {
+	m, err := s.findMaterial(ctx, materialID)
+	if err != nil {
+		return domain.BatchMaterial{}, err
+	}
+	if !m.IsPublished {
+		return domain.BatchMaterial{}, coreerrors.New("NOT_FOUND", "materi tidak ditemukan", http.StatusNotFound)
+	}
+	access, err := s.participantAccess(ctx, userID, m.BatchID)
+	if err != nil {
+		return domain.BatchMaterial{}, err
+	}
+	if !access.CanOpenMaterial(m.Phase) {
+		return domain.BatchMaterial{}, coreerrors.New("TALENT_STATUS_NO_ACCESS", "materi ini belum terbuka untuk status Anda di batch ini", http.StatusForbidden)
+	}
+	return m, nil
+}
+
+// OpenMaterialPDF serves the admin console, drafts included.
+func (s *Service) OpenMaterialPDF(ctx context.Context, materialID string) (io.ReadCloser, string, string, error) {
+	m, err := s.findMaterial(ctx, materialID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return s.openMaterialPDF(ctx, m)
+}
+
+// OpenMyMaterialPDF serves talents: published material their status opens.
+func (s *Service) OpenMyMaterialPDF(ctx context.Context, userID, materialID string) (io.ReadCloser, string, string, error) {
+	m, err := s.findMyMaterial(ctx, userID, materialID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return s.openMaterialPDF(ctx, m)
+}
+
+func (s *Service) openMaterialPDF(ctx context.Context, m domain.BatchMaterial) (io.ReadCloser, string, string, error) {
 	if s.docStorage == nil {
 		return nil, "", "", coreerrors.New("STORAGE_UNAVAILABLE", "penyimpanan file belum dikonfigurasi", http.StatusServiceUnavailable)
 	}
-	m, err := s.repo.FindBatchMaterialByID(ctx, materialID)
-	if errors.Is(err, repository.ErrNotFound) || (requirePublished && !m.IsPublished) || m.PDFObjectKey == "" {
+	if m.PDFObjectKey == "" {
 		return nil, "", "", coreerrors.New("NOT_FOUND", "file PDF materi tidak ditemukan", http.StatusNotFound)
-	}
-	if err != nil {
-		return nil, "", "", coreerrors.Wrap("MATERIAL_LOOKUP_FAILED", "gagal memuat materi", http.StatusInternalServerError, err)
 	}
 	rc, ct, err := s.docStorage.Open(ctx, m.PDFObjectKey)
 	if err != nil {
@@ -586,16 +691,30 @@ func (s *Service) OpenMaterialPDF(ctx context.Context, materialID string, requir
 	return rc, ct, m.PDFFileName, nil
 }
 
-func (s *Service) OpenMaterialThumbnail(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, error) {
+// OpenMaterialThumbnail serves the admin console, drafts included.
+func (s *Service) OpenMaterialThumbnail(ctx context.Context, materialID string) (io.ReadCloser, string, error) {
+	m, err := s.findMaterial(ctx, materialID)
+	if err != nil {
+		return nil, "", err
+	}
+	return s.openMaterialThumbnail(ctx, m)
+}
+
+// OpenMyMaterialThumbnail serves talents: published material their status opens.
+func (s *Service) OpenMyMaterialThumbnail(ctx context.Context, userID, materialID string) (io.ReadCloser, string, error) {
+	m, err := s.findMyMaterial(ctx, userID, materialID)
+	if err != nil {
+		return nil, "", err
+	}
+	return s.openMaterialThumbnail(ctx, m)
+}
+
+func (s *Service) openMaterialThumbnail(ctx context.Context, m domain.BatchMaterial) (io.ReadCloser, string, error) {
 	if s.docStorage == nil {
 		return nil, "", coreerrors.New("STORAGE_UNAVAILABLE", "penyimpanan file belum dikonfigurasi", http.StatusServiceUnavailable)
 	}
-	m, err := s.repo.FindBatchMaterialByID(ctx, materialID)
-	if errors.Is(err, repository.ErrNotFound) || (requirePublished && !m.IsPublished) || m.ThumbnailObjectKey == "" {
+	if m.ThumbnailObjectKey == "" {
 		return nil, "", coreerrors.New("NOT_FOUND", "thumbnail materi tidak ditemukan", http.StatusNotFound)
-	}
-	if err != nil {
-		return nil, "", coreerrors.Wrap("MATERIAL_LOOKUP_FAILED", "gagal memuat materi", http.StatusInternalServerError, err)
 	}
 	rc, ct, err := s.docStorage.Open(ctx, m.ThumbnailObjectKey)
 	if err != nil {
@@ -635,16 +754,30 @@ func (s *Service) CreateBatchTask(ctx context.Context, batchID, actorUserID stri
 	if actor := strings.TrimSpace(actorUserID); actor != "" {
 		createdBy = &actor
 	}
+	defaultPhase := domain.PhaseClass
+	if kind == domain.TaskKindProjectRequirement {
+		defaultPhase = domain.PhaseProject
+	}
+	phase, err := parseProgramPhase(req.Phase, defaultPhase)
+	if err != nil {
+		return dto.BatchTaskResponse{}, err
+	}
+	cfg, err := prepareTaskContent(kind, &req, domain.TaskConfig{}, isPub)
+	if err != nil {
+		return dto.BatchTaskResponse{}, err
+	}
 	saved, err := s.repo.CreateBatchTask(ctx, domain.BatchTask{
 		BatchID:       batchID,
 		Kind:          kind,
 		StageLabel:    strings.TrimSpace(req.StageLabel),
+		Phase:         phase,
 		Title:         strings.TrimSpace(req.Title),
 		Description:   strings.TrimSpace(req.Description),
 		RoleScope:     role,
 		Deliverable:   strings.TrimSpace(req.Deliverable),
 		QACriteria:    strings.TrimSpace(req.QACriteria),
 		Questions:     req.Questions,
+		Config:        cfg,
 		WeightPercent: req.WeightPercent,
 		DueAt:         req.DueAt,
 		SortOrder:     req.SortOrder,
@@ -676,8 +809,35 @@ func (s *Service) UpdateBatchTask(ctx context.Context, taskID string, req dto.Up
 	if !role.Valid() {
 		return dto.BatchTaskResponse{}, coreerrors.New("VALIDATION_ERROR", "target peran tidak valid", http.StatusUnprocessableEntity)
 	}
+	isPub := current.IsPublished
+	if req.IsPublished != nil {
+		isPub = *req.IsPublished
+	}
+	phase, err := parseProgramPhase(req.Phase, current.Phase)
+	if err != nil {
+		return dto.BatchTaskResponse{}, err
+	}
+	cfg, err := prepareTaskContent(kind, &req, current.Config, isPub)
+	if err != nil {
+		return dto.BatchTaskResponse{}, err
+	}
+	hasWork, err := s.repo.TaskHasFinalSubmissions(ctx, taskID)
+	if err != nil {
+		return dto.BatchTaskResponse{}, coreerrors.Wrap("SUBMISSION_LOOKUP_FAILED", "gagal memeriksa pengumpulan peserta", http.StatusInternalServerError, err)
+	}
+	if hasWork {
+		if kind != current.Kind {
+			return dto.BatchTaskResponse{}, coreerrors.New("TASK_HAS_SUBMISSIONS", "tipe tidak bisa diganti karena sudah ada pengumpulan peserta", http.StatusConflict)
+		}
+		if err := domain.CheckQuestionsStillMatch(current.Questions, req.Questions); err != nil {
+			return dto.BatchTaskResponse{}, coreerrors.New("TASK_HAS_SUBMISSIONS", err.Error(), http.StatusConflict)
+		}
+	}
+	current.Config = cfg
+	current.IsPublished = isPub
 	current.Kind = kind
 	current.StageLabel = strings.TrimSpace(req.StageLabel)
+	current.Phase = phase
 	current.Title = strings.TrimSpace(req.Title)
 	current.Description = strings.TrimSpace(req.Description)
 	current.RoleScope = role
@@ -687,9 +847,6 @@ func (s *Service) UpdateBatchTask(ctx context.Context, taskID string, req dto.Up
 	current.WeightPercent = req.WeightPercent
 	current.DueAt = req.DueAt
 	current.SortOrder = req.SortOrder
-	if req.IsPublished != nil {
-		current.IsPublished = *req.IsPublished
-	}
 	saved, err := s.repo.UpdateBatchTask(ctx, current)
 	if err != nil {
 		return dto.BatchTaskResponse{}, coreerrors.Wrap("TASK_UPDATE_FAILED", "gagal memperbarui tugas/proyek", http.StatusInternalServerError, err)
@@ -701,6 +858,9 @@ func (s *Service) DeleteBatchTask(ctx context.Context, taskID string) error {
 	err := s.repo.DeleteBatchTask(ctx, taskID)
 	if errors.Is(err, repository.ErrNotFound) {
 		return coreerrors.New("NOT_FOUND", "tugas/proyek tidak ditemukan", http.StatusNotFound)
+	}
+	if errors.Is(err, repository.ErrTaskHasSubmissions) {
+		return coreerrors.New("TASK_HAS_SUBMISSIONS", "item ini sudah berisi pekerjaan peserta sehingga tidak bisa dihapus. Ubah menjadi draf untuk menyembunyikannya", http.StatusConflict)
 	}
 	if err != nil {
 		return coreerrors.Wrap("TASK_DELETE_FAILED", "gagal menghapus tugas/proyek", http.StatusInternalServerError, err)
@@ -849,32 +1009,29 @@ func (s *Service) DeleteBatchAnnouncement(ctx context.Context, id string) error 
 	return nil
 }
 
-func (s *Service) ensureTalentBatchWritable(ctx context.Context, userID, batchID string) (domain.Application, error) {
+func (s *Service) ensureForumWritable(ctx context.Context, userID, batchID string) error {
 	batch, err := s.repo.FindBatchByID(ctx, batchID)
 	if errors.Is(err, repository.ErrNotFound) {
-		return domain.Application{}, coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
+		return coreerrors.New("TALENT_BATCH_NOT_FOUND", "batch tidak ditemukan", http.StatusNotFound)
 	}
 	if err != nil {
-		return domain.Application{}, coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
+		return coreerrors.Wrap("TALENT_BATCH_LOOKUP_FAILED", "gagal memuat batch", http.StatusInternalServerError, err)
 	}
 	if batch.Status == domain.BatchStatusClosed || batch.Status == domain.BatchStatusArchived {
-		return domain.Application{}, coreerrors.New("TALENT_BATCH_CLOSED", "batch ini dalam mode arsip baca-saja", http.StatusConflict)
+		return coreerrors.New("TALENT_BATCH_CLOSED", "batch ini dalam mode arsip baca-saja", http.StatusConflict)
 	}
-	app, appErr := s.repo.FindApplicationByUserAndBatch(ctx, userID, batchID)
-	if errors.Is(appErr, repository.ErrNotFound) {
-		return domain.Application{}, coreerrors.New("FORBIDDEN", "daftar pada batch ini terlebih dahulu untuk berinteraksi di forum", http.StatusForbidden)
+	access, err := s.participantAccess(ctx, userID, batchID)
+	if err != nil {
+		return err
 	}
-	if appErr != nil {
-		return domain.Application{}, coreerrors.Wrap("TALENT_APP_LOOKUP_FAILED", "gagal memeriksa keanggotaan batch", http.StatusInternalServerError, appErr)
+	if access.Forum != domain.ForumWrite {
+		return coreerrors.New("TALENT_STATUS_NO_ACCESS", "forum hanya bisa diikuti peserta kelas dan tim proyek", http.StatusForbidden)
 	}
-	if app.Status == domain.StatusRejected {
-		return domain.Application{}, coreerrors.New("FORBIDDEN", "periode batch ini berstatus arsip baca-saja pada akun Anda", http.StatusForbidden)
-	}
-	return app, nil
+	return nil
 }
 
 func (s *Service) CreateMyForumPost(ctx context.Context, userID, batchID string, req dto.CreateTalentForumPostRequest) (dto.BatchAnnouncementResponse, error) {
-	if _, err := s.ensureTalentBatchWritable(ctx, userID, batchID); err != nil {
+	if err := s.ensureForumWritable(ctx, userID, batchID); err != nil {
 		return dto.BatchAnnouncementResponse{}, err
 	}
 	cat := domain.ForumPostCategory(strings.TrimSpace(req.Category))
@@ -931,7 +1088,7 @@ func (s *Service) CreateForumComment(ctx context.Context, actorUserID, announcem
 		return dto.BatchAnnouncementCommentResponse{}, coreerrors.Wrap("FORUM_POST_LOOKUP_FAILED", "gagal memuat kiriman", http.StatusInternalServerError, err)
 	}
 	if !asMentor {
-		if _, err := s.ensureTalentBatchWritable(ctx, actorUserID, post.BatchID); err != nil {
+		if err := s.ensureForumWritable(ctx, actorUserID, post.BatchID); err != nil {
 			return dto.BatchAnnouncementCommentResponse{}, err
 		}
 	}
@@ -981,6 +1138,11 @@ func (s *Service) ToggleAnnouncementLike(ctx context.Context, userID, announceme
 	if err != nil {
 		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_POST_LOOKUP_FAILED", "gagal memuat kiriman", http.StatusInternalServerError, err)
 	}
+	if !asAdmin {
+		if err := s.ensureForumWritable(ctx, userID, post.BatchID); err != nil {
+			return dto.ForumToggleResponse{}, err
+		}
+	}
 	active, count, err := s.repo.ToggleBatchAnnouncementLike(ctx, post.ID, userID)
 	if err != nil {
 		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_LIKE_FAILED", "gagal memperbarui status suka", http.StatusInternalServerError, err)
@@ -996,6 +1158,11 @@ func (s *Service) ToggleAnnouncementBookmark(ctx context.Context, userID, announ
 	if err != nil {
 		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_POST_LOOKUP_FAILED", "gagal memuat kiriman", http.StatusInternalServerError, err)
 	}
+	if !asAdmin {
+		if err := s.ensureForumWritable(ctx, userID, post.BatchID); err != nil {
+			return dto.ForumToggleResponse{}, err
+		}
+	}
 	active, err := s.repo.ToggleBatchAnnouncementBookmark(ctx, post.ID, userID)
 	if err != nil {
 		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_BOOKMARK_FAILED", "gagal memperbarui simpanan", http.StatusInternalServerError, err)
@@ -1003,11 +1170,18 @@ func (s *Service) ToggleAnnouncementBookmark(ctx context.Context, userID, announ
 	return dto.ForumToggleResponse{Active: active}, nil
 }
 
-func (s *Service) ToggleCommentLike(ctx context.Context, userID, commentID string) (dto.ForumToggleResponse, error) {
-	if _, err := s.repo.FindBatchAnnouncementCommentByID(ctx, commentID); errors.Is(err, repository.ErrNotFound) {
+func (s *Service) ToggleCommentLike(ctx context.Context, userID, commentID string, asAdmin bool) (dto.ForumToggleResponse, error) {
+	comment, err := s.repo.FindBatchAnnouncementCommentByID(ctx, commentID)
+	if errors.Is(err, repository.ErrNotFound) {
 		return dto.ForumToggleResponse{}, coreerrors.New("NOT_FOUND", "komentar tidak ditemukan", http.StatusNotFound)
-	} else if err != nil {
+	}
+	if err != nil {
 		return dto.ForumToggleResponse{}, coreerrors.Wrap("FORUM_COMMENT_LOOKUP_FAILED", "gagal memuat komentar", http.StatusInternalServerError, err)
+	}
+	if !asAdmin {
+		if err := s.ensureForumWritable(ctx, userID, comment.BatchID); err != nil {
+			return dto.ForumToggleResponse{}, err
+		}
 	}
 	active, count, err := s.repo.ToggleBatchCommentLike(ctx, commentID, userID)
 	if err != nil {
@@ -1186,15 +1360,16 @@ func (s *Service) UpsertMyTaskSubmission(ctx context.Context, userID, taskID str
 		return dto.TaskSubmissionResponse{}, coreerrors.New("TALENT_BATCH_CLOSED", "batch ini sudah ditutup sehingga pengumpulan tidak dapat diubah", http.StatusConflict)
 	}
 
-	app, appErr := s.repo.FindApplicationByUserAndBatch(ctx, userID, task.BatchID)
-	if errors.Is(appErr, repository.ErrNotFound) {
-		return dto.TaskSubmissionResponse{}, coreerrors.New("FORBIDDEN", "daftar pada batch ini terlebih dahulu sebelum mengumpulkan tugas", http.StatusForbidden)
+	access, err := s.participantAccess(ctx, userID, task.BatchID)
+	if err != nil {
+		return dto.TaskSubmissionResponse{}, err
 	}
-	if appErr != nil {
-		return dto.TaskSubmissionResponse{}, coreerrors.Wrap("TALENT_APP_LOOKUP_FAILED", "gagal memeriksa keanggotaan batch", http.StatusInternalServerError, appErr)
+	if !access.CanSubmitTask(task.Phase) {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("TALENT_STATUS_NO_ACCESS", "tugas ini tidak terbuka untuk status Anda di batch ini", http.StatusForbidden)
 	}
-	if app.Status == domain.StatusRejected {
-		return dto.TaskSubmissionResponse{}, coreerrors.New("FORBIDDEN", "periode batch ini berstatus arsip pada akun Anda", http.StatusForbidden)
+
+	if task.Config.Closed {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("TASK_CLOSED", "kuesioner ini sudah ditutup", http.StatusConflict)
 	}
 
 	existing, exErr := s.repo.FindTaskSubmissionByTaskAndUser(ctx, taskID, userID)
@@ -1216,8 +1391,13 @@ func (s *Service) UpsertMyTaskSubmission(ctx context.Context, userID, taskID str
 
 	notes := strings.TrimSpace(req.Notes)
 	answers := req.Answers
-	if answers == nil {
-		answers = make([]string, 0)
+	var answerMap domain.AnswerMap
+	if task.Kind == domain.TaskKindQuestionnaire {
+		answerMap, err = cleanQuestionnaireAnswers(task.Questions, req, status == domain.SubmissionStatusSubmitted)
+		if err != nil {
+			return dto.TaskSubmissionResponse{}, coreerrors.New("VALIDATION_ERROR", err.Error(), http.StatusUnprocessableEntity)
+		}
+		answers = positionalAnswers(task.Questions, answerMap)
 	}
 	checks := req.QAChecks
 	if checks == nil {
@@ -1225,13 +1405,7 @@ func (s *Service) UpsertMyTaskSubmission(ctx context.Context, userID, taskID str
 	}
 
 	if status == domain.SubmissionStatusSubmitted {
-		if task.Kind == domain.TaskKindQuestionnaire {
-			for i, q := range task.Questions {
-				if q.Required && (i >= len(answers) || strings.TrimSpace(answers[i]) == "") {
-					return dto.TaskSubmissionResponse{}, coreerrors.New("VALIDATION_ERROR", fmt.Sprintf("pertanyaan kuesioner nomor %d wajib diisi", i+1), http.StatusUnprocessableEntity)
-				}
-			}
-		} else if subURL == "" && demoURL == "" && notes == "" {
+		if task.Kind != domain.TaskKindQuestionnaire && subURL == "" && demoURL == "" && notes == "" {
 			return dto.TaskSubmissionResponse{}, coreerrors.New("VALIDATION_ERROR", "isi minimal tautan repositori/dokumen, tautan demo/video, atau catatan hasil sebelum mengumpulkan", http.StatusUnprocessableEntity)
 		}
 	}
@@ -1242,7 +1416,7 @@ func (s *Service) UpsertMyTaskSubmission(ctx context.Context, userID, taskID str
 		submittedAt = &now
 	}
 
-	saved, err := s.repo.UpsertTaskSubmission(ctx, domain.TaskSubmission{
+	next := domain.TaskSubmission{
 		TaskID:        taskID,
 		BatchID:       task.BatchID,
 		UserID:        userID,
@@ -1251,11 +1425,19 @@ func (s *Service) UpsertMyTaskSubmission(ctx context.Context, userID, taskID str
 		DemoURL:       demoURL,
 		Notes:         notes,
 		Answers:       answers,
+		AnswerMap:     answerMap,
 		QAChecks:      checks,
 		SubmittedAt:   submittedAt,
-	})
+	}
+	if status == domain.SubmissionStatusSubmitted && task.Kind == domain.TaskKindQuestionnaire {
+		applyAutoScore(task, &next)
+	}
+	saved, err := s.repo.UpsertTaskSubmission(ctx, next)
+	if errors.Is(err, repository.ErrAlreadyGraded) {
+		return dto.TaskSubmissionResponse{}, coreerrors.New("TASK_ALREADY_GRADED", "pengumpulan ini sudah dinilai mentor dan tidak dapat diubah lagi", http.StatusConflict)
+	}
 	if err != nil {
 		return dto.TaskSubmissionResponse{}, coreerrors.Wrap("SUBMISSION_SAVE_FAILED", "gagal menyimpan pengumpulan tugas", http.StatusInternalServerError, err)
 	}
-	return toTaskSubmissionResponse(saved), nil
+	return toTalentSubmissionResponse(saved), nil
 }
