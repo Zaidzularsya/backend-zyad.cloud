@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -38,7 +37,7 @@ type Repository interface {
 	UpsertApplication(ctx context.Context, a domain.Application) (domain.Application, error)
 	UpdateMyApplication(ctx context.Context, a domain.Application) (domain.Application, error)
 	RequestDataDeletion(ctx context.Context, applicationID, userID string, requestedAt time.Time, audit domain.AuditContext) (domain.Application, error)
-	UpdateApplicationStatus(ctx context.Context, id string, status domain.ApplicationStatus, adminNotes, reviewerID string, reviewedAt time.Time, audit domain.AuditContext) (domain.Application, domain.ApplicationStatus, error)
+	ChangeApplicationStatus(ctx context.Context, id string, decide func(domain.Application) (domain.StatusDecision, error), reviewedAt time.Time, audit domain.AuditContext) (domain.Application, domain.StatusDecision, error)
 	ListApplications(ctx context.Context, f repository.ListApplicationsFilter) ([]domain.Application, int, domain.ApplicationSummary, error)
 	ExportApplications(ctx context.Context, f repository.ListApplicationsFilter, audit domain.AuditContext) ([]domain.Application, error)
 	ListDocumentsByUser(ctx context.Context, userID string) ([]domain.Document, error)
@@ -81,6 +80,12 @@ type Repository interface {
 	ListTaskSubmissionsByBatchAndUser(ctx context.Context, batchID, userID string) ([]domain.TaskSubmission, error)
 	FindTaskSubmissionByTaskAndUser(ctx context.Context, taskID, userID string) (domain.TaskSubmission, error)
 	UpsertTaskSubmission(ctx context.Context, s domain.TaskSubmission) (domain.TaskSubmission, error)
+	FindTaskSubmissionByID(ctx context.Context, id string) (domain.TaskSubmission, error)
+	TaskHasFinalSubmissions(ctx context.Context, taskID string) (bool, error)
+	ListTaskProgress(ctx context.Context, batchID string) ([]domain.TaskProgress, error)
+	ListTaskRespondents(ctx context.Context, taskID string) ([]domain.TaskRespondent, error)
+	ReviewTaskSubmission(ctx context.Context, in domain.SubmissionReview, audit domain.AuditContext) (domain.TaskSubmission, error)
+	LogTaskResponsesExport(ctx context.Context, taskID string, rowCount int, audit domain.AuditContext) error
 }
 
 type StatusEmailInput struct {
@@ -88,6 +93,7 @@ type StatusEmailInput struct {
 	FullName   string
 	BatchTitle string
 	Status     domain.ApplicationStatus
+	Level      domain.LevelResult
 	PortalURL  string
 }
 
@@ -240,7 +246,7 @@ func (s *Service) SubmitMyApplication(ctx context.Context, userID, userEmail str
 	// Prevent overwriting a record that has already moved past initial review via POST.
 	existing, err := s.repo.FindApplicationByUserAndBatch(ctx, userID, batch.ID)
 	if err == nil && existing.Status != domain.StatusRegistered {
-		return dto.MyApplicationResponse{}, coreerrors.New("TALENT_APPLICATION_LOCKED", "pendaftaran Anda sedang dalam proses seleksi; gunakan pembaruan profil untuk mengubah kontak atau harapan rate", http.StatusConflict)
+		return dto.MyApplicationResponse{}, coreerrors.New("TALENT_APPLICATION_LOCKED", "pendaftaran Anda sudah diproses; gunakan pembaruan profil untuk mengubah kontak atau harapan rate", http.StatusConflict)
 	}
 	if err != nil && !errors.Is(err, repository.ErrNotFound) {
 		return dto.MyApplicationResponse{}, coreerrors.Wrap("TALENT_APPLICATION_LOOKUP_FAILED", "failed to check existing application", http.StatusInternalServerError, err)
@@ -542,11 +548,16 @@ func (s *Service) ListApplications(ctx context.Context, f repository.ListApplica
 		Items: respItems,
 		Summary: dto.AdminApplicationSummaryResponse{
 			Total:      summary.Total,
-			Registered: summary.Registered,
-			Invited:    summary.Invited,
-			Accepted:   summary.Accepted,
-			Waitlisted: summary.Waitlisted,
-			Rejected:   summary.Rejected,
+			Registered: summary.Counts[domain.StatusRegistered],
+			Invited:    summary.Counts[domain.StatusInvited],
+			Accepted:   summary.Counts[domain.StatusAccepted],
+			Waitlisted: summary.Counts[domain.StatusWaitlisted],
+			Rejected:   summary.Counts[domain.StatusRejected],
+			Project:    summary.Counts[domain.StatusProject],
+			Listener:   summary.Counts[domain.StatusListener],
+			Graduated:  summary.Counts[domain.StatusGraduated],
+			Alumni:     summary.Counts[domain.StatusAlumni],
+			Withdrawn:  summary.Counts[domain.StatusWithdrawn],
 		},
 		Total:   total,
 		Page:    f.Page,
@@ -565,54 +576,6 @@ func (s *Service) GetApplication(ctx context.Context, id string) (dto.AdminAppli
 	return toAdminApplication(app), nil
 }
 
-func (s *Service) UpdateApplicationStatus(ctx context.Context, id string, req dto.UpdateApplicationStatusRequest, audit domain.AuditContext) (dto.UpdateApplicationStatusResponse, error) {
-	st := domain.ApplicationStatus(strings.TrimSpace(req.Status))
-	if !st.Valid() {
-		return dto.UpdateApplicationStatusResponse{}, coreerrors.New("VALIDATION_ERROR", "status pendaftaran tidak valid", http.StatusUnprocessableEntity)
-	}
-	current, err := s.repo.FindApplicationByID(ctx, id)
-	if errors.Is(err, repository.ErrNotFound) {
-		return dto.UpdateApplicationStatusResponse{}, coreerrors.New("TALENT_APPLICATION_NOT_FOUND", "pendaftaran tidak ditemukan", http.StatusNotFound)
-	}
-	if err != nil {
-		return dto.UpdateApplicationStatusResponse{}, coreerrors.Wrap("TALENT_APPLICATION_LOOKUP_FAILED", "failed to load application", http.StatusInternalServerError, err)
-	}
-
-	notes := current.AdminNotes
-	if req.AdminNotes != nil {
-		notes = strings.TrimSpace(*req.AdminNotes)
-	}
-	updated, prevStatus, err := s.repo.UpdateApplicationStatus(ctx, id, st, notes, audit.ActorUserID, s.now().UTC(), audit)
-	if errors.Is(err, repository.ErrNotFound) {
-		return dto.UpdateApplicationStatusResponse{}, coreerrors.New("TALENT_APPLICATION_NOT_FOUND", "pendaftaran tidak ditemukan", http.StatusNotFound)
-	}
-	if err != nil {
-		return dto.UpdateApplicationStatusResponse{}, coreerrors.Wrap("TALENT_STATUS_UPDATE_FAILED", "gagal memperbarui status pendaftaran", http.StatusInternalServerError, err)
-	}
-
-	out := dto.UpdateApplicationStatusResponse{
-		Application: toAdminApplication(updated),
-	}
-	shouldNotify := prevStatus != st
-	if req.NotifyEmail != nil {
-		shouldNotify = *req.NotifyEmail
-	}
-	if shouldNotify && s.notifier != nil && strings.TrimSpace(updated.Email) != "" {
-		if nerr := s.notifier.SendStatusUpdate(ctx, StatusEmailInput{
-			To:         updated.Email,
-			FullName:   updated.FullName,
-			BatchTitle: updated.BatchTitle,
-			Status:     updated.Status,
-			PortalURL:  s.portalURL + "/app/talent/status",
-		}); nerr != nil {
-			out.EmailError = nerr.Error()
-		} else {
-			out.EmailNotified = true
-		}
-	}
-	return out, nil
-}
-
 func (s *Service) ExportApplicationsCSV(ctx context.Context, f repository.ListApplicationsFilter, audit domain.AuditContext) ([]byte, error) {
 	items, err := s.repo.ExportApplications(ctx, f, audit)
 	if err != nil {
@@ -626,7 +589,7 @@ func (s *Service) ExportApplicationsCSV(ctx context.Context, f repository.ListAp
 		"Latar Belakang", "Minat Peran", "Jam Luang/Minggu",
 		"Harapan Rate (Rp)", "Satuan Rate", "Catatan Rate",
 		"Perangkat", "Ringkasan Pengalaman", "Alasan Ikut", "Portofolio",
-		"Persetujuan Penawaran Klien", "Catatan Admin", "Permintaan Hapus Data", "Tanggal Daftar (UTC)",
+		"Persetujuan Penawaran Klien", "Catatan Admin", "Permintaan Hapus Data", "Tanggal Daftar (UTC)", "Hasil Level",
 	}
 	if err := w.Write(header); err != nil {
 		return nil, err
@@ -663,6 +626,7 @@ func (s *Service) ExportApplicationsCSV(ctx context.Context, f repository.ListAp
 			domain.SanitizeCSVCell(a.AdminNotes),
 			delReq,
 			a.CreatedAt.UTC().Format(time.RFC3339),
+			string(a.Level),
 		}
 		if err := w.Write(row); err != nil {
 			return nil, err
@@ -724,6 +688,7 @@ func toAdminBatch(b domain.Batch, now time.Time) dto.AdminBatchResponse {
 		EndsAt:               b.EndsAt,
 		ApplicationCount:     b.ApplicationCount,
 		StatusCounts:         counts,
+		SeatsTaken:           b.SeatsTaken(),
 		MaterialCount:        b.MaterialCount,
 		TaskCount:            b.TaskCount,
 		AnnouncementCount:    b.AnnouncementCount,
@@ -761,6 +726,9 @@ func toMyApplication(a domain.Application) dto.MyApplicationResponse {
 		ConsentClientSharing:    a.ConsentClientSharing,
 		ConsentClientSharingAt:  a.ConsentClientSharingAt,
 		Status:                  string(a.Status),
+		StatusLabel:             a.StatusLabel(),
+		LevelResult:             string(a.Level),
+		Access:                  toAccessResponse(a.Status.Access()),
 		DataDeletionRequestedAt: a.DataDeletionRequestedAt,
 		CreatedAt:               a.CreatedAt,
 		UpdatedAt:               a.UpdatedAt,
@@ -794,6 +762,12 @@ func toAdminApplication(a domain.Application) dto.AdminApplicationResponse {
 		ConsentClientSharing:    a.ConsentClientSharing,
 		ConsentClientSharingAt:  a.ConsentClientSharingAt,
 		Status:                  string(a.Status),
+		StatusLabel:             a.StatusLabel(),
+		LevelResult:             string(a.Level),
+		SeatsTaken:              a.BatchSeatsTaken,
+		BatchCapacity:           a.BatchCapacity,
+		NextOptions:             toStatusOptions(a, a.Status.NextOptions()),
+		CorrectionOptions:       toStatusOptions(a, a.CorrectionOptions()),
 		AdminNotes:              a.AdminNotes,
 		ReviewedBy:              a.ReviewedBy,
 		ReviewedAt:              a.ReviewedAt,
@@ -801,27 +775,4 @@ func toAdminApplication(a domain.Application) dto.AdminApplicationResponse {
 		CreatedAt:               a.CreatedAt,
 		UpdatedAt:               a.UpdatedAt,
 	}
-}
-
-// BuildStatusEmailText composes a clear Bahasa Indonesia email when an applicant's status changes.
-func BuildStatusEmailText(in StatusEmailInput) (subject, body string) {
-	subject = fmt.Sprintf("Pembaruan Status Pendaftaran %s: %s", in.BatchTitle, in.Status.LabelID())
-	var detail string
-	switch in.Status {
-	case domain.StatusInvited:
-		detail = "Selamat, Anda diundang ke tahap seleksi tugas mandiri. Silakan cek detail langkah selanjutnya di portal talent."
-	case domain.StatusAccepted:
-		detail = "Selamat, Anda diterima sebagai peserta batch ini. Pantau informasi jadwal orientasi di portal talent."
-	case domain.StatusWaitlisted:
-		detail = "Pendaftaran Anda saat ini masuk dalam daftar cadangan. Kami akan menghubungi kembali bila kursi tersedia."
-	case domain.StatusRejected:
-		detail = "Terima kasih sudah mendaftar. Untuk batch kali ini Anda belum terpilih, dan Anda tetap dapat mendaftar kembali pada batch berikutnya."
-	default:
-		detail = "Pendaftaran Anda telah tercatat di portal talent Zyad Cloud."
-	}
-	body = fmt.Sprintf(
-		"Halo %s,\n\nStatus pendaftaran Anda untuk %s kini diperbarui menjadi: %s.\n\n%s\n\nPantau status Anda di:\n%s\n\nSalam,\nTim Zyad Cloud",
-		in.FullName, in.BatchTitle, in.Status.LabelID(), detail, in.PortalURL,
-	)
-	return subject, body
 }

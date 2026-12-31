@@ -44,9 +44,11 @@ type ServiceAPI interface {
 	DeleteForumComment(ctx context.Context, actorUserID, commentID string, asAdmin bool) error
 	ToggleAnnouncementLike(ctx context.Context, userID, announcementID string, asAdmin bool) (dto.ForumToggleResponse, error)
 	ToggleAnnouncementBookmark(ctx context.Context, userID, announcementID string, asAdmin bool) (dto.ForumToggleResponse, error)
-	ToggleCommentLike(ctx context.Context, userID, commentID string) (dto.ForumToggleResponse, error)
-	OpenMaterialPDF(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, string, error)
-	OpenMaterialThumbnail(ctx context.Context, materialID string, requirePublished bool) (io.ReadCloser, string, error)
+	ToggleCommentLike(ctx context.Context, userID, commentID string, asAdmin bool) (dto.ForumToggleResponse, error)
+	OpenMaterialPDF(ctx context.Context, materialID string) (io.ReadCloser, string, string, error)
+	OpenMyMaterialPDF(ctx context.Context, userID, materialID string) (io.ReadCloser, string, string, error)
+	OpenMaterialThumbnail(ctx context.Context, materialID string) (io.ReadCloser, string, error)
+	OpenMyMaterialThumbnail(ctx context.Context, userID, materialID string) (io.ReadCloser, string, error)
 
 	ListBatches(ctx context.Context) ([]dto.AdminBatchResponse, error)
 	GetAdminBatchControl(ctx context.Context, actorUserID, batchID string) (dto.AdminBatchControlResponse, error)
@@ -58,6 +60,9 @@ type ServiceAPI interface {
 	CreateBatchTask(ctx context.Context, batchID, actorUserID string, req dto.UpsertBatchTaskRequest) (dto.BatchTaskResponse, error)
 	UpdateBatchTask(ctx context.Context, taskID string, req dto.UpsertBatchTaskRequest) (dto.BatchTaskResponse, error)
 	DeleteBatchTask(ctx context.Context, taskID string) error
+	GetTaskResponses(ctx context.Context, taskID string) (dto.TaskResponsesResponse, error)
+	ExportTaskResponsesCSV(ctx context.Context, taskID string, audit domain.AuditContext) ([]byte, error)
+	ReviewTaskSubmission(ctx context.Context, submissionID string, req dto.ReviewSubmissionRequest, audit domain.AuditContext) (dto.TaskSubmissionResponse, error)
 	CreateBatchAnnouncement(ctx context.Context, batchID, actorUserID string, req dto.UpsertBatchAnnouncementRequest) (dto.BatchAnnouncementResponse, error)
 	UpdateBatchAnnouncement(ctx context.Context, id string, req dto.UpsertBatchAnnouncementRequest) (dto.BatchAnnouncementResponse, error)
 	DeleteBatchAnnouncement(ctx context.Context, id string) error
@@ -67,6 +72,7 @@ type ServiceAPI interface {
 	ListApplications(ctx context.Context, f repository.ListApplicationsFilter) (dto.AdminApplicationListResponse, error)
 	GetApplication(ctx context.Context, id string) (dto.AdminApplicationResponse, error)
 	UpdateApplicationStatus(ctx context.Context, id string, req dto.UpdateApplicationStatusRequest, audit domain.AuditContext) (dto.UpdateApplicationStatusResponse, error)
+	BulkUpdateApplicationStatus(ctx context.Context, req dto.BulkApplicationStatusRequest, audit domain.AuditContext) (dto.BulkApplicationStatusResponse, error)
 	ExportApplicationsCSV(ctx context.Context, f repository.ListApplicationsFilter, audit domain.AuditContext) ([]byte, error)
 }
 
@@ -130,6 +136,9 @@ func (h *Handler) RegisterPlatformRoutes(protected *gin.RouterGroup) {
 	group.POST("/batches/:id/tasks", permissionmiddleware.Require(h.checker, PermTalentManage), h.CreateAdminBatchTask)
 	group.PATCH("/tasks/:taskId", permissionmiddleware.Require(h.checker, PermTalentManage), h.UpdateAdminBatchTask)
 	group.DELETE("/tasks/:taskId", permissionmiddleware.Require(h.checker, PermTalentManage), h.DeleteAdminBatchTask)
+	group.GET("/tasks/:taskId/responses", permissionmiddleware.Require(h.checker, PermTalentRead), h.GetTaskResponses)
+	group.GET("/tasks/:taskId/responses/export.csv", permissionmiddleware.Require(h.checker, PermTalentExport), h.ExportTaskResponsesCSV)
+	group.PATCH("/submissions/:submissionId/review", permissionmiddleware.Require(h.checker, PermTalentManage), h.ReviewTaskSubmission)
 
 	group.POST("/batches/:id/announcements", permissionmiddleware.Require(h.checker, PermTalentManage), h.CreateAdminBatchAnnouncement)
 	group.PATCH("/announcements/:announcementId", permissionmiddleware.Require(h.checker, PermTalentManage), h.UpdateAdminBatchAnnouncement)
@@ -146,6 +155,7 @@ func (h *Handler) RegisterPlatformRoutes(protected *gin.RouterGroup) {
 
 	group.GET("/applications", permissionmiddleware.Require(h.checker, PermTalentRead), h.ListApplications)
 	group.GET("/applications/export.csv", permissionmiddleware.Require(h.checker, PermTalentExport), h.ExportApplicationsCSV)
+	group.POST("/applications/bulk-status", permissionmiddleware.Require(h.checker, PermTalentManage), h.BulkUpdateApplicationStatus)
 	group.GET("/applications/:id", permissionmiddleware.Require(h.checker, PermTalentRead), h.GetApplication)
 	group.PATCH("/applications/:id/status", permissionmiddleware.Require(h.checker, PermTalentManage), h.UpdateApplicationStatus)
 }
@@ -304,6 +314,21 @@ func (h *Handler) UpdateApplicationStatus(c *gin.Context) {
 		return
 	}
 	corehttp.OK(c, "status pendaftar diperbarui", res)
+}
+
+func (h *Handler) BulkUpdateApplicationStatus(c *gin.Context) {
+	user, _ := middleware.AuthenticatedUserFromContext(c)
+	var req dto.BulkApplicationStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		corehttp.Fail(c, coreerrors.New("VALIDATION_ERROR", err.Error(), http.StatusUnprocessableEntity))
+		return
+	}
+	res, err := h.svc.BulkUpdateApplicationStatus(c.Request.Context(), req, auditFromGin(c, user.ID))
+	if err != nil {
+		corehttp.Fail(c, err)
+		return
+	}
+	corehttp.OK(c, "status pendaftar diproses", res)
 }
 
 func (h *Handler) ExportApplicationsCSV(c *gin.Context) {

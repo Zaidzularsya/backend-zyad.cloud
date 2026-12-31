@@ -13,7 +13,7 @@ import (
 
 func (r *PostgresRepository) ListBatchMaterials(ctx context.Context, batchID string, onlyPublished bool) ([]domain.BatchMaterial, error) {
 	q := `
-		SELECT id, batch_id, week_label, title, description, role_scope, duration_label,
+		SELECT id, batch_id, week_label, phase, title, description, role_scope, duration_label,
 		       video_url, pdf_file_name, pdf_object_key, pdf_file_size,
 		       thumbnail_object_key, thumbnail_content_type, sort_order, is_published,
 		       created_by, created_at, updated_at
@@ -45,7 +45,7 @@ func scanBatchMaterial(row pgx.Row) (domain.BatchMaterial, error) {
 	var m domain.BatchMaterial
 	var role string
 	err := row.Scan(
-		&m.ID, &m.BatchID, &m.WeekLabel, &m.Title, &m.Description, &role, &m.DurationLabel,
+		&m.ID, &m.BatchID, &m.WeekLabel, &m.Phase, &m.Title, &m.Description, &role, &m.DurationLabel,
 		&m.VideoURL, &m.PDFFileName, &m.PDFObjectKey, &m.PDFFileSize,
 		&m.ThumbnailObjectKey, &m.ThumbnailContentType, &m.SortOrder, &m.IsPublished,
 		&m.CreatedBy, &m.CreatedAt, &m.UpdatedAt,
@@ -62,7 +62,7 @@ func scanBatchMaterial(row pgx.Row) (domain.BatchMaterial, error) {
 
 func (r *PostgresRepository) FindBatchMaterialByID(ctx context.Context, id string) (domain.BatchMaterial, error) {
 	const q = `
-		SELECT id, batch_id, week_label, title, description, role_scope, duration_label,
+		SELECT id, batch_id, week_label, phase, title, description, role_scope, duration_label,
 		       video_url, pdf_file_name, pdf_object_key, pdf_file_size,
 		       thumbnail_object_key, thumbnail_content_type, sort_order, is_published,
 		       created_by, created_at, updated_at
@@ -74,12 +74,12 @@ func (r *PostgresRepository) FindBatchMaterialByID(ctx context.Context, id strin
 func (r *PostgresRepository) CreateBatchMaterial(ctx context.Context, m domain.BatchMaterial) (domain.BatchMaterial, error) {
 	const q = `
 		INSERT INTO talent_batch_materials (
-			batch_id, week_label, title, description, role_scope, duration_label,
+			batch_id, week_label, phase, title, description, role_scope, duration_label,
 			video_url, pdf_file_name, pdf_object_key, pdf_file_size,
 			thumbnail_object_key, thumbnail_content_type, sort_order, is_published, created_by
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULLIF($15, '')::uuid)
-		RETURNING id, batch_id, week_label, title, description, role_scope, duration_label,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULLIF($16, '')::uuid)
+		RETURNING id, batch_id, week_label, phase, title, description, role_scope, duration_label,
 		          video_url, pdf_file_name, pdf_object_key, pdf_file_size,
 		          thumbnail_object_key, thumbnail_content_type, sort_order, is_published,
 		          created_by, created_at, updated_at`
@@ -88,7 +88,7 @@ func (r *PostgresRepository) CreateBatchMaterial(ctx context.Context, m domain.B
 		createdBy = *m.CreatedBy
 	}
 	return scanBatchMaterial(r.db.QueryRow(ctx, q,
-		m.BatchID, m.WeekLabel, m.Title, m.Description, string(m.RoleScope), m.DurationLabel,
+		m.BatchID, m.WeekLabel, string(m.Phase), m.Title, m.Description, string(m.RoleScope), m.DurationLabel,
 		m.VideoURL, m.PDFFileName, m.PDFObjectKey, m.PDFFileSize,
 		m.ThumbnailObjectKey, m.ThumbnailContentType, m.SortOrder, m.IsPublished, createdBy,
 	))
@@ -110,16 +110,17 @@ func (r *PostgresRepository) UpdateBatchMaterial(ctx context.Context, m domain.B
 		    thumbnail_content_type = $12,
 		    sort_order = $13,
 		    is_published = $14,
+		    phase = $15,
 		    updated_at = now()
 		WHERE id = $1
-		RETURNING id, batch_id, week_label, title, description, role_scope, duration_label,
+		RETURNING id, batch_id, week_label, phase, title, description, role_scope, duration_label,
 		          video_url, pdf_file_name, pdf_object_key, pdf_file_size,
 		          thumbnail_object_key, thumbnail_content_type, sort_order, is_published,
 		          created_by, created_at, updated_at`
 	return scanBatchMaterial(r.db.QueryRow(ctx, q,
 		m.ID, m.WeekLabel, m.Title, m.Description, string(m.RoleScope), m.DurationLabel,
 		m.VideoURL, m.PDFFileName, m.PDFObjectKey, m.PDFFileSize,
-		m.ThumbnailObjectKey, m.ThumbnailContentType, m.SortOrder, m.IsPublished,
+		m.ThumbnailObjectKey, m.ThumbnailContentType, m.SortOrder, m.IsPublished, string(m.Phase),
 	))
 }
 
@@ -127,7 +128,7 @@ func (r *PostgresRepository) DeleteBatchMaterial(ctx context.Context, id string)
 	const q = `
 		DELETE FROM talent_batch_materials
 		WHERE id = $1
-		RETURNING id, batch_id, week_label, title, description, role_scope, duration_label,
+		RETURNING id, batch_id, week_label, phase, title, description, role_scope, duration_label,
 		          video_url, pdf_file_name, pdf_object_key, pdf_file_size,
 		          thumbnail_object_key, thumbnail_content_type, sort_order, is_published,
 		          created_by, created_at, updated_at`
@@ -139,10 +140,10 @@ func (r *PostgresRepository) DeleteBatchMaterial(ctx context.Context, id string)
 func scanBatchTask(row pgx.Row) (domain.BatchTask, error) {
 	var t domain.BatchTask
 	var kind, role string
-	var rawQuestions []byte
+	var rawQuestions, rawConfig []byte
 	err := row.Scan(
-		&t.ID, &t.BatchID, &kind, &t.StageLabel, &t.Title, &t.Description, &role,
-		&t.Deliverable, &t.QACriteria, &rawQuestions, &t.WeightPercent, &t.DueAt,
+		&t.ID, &t.BatchID, &kind, &t.StageLabel, &t.Phase, &t.Title, &t.Description, &role,
+		&t.Deliverable, &t.QACriteria, &rawQuestions, &rawConfig, &t.WeightPercent, &t.DueAt,
 		&t.SortOrder, &t.IsPublished, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -159,13 +160,19 @@ func scanBatchTask(row pgx.Row) (domain.BatchTask, error) {
 	if t.Questions == nil {
 		t.Questions = make([]domain.QuestionnaireQuestion, 0)
 	}
+	domain.EnsureQuestionIDs(t.Questions)
+	if len(rawConfig) > 0 {
+		if err := json.Unmarshal(rawConfig, &t.Config); err != nil {
+			return domain.BatchTask{}, err
+		}
+	}
 	return t, nil
 }
 
 func (r *PostgresRepository) ListBatchTasks(ctx context.Context, batchID string, onlyPublished bool) ([]domain.BatchTask, error) {
 	q := `
-		SELECT id, batch_id, kind, stage_label, title, description, role_scope,
-		       deliverable, qa_criteria, questions, weight_percent, due_at,
+		SELECT id, batch_id, kind, stage_label, phase, title, description, role_scope,
+		       deliverable, qa_criteria, questions, config, weight_percent, due_at,
 		       sort_order, is_published, created_by, created_at, updated_at
 		FROM talent_batch_tasks
 		WHERE batch_id = $1`
@@ -193,8 +200,8 @@ func (r *PostgresRepository) ListBatchTasks(ctx context.Context, batchID string,
 
 func (r *PostgresRepository) FindBatchTaskByID(ctx context.Context, id string) (domain.BatchTask, error) {
 	const q = `
-		SELECT id, batch_id, kind, stage_label, title, description, role_scope,
-		       deliverable, qa_criteria, questions, weight_percent, due_at,
+		SELECT id, batch_id, kind, stage_label, phase, title, description, role_scope,
+		       deliverable, qa_criteria, questions, config, weight_percent, due_at,
 		       sort_order, is_published, created_by, created_at, updated_at
 		FROM talent_batch_tasks
 		WHERE id = $1`
@@ -204,25 +211,29 @@ func (r *PostgresRepository) FindBatchTaskByID(ctx context.Context, id string) (
 func (r *PostgresRepository) CreateBatchTask(ctx context.Context, t domain.BatchTask) (domain.BatchTask, error) {
 	const q = `
 		INSERT INTO talent_batch_tasks (
-			batch_id, kind, stage_label, title, description, role_scope,
-			deliverable, qa_criteria, questions, weight_percent, due_at,
+			batch_id, kind, stage_label, phase, title, description, role_scope,
+			deliverable, qa_criteria, questions, config, weight_percent, due_at,
 			sort_order, is_published, created_by
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, NULLIF($14, '')::uuid)
-		RETURNING id, batch_id, kind, stage_label, title, description, role_scope,
-		          deliverable, qa_criteria, questions, weight_percent, due_at,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, NULLIF($16, '')::uuid)
+		RETURNING id, batch_id, kind, stage_label, phase, title, description, role_scope,
+		          deliverable, qa_criteria, questions, config, weight_percent, due_at,
 		          sort_order, is_published, created_by, created_at, updated_at`
 	qJSON, _ := json.Marshal(t.Questions)
 	if len(qJSON) == 0 || string(qJSON) == "null" {
 		qJSON = []byte("[]")
+	}
+	cfgJSON, err := json.Marshal(t.Config)
+	if err != nil {
+		return domain.BatchTask{}, err
 	}
 	createdBy := ""
 	if t.CreatedBy != nil {
 		createdBy = *t.CreatedBy
 	}
 	return scanBatchTask(r.db.QueryRow(ctx, q,
-		t.BatchID, string(t.Kind), t.StageLabel, t.Title, t.Description, string(t.RoleScope),
-		t.Deliverable, t.QACriteria, string(qJSON), t.WeightPercent, t.DueAt,
+		t.BatchID, string(t.Kind), t.StageLabel, string(t.Phase), t.Title, t.Description, string(t.RoleScope),
+		t.Deliverable, t.QACriteria, string(qJSON), string(cfgJSON), t.WeightPercent, t.DueAt,
 		t.SortOrder, t.IsPublished, createdBy,
 	))
 }
@@ -238,33 +249,46 @@ func (r *PostgresRepository) UpdateBatchTask(ctx context.Context, t domain.Batch
 		    deliverable = $7,
 		    qa_criteria = $8,
 		    questions = $9::jsonb,
-		    weight_percent = $10,
-		    due_at = $11,
-		    sort_order = $12,
-		    is_published = $13,
+		    config = $10::jsonb,
+		    weight_percent = $11,
+		    due_at = $12,
+		    sort_order = $13,
+		    is_published = $14,
+		    phase = $15,
 		    updated_at = now()
 		WHERE id = $1
-		RETURNING id, batch_id, kind, stage_label, title, description, role_scope,
-		          deliverable, qa_criteria, questions, weight_percent, due_at,
+		RETURNING id, batch_id, kind, stage_label, phase, title, description, role_scope,
+		          deliverable, qa_criteria, questions, config, weight_percent, due_at,
 		          sort_order, is_published, created_by, created_at, updated_at`
 	qJSON, _ := json.Marshal(t.Questions)
 	if len(qJSON) == 0 || string(qJSON) == "null" {
 		qJSON = []byte("[]")
 	}
+	cfgJSON, err := json.Marshal(t.Config)
+	if err != nil {
+		return domain.BatchTask{}, err
+	}
 	return scanBatchTask(r.db.QueryRow(ctx, q,
 		t.ID, string(t.Kind), t.StageLabel, t.Title, t.Description, string(t.RoleScope),
-		t.Deliverable, t.QACriteria, string(qJSON), t.WeightPercent, t.DueAt,
-		t.SortOrder, t.IsPublished,
+		t.Deliverable, t.QACriteria, string(qJSON), string(cfgJSON), t.WeightPercent, t.DueAt,
+		t.SortOrder, t.IsPublished, string(t.Phase),
 	))
 }
 
+// DeleteBatchTask refuses to delete a task that already holds talent work (the FK cascades).
 func (r *PostgresRepository) DeleteBatchTask(ctx context.Context, id string) error {
-	cmd, err := r.db.Exec(ctx, `DELETE FROM talent_batch_tasks WHERE id = $1`, id)
+	cmd, err := r.db.Exec(ctx, `
+		DELETE FROM talent_batch_tasks t
+		WHERE t.id = $1
+		  AND NOT EXISTS (SELECT 1 FROM talent_task_submissions s WHERE s.task_id = t.id)`, id)
 	if err != nil {
 		return err
 	}
 	if cmd.RowsAffected() == 0 {
-		return ErrNotFound
+		if _, err := r.FindBatchTaskByID(ctx, id); err != nil {
+			return err
+		}
+		return ErrTaskHasSubmissions
 	}
 	return nil
 }
@@ -716,106 +740,3 @@ func (r *PostgresRepository) SyncBatchWindowDates(ctx context.Context, batchID s
 }
 
 // --- Talent Task Submissions ---
-
-func scanTaskSubmission(row pgx.Row) (domain.TaskSubmission, error) {
-	var s domain.TaskSubmission
-	var status string
-	var rawAnswers, rawChecks []byte
-	err := row.Scan(
-		&s.ID, &s.TaskID, &s.BatchID, &s.UserID, &status,
-		&s.SubmissionURL, &s.DemoURL, &s.Notes, &rawAnswers, &rawChecks,
-		&s.Score, &s.MentorFeedback, &s.SubmittedAt, &s.GradedAt,
-		&s.CreatedAt, &s.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.TaskSubmission{}, ErrNotFound
-	}
-	if err != nil {
-		return domain.TaskSubmission{}, err
-	}
-	s.Status = domain.TaskSubmissionStatus(status)
-	if len(rawAnswers) > 0 {
-		_ = json.Unmarshal(rawAnswers, &s.Answers)
-	}
-	if s.Answers == nil {
-		s.Answers = make([]string, 0)
-	}
-	if len(rawChecks) > 0 {
-		_ = json.Unmarshal(rawChecks, &s.QAChecks)
-	}
-	if s.QAChecks == nil {
-		s.QAChecks = make([]bool, 0)
-	}
-	return s, nil
-}
-
-func (r *PostgresRepository) ListTaskSubmissionsByBatchAndUser(ctx context.Context, batchID, userID string) ([]domain.TaskSubmission, error) {
-	const q = `
-		SELECT id, task_id, batch_id, user_id, status,
-		       submission_url, demo_url, notes, answers, qa_checks,
-		       score, mentor_feedback, submitted_at, graded_at,
-		       created_at, updated_at
-		FROM talent_task_submissions
-		WHERE batch_id = $1 AND user_id = $2
-		ORDER BY updated_at DESC`
-	rows, err := r.db.Query(ctx, q, batchID, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var items []domain.TaskSubmission
-	for rows.Next() {
-		item, err := scanTaskSubmission(rows)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
-}
-
-func (r *PostgresRepository) FindTaskSubmissionByTaskAndUser(ctx context.Context, taskID, userID string) (domain.TaskSubmission, error) {
-	const q = `
-		SELECT id, task_id, batch_id, user_id, status,
-		       submission_url, demo_url, notes, answers, qa_checks,
-		       score, mentor_feedback, submitted_at, graded_at,
-		       created_at, updated_at
-		FROM talent_task_submissions
-		WHERE task_id = $1 AND user_id = $2`
-	return scanTaskSubmission(r.db.QueryRow(ctx, q, taskID, userID))
-}
-
-func (r *PostgresRepository) UpsertTaskSubmission(ctx context.Context, s domain.TaskSubmission) (domain.TaskSubmission, error) {
-	const q = `
-		INSERT INTO talent_task_submissions (
-			task_id, batch_id, user_id, status,
-			submission_url, demo_url, notes, answers, qa_checks, submitted_at
-		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)
-		ON CONFLICT (task_id, user_id) DO UPDATE SET
-			status = EXCLUDED.status,
-			submission_url = EXCLUDED.submission_url,
-			demo_url = EXCLUDED.demo_url,
-			notes = EXCLUDED.notes,
-			answers = EXCLUDED.answers,
-			qa_checks = EXCLUDED.qa_checks,
-			submitted_at = COALESCE(EXCLUDED.submitted_at, talent_task_submissions.submitted_at),
-			updated_at = now()
-		RETURNING id, task_id, batch_id, user_id, status,
-		          submission_url, demo_url, notes, answers, qa_checks,
-		          score, mentor_feedback, submitted_at, graded_at,
-		          created_at, updated_at`
-	ansJSON, _ := json.Marshal(s.Answers)
-	if len(ansJSON) == 0 || string(ansJSON) == "null" {
-		ansJSON = []byte("[]")
-	}
-	chkJSON, _ := json.Marshal(s.QAChecks)
-	if len(chkJSON) == 0 || string(chkJSON) == "null" {
-		chkJSON = []byte("[]")
-	}
-	return scanTaskSubmission(r.db.QueryRow(ctx, q,
-		s.TaskID, s.BatchID, s.UserID, string(s.Status),
-		s.SubmissionURL, s.DemoURL, s.Notes, string(ansJSON), string(chkJSON), s.SubmittedAt,
-	))
-}

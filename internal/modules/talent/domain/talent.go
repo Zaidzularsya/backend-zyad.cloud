@@ -22,41 +22,6 @@ func (s BatchStatus) Valid() bool {
 	return false
 }
 
-type ApplicationStatus string
-
-const (
-	StatusRegistered ApplicationStatus = "registered"
-	StatusInvited    ApplicationStatus = "invited"
-	StatusAccepted   ApplicationStatus = "accepted"
-	StatusWaitlisted ApplicationStatus = "waitlisted"
-	StatusRejected   ApplicationStatus = "rejected"
-)
-
-func (s ApplicationStatus) Valid() bool {
-	switch s {
-	case StatusRegistered, StatusInvited, StatusAccepted, StatusWaitlisted, StatusRejected:
-		return true
-	}
-	return false
-}
-
-func (s ApplicationStatus) LabelID() string {
-	switch s {
-	case StatusRegistered:
-		return "Terdaftar"
-	case StatusInvited:
-		return "Diundang Seleksi"
-	case StatusAccepted:
-		return "Diterima"
-	case StatusWaitlisted:
-		return "Cadangan"
-	case StatusRejected:
-		return "Belum Diterima"
-	default:
-		return string(s)
-	}
-}
-
 type RateUnit string
 
 const (
@@ -218,6 +183,10 @@ type Application struct {
 	ConsentClientSharing    bool
 	ConsentClientSharingAt  *time.Time
 	Status                  ApplicationStatus
+	Previous                ApplicationStatus
+	Level                   LevelResult
+	BatchCapacity           int
+	BatchSeatsTaken         int
 	AdminNotes              string
 	ReviewedBy              *string
 	ReviewedAt              *time.Time
@@ -227,12 +196,31 @@ type Application struct {
 }
 
 type ApplicationSummary struct {
-	Total      int
-	Registered int
-	Invited    int
-	Accepted   int
-	Waitlisted int
-	Rejected   int
+	Total  int
+	Counts map[ApplicationStatus]int
+}
+
+// StatusDecision is the outcome of checking a status change against the locked row.
+type StatusDecision struct {
+	Status       ApplicationStatus
+	Level        LevelResult
+	Previous     ApplicationStatus
+	AdminNotes   string
+	Changed      bool // false when only the notes are saved
+	Correction   bool
+	Reason       string
+	OverCapacity bool
+}
+
+// SeatsTaken counts the people holding a seat, not everybody who registered.
+func (b Batch) SeatsTaken() int {
+	total := 0
+	for status, n := range b.StatusCounts {
+		if status.HoldsSeat() {
+			total += n
+		}
+	}
+	return total
 }
 
 // AuditContext records actor and HTTP client metadata for audit_logs entries.

@@ -38,6 +38,7 @@ type BatchMaterial struct {
 	ID                   string
 	BatchID              string
 	WeekLabel            string
+	Phase                ProgramPhase
 	Title                string
 	Description          string
 	RoleScope            BatchRoleScope
@@ -55,24 +56,19 @@ type BatchMaterial struct {
 	UpdatedAt            time.Time
 }
 
-type QuestionnaireQuestion struct {
-	Question string   `json:"question"`
-	Type     string   `json:"type"` // text | textarea | single_choice | multi_choice
-	Required bool     `json:"required"`
-	Options  []string `json:"options,omitempty"`
-}
-
 type BatchTask struct {
 	ID            string
 	BatchID       string
 	Kind          BatchTaskKind
 	StageLabel    string
+	Phase         ProgramPhase
 	Title         string
 	Description   string
 	RoleScope     BatchRoleScope
 	Deliverable   string
 	QACriteria    string
 	Questions     []QuestionnaireQuestion
+	Config        TaskConfig
 	WeightPercent int
 	DueAt         *time.Time
 	SortOrder     int
@@ -186,6 +182,7 @@ type TaskSubmissionStatus string
 const (
 	SubmissionStatusDraft     TaskSubmissionStatus = "draft"
 	SubmissionStatusSubmitted TaskSubmissionStatus = "submitted"
+	SubmissionStatusRevision  TaskSubmissionStatus = "revision_requested"
 	SubmissionStatusGraded    TaskSubmissionStatus = "graded"
 )
 
@@ -202,7 +199,9 @@ type TaskSubmission struct {
 	SubmissionURL  string
 	DemoURL        string
 	Notes          string
-	Answers        []string
+	Answers        []string // positional copy kept for older clients
+	AnswerMap      AnswerMap
+	QuestionScores map[string]int
 	QAChecks       []bool
 	Score          *int
 	MentorFeedback string
@@ -210,4 +209,33 @@ type TaskSubmission struct {
 	GradedAt       *time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+// TaskRespondent is one enrolled talent and their submission, if any.
+type TaskRespondent struct {
+	UserID            string
+	FullName          string
+	Email             string
+	RoleInterest      string
+	ApplicationStatus ApplicationStatus
+	Submission        *TaskSubmission
+}
+
+type TaskProgress struct {
+	TaskID    string
+	Target    int
+	Draft     int
+	Submitted int
+	Revision  int
+	Graded    int
+}
+
+type SubmissionReview struct {
+	SubmissionID      string
+	Status            TaskSubmissionStatus
+	Score             *int
+	Feedback          string
+	QuestionScores    map[string]int
+	ExpectedUpdatedAt time.Time
+	ReviewedAt        time.Time
 }

@@ -10,6 +10,7 @@ type BatchMaterialResponse struct {
 	ID            string    `json:"id"`
 	BatchID       string    `json:"batch_id"`
 	WeekLabel     string    `json:"week_label"`
+	Phase         string    `json:"phase"`
 	Title         string    `json:"title"`
 	Description   string    `json:"description"`
 	RoleScope     string    `json:"role_scope"`
@@ -30,12 +31,14 @@ type BatchTaskResponse struct {
 	BatchID       string                         `json:"batch_id"`
 	Kind          string                         `json:"kind"`
 	StageLabel    string                         `json:"stage_label"`
+	Phase         string                         `json:"phase"`
 	Title         string                         `json:"title"`
 	Description   string                         `json:"description"`
 	RoleScope     string                         `json:"role_scope"`
 	Deliverable   string                         `json:"deliverable"`
 	QACriteria    string                         `json:"qa_criteria"`
 	Questions     []domain.QuestionnaireQuestion `json:"questions"`
+	Config        domain.TaskConfig              `json:"config"`
 	WeightPercent int                            `json:"weight_percent"`
 	DueAt         *time.Time                     `json:"due_at,omitempty"`
 	SortOrder     int                            `json:"sort_order"`
@@ -97,17 +100,20 @@ type AdminBatchControlResponse struct {
 	Tasks         []BatchTaskResponse         `json:"tasks"`
 	Announcements []BatchAnnouncementResponse `json:"announcements"`
 	Schedules     []BatchScheduleResponse     `json:"schedules"`
+	TaskProgress  []TaskProgressResponse      `json:"task_progress"`
 }
 
 type UpsertBatchTaskRequest struct {
 	Kind          string                         `json:"kind" binding:"required"`
 	StageLabel    string                         `json:"stage_label" binding:"max=80"`
+	Phase         string                         `json:"phase"`
 	Title         string                         `json:"title" binding:"required,max=200"`
 	Description   string                         `json:"description" binding:"max=4000"`
 	RoleScope     string                         `json:"role_scope"`
 	Deliverable   string                         `json:"deliverable" binding:"max=1000"`
 	QACriteria    string                         `json:"qa_criteria" binding:"max=1500"`
 	Questions     []domain.QuestionnaireQuestion `json:"questions"`
+	Config        *domain.TaskConfig             `json:"config"`
 	WeightPercent int                            `json:"weight_percent" binding:"min=0,max=100"`
 	DueAt         *time.Time                     `json:"due_at"`
 	SortOrder     int                            `json:"sort_order"`
@@ -170,28 +176,64 @@ type UpsertBatchScheduleRequest struct {
 }
 
 type TaskSubmissionResponse struct {
-	ID             string     `json:"id"`
-	TaskID         string     `json:"task_id"`
-	BatchID        string     `json:"batch_id"`
-	Status         string     `json:"status"`
-	SubmissionURL  string     `json:"submission_url"`
-	DemoURL        string     `json:"demo_url"`
-	Notes          string     `json:"notes"`
-	Answers        []string   `json:"answers"`
-	QAChecks       []bool     `json:"qa_checks"`
-	Score          *int       `json:"score,omitempty"`
-	MentorFeedback string     `json:"mentor_feedback"`
-	SubmittedAt    *time.Time `json:"submitted_at,omitempty"`
-	GradedAt       *time.Time `json:"graded_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID             string           `json:"id"`
+	TaskID         string           `json:"task_id"`
+	BatchID        string           `json:"batch_id"`
+	Status         string           `json:"status"`
+	SubmissionURL  string           `json:"submission_url"`
+	DemoURL        string           `json:"demo_url"`
+	Notes          string           `json:"notes"`
+	Answers        []string         `json:"answers"`
+	AnswerMap      domain.AnswerMap `json:"answer_map"`
+	QuestionScores map[string]int   `json:"question_scores,omitempty"`
+	QAChecks       []bool           `json:"qa_checks"`
+	Score          *int             `json:"score,omitempty"`
+	MentorFeedback string           `json:"mentor_feedback"`
+	SubmittedAt    *time.Time       `json:"submitted_at,omitempty"`
+	GradedAt       *time.Time       `json:"graded_at,omitempty"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
 }
 
 type UpsertMyTaskSubmissionRequest struct {
-	Status        string   `json:"status" binding:"required"`
-	SubmissionURL string   `json:"submission_url" binding:"max=500"`
-	DemoURL       string   `json:"demo_url" binding:"max=500"`
-	Notes         string   `json:"notes" binding:"max=4000"`
-	Answers       []string `json:"answers"`
-	QAChecks      []bool   `json:"qa_checks"`
+	Status        string           `json:"status" binding:"required"`
+	SubmissionURL string           `json:"submission_url" binding:"max=500"`
+	DemoURL       string           `json:"demo_url" binding:"max=500"`
+	Notes         string           `json:"notes" binding:"max=4000"`
+	Answers       []string         `json:"answers"`
+	AnswerMap     domain.AnswerMap `json:"answer_map"`
+	QAChecks      []bool           `json:"qa_checks"`
+}
+
+type TaskProgressResponse struct {
+	TaskID            string `json:"task_id"`
+	Target            int    `json:"target"`
+	Draft             int    `json:"draft"`
+	Submitted         int    `json:"submitted"`
+	RevisionRequested int    `json:"revision_requested"`
+	Graded            int    `json:"graded"`
+}
+
+type TaskRespondentResponse struct {
+	UserID            string                  `json:"user_id"`
+	FullName          string                  `json:"full_name"`
+	Email             string                  `json:"email"`
+	RoleInterest      string                  `json:"role_interest"`
+	ApplicationStatus string                  `json:"application_status"`
+	Submission        *TaskSubmissionResponse `json:"submission"`
+}
+
+type TaskResponsesResponse struct {
+	Task        BatchTaskResponse        `json:"task"`
+	Respondents []TaskRespondentResponse `json:"respondents"`
+}
+
+type ReviewSubmissionRequest struct {
+	Status string `json:"status" binding:"required,oneof=graded revision_requested"`
+	Score  *int   `json:"score" binding:"omitempty,min=0,max=100"`
+	// QuestionScores replaces Score for questionnaires: the final score is derived from it.
+	QuestionScores map[string]int `json:"question_scores"`
+	MentorFeedback string         `json:"mentor_feedback" binding:"max=4000"`
+	// UpdatedAt is the submission version the mentor read; a newer one returns 409.
+	UpdatedAt time.Time `json:"updated_at" binding:"required"`
 }
